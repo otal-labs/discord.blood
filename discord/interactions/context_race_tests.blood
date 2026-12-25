@@ -1,0 +1,119 @@
+namespace discord.interactions
+
+/// What users see of one interaction.
+@derive(std.Eq, std.Show)
+priv struct Screen {
+    acknowledged: bool = false,
+    /// Shows "thinking...", so the next message fills it in.
+    thinking: bool = false,
+    original: str = "",
+    others: Vec<str> = [],
+}
+
+priv shareable service Shown { fn look() -> Screen }
+
+/// Discord as its documentation describes answers. It takes a moment, so that two of them can meet.
+priv layer SlowDiscord: discord.Rest, Shown needs { std.sys.Clock } {
+    let screen: std.sync.Mutex<Screen> = std.sync.Mutex.new(Screen {})
+    defer drop_screen(move screen)
+
+    fn execute(request: discord.rest.Request) -> discord.rest.Response fails { discord.Error } {
+        std.sys.Clock.sleep(std.time.millis(2))
+        let is_ok = screen.with { mut s => show(mut s, request) }
+        std.sys.Clock.sleep(std.time.millis(2))
+        if !is_ok { fail .Api(discord.ApiError { status: 400, code: 40060 }) }
+        discord.rest.Response { status: 200, body: std.bytes.of_str("{}") }
+    }
+    fn look() -> Screen { screen.with { mut s => s.clone() } }
+}
+
+priv fn drop_screen(move screen: std.sync.Mutex<Screen>) { let _ = screen.into_inner() }
+
+@derive(std.Json)
+priv struct SentType { type: u64 = 0 }
+
+priv fn show(mut s: Screen, request: discord.rest.Request) -> bool {
+    let text = discord.testing.text_of(request)
+    if request.route.ends_with("/callback") {
+        if s.acknowledged { return false }
+        let sent: SentType = request.json() ?? SentType {}
+        s.acknowledged = true
+        s.thinking = sent.type == 5
+        s.original = if sent.type == 9 { "a form" } else { text }
+        return true
+    }
+    if !s.acknowledged { return false }
+    if request.route.starts_with("DELETE") {
+        s.thinking = false
+        s.original = ""
+    } else if request.route.starts_with("PATCH") || s.thinking {
+        s.thinking = false
+        s.original = text
+    } else { s.others.push(text) }
+    true
+}
+
+@derive(std.Copy, std.Eq, std.Show, std.Variants)
+priv enum Call { Reply, Defer, DeferUpdate, Edit, FollowUp, Delete, Modal }
+
+/// Whether it worked. `mark` tells the texts of two calls apart.
+priv fn make(ctx: discord.Context, call: Call, mark: str) -> bool needs { discord.Rest } {
+    let done: Result<(), discord.Error> = match call {
+        .Reply => try ctx.reply("reply $mark"),
+        .Defer => try ctx.defer(),
+        .DeferUpdate => try ctx.defer_update(),
+        .Edit => try ctx.edit("edit $mark"),
+        .FollowUp => try { let _ = ctx.follow_up("follow-up $mark")? },
+        .Delete => try ctx.delete_answer(),
+        .Modal => try ctx.show_modal("form", discord.ui.Modal { title: "", fields: [] }),
+    }
+    done.is_ok()
+}
+
+@derive(std.Eq, std.Show)
+priv struct Outcome { a: bool, b: bool, screen: Screen }
+
+@derive(std.Copy)
+priv enum Order { First, Last, AtOnce }
+
+priv fn both(a: Call, b: Call, is_deferred: bool, order: Order) -> Outcome needs { std.sys.Clock, std.tasks.Tasks } {
+    provide { SlowDiscord } {
+        let ctx = discord.Context.new(discord.Interaction { token: discord.Secret.new("made-up-token") })
+        if is_deferred { let _ = make(ctx, .Defer, "") }
+        let (a_ok, b_ok) = match order {
+            .First => { let first = make(ctx, a, "a"); (first, make(ctx, b, "b")) },
+            .Last => { let first = make(ctx, b, "b"); (make(ctx, a, "a"), first) },
+            .AtOnce => scope {
+                let other = fork { make(ctx, a, "a") }
+                let mine = make(ctx, b, "b")
+                (other.join_ok(), mine)
+            },
+        }
+        Outcome { a: a_ok, b: b_ok, screen: Shown.look() }
+    }
+}
+
+@timeout(ms: 60000)
+test "any two answers at the same time end as if one had come after the other" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let calls = Call.values()
+        for a in calls {
+            for b in calls {
+                for is_deferred in [false, true] {
+                    let allowed = [both(a, b, is_deferred, .First), both(a, b, is_deferred, .Last)]
+                    let got = both(a, b, is_deferred, .AtOnce)
+                    if got != allowed[0] && got != allowed[1] { std.r#test.fail_msg("$a and $b at once, deferred: $is_deferred: $got, but one after the other: ${allowed[0]} or ${allowed[1]}") }
+                }
+            }
+        }
+    }
+}
+
+test "of two replies one is the answer and the other a follow-up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for is_deferred in [false, true] {
+            let got = both(.Reply, .Reply, is_deferred, .AtOnce)
+            assert got.a && got.b && got.screen.others.len() == 1 && got.screen.original != "" && got.screen.others[0] != got.screen.original
+        }
+    }
+}

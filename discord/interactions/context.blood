@@ -10,6 +10,8 @@ pub const ANSWERS_MS: u64 = 15 * 60_000
 pub struct Context {
     pub interaction: Interaction,
     priv stage: std.sync.Atomic<u8>,
+    /// Held while an answer is on its way that decides what the next one has to be.
+    priv turn: std.sync.Semaphore,
 }
 
 /// Nothing sent yet.
@@ -18,7 +20,7 @@ priv const UNANSWERED: u8 = 0
 priv const DEFERRED: u8 = 1
 priv const ANSWERED: u8 = 2
 
-pub fn Context.new(move interaction: Interaction) -> Context { Context { interaction, stage: std.sync.Atomic.new(UNANSWERED) } }
+pub fn Context.new(move interaction: Interaction) -> Context { Context { interaction, stage: std.sync.Atomic.new(UNANSWERED), turn: std.sync.Semaphore.new(1) } }
 
 /// What a message has besides its text.
 pub struct Reply {
@@ -44,46 +46,98 @@ pub fn Context.answers_until_ms(ctx: Context) -> u64 { ctx.interaction.id.create
 /// Whoever did it.
 pub fn Context.user(ctx: Context) -> User { ctx.interaction.author() ?? std.Default.default() }
 
+/// Everything that answers goes through here, so two tasks can't both take theirs for the first answer. `send` gets the
+/// stage, and returns the next one with its result. If it fails, the stage stays.
+@inline
+priv fn Context.in_turn<T>(ctx: Context, send: (u8) -> (T, u8) from { send } fails E) -> T fails E {
+    // ANSWERED is the last stage, so from there nobody has to wait any more.
+    let permits: u64 = if ctx.stage.load(.Acquire) == ANSWERED { 0 } else { 1 }
+    if permits > 0 { ctx.turn.acquire(permits) }
+    defer ctx.release_turn(permits)
+    let (result, next) = send(ctx.stage.load(.Acquire))?
+    ctx.stage.store(next, .Release)
+    result
+}
+
+priv fn Context.release_turn(ctx: Context, permits: u64) { if permits > 0 { ctx.turn.release(permits) } }
+
 /// Answers with a message.
 pub fn Context.reply(ctx: Context, text: str, options: Reply = Reply {}) needs { Rest } fails { Error } {
-    match ctx.stage.load(.Acquire) {
-        UNANSWERED => {
-            let data = interactions.message(text, options)
-            ctx.answer(.CreateMessage(CreateMessageInteractionCallbackRequest { type: .ChannelMessageWithSource, data: .Some(move data) }), options.files)?
-        },
-        DEFERRED => ctx.edit(text, options)?,
-        _ => { let _ = ctx.follow_up(text, options)? },
+    ctx.in_turn() { stage =>
+        match stage {
+            UNANSWERED => {
+                let data = interactions.message(text, options)
+                ctx.send_callback(.CreateMessage(CreateMessageInteractionCallbackRequest { type: .ChannelMessageWithSource, data: .Some(move data) }), options.files)?
+            },
+            DEFERRED => ctx.send_edit(text, options)?,
+            _ => { let _ = ctx.send_follow_up(text, options)? },
+        }
+        ((), ANSWERED)
     }
 }
 
 /// Shows "thinking..." and gives the bot 15 minutes for `reply`, instead of 3 seconds. Whether that reply is ephemeral
-/// is decided here.
+/// is decided here. If there is an answer already, it does nothing.
 pub fn Context.defer(ctx: Context, ephemeral: bool = false) needs { Rest } fails { Error } {
-    let data = IncomingWebhookInteractionRequest { flags: if ephemeral { .Some(MessageFlags.EPHEMERAL) } else { .None } }
-    ctx.answer(.CreateMessage(CreateMessageInteractionCallbackRequest { type: .DeferredChannelMessageWithSource, data: .Some(move data) }), [])?
-    ctx.stage.store(DEFERRED, .Release)
+    ctx.in_turn() { stage =>
+        if stage != UNANSWERED { ((), stage) } else {
+            let data = IncomingWebhookInteractionRequest { flags: if ephemeral { .Some(MessageFlags.EPHEMERAL) } else { .None } }
+            ctx.send_callback(.CreateMessage(CreateMessageInteractionCallbackRequest { type: .DeferredChannelMessageWithSource, data: .Some(move data) }), [])?
+            ((), DEFERRED)
+        }
+    }
 }
 
 /// Accepts a click without showing anything, for a handler that takes a while. `edit` then changes the message that
-/// has the component, and `reply` sends a new one.
+/// has the component, and `reply` sends a new one. If there is an answer already, it does nothing.
 pub fn Context.defer_update(ctx: Context) needs { Rest } fails { Error } {
-    ctx.answer(.UpdateMessage(UpdateMessageInteractionCallbackRequest { type: .DeferredUpdateMessage }), [])?
+    ctx.in_turn() { stage =>
+        if stage != UNANSWERED { ((), stage) } else {
+            ctx.send_callback(.UpdateMessage(UpdateMessageInteractionCallbackRequest { type: .DeferredUpdateMessage }), [])?
+            ((), ANSWERED)
+        }
+    }
 }
 
 /// Changes the bot's answer. For a click that has no answer yet, it's the message with the component. What `options`
 /// leaves empty is removed.
 pub fn Context.edit(ctx: Context, text: str, options: Reply = Reply {}) needs { Rest } fails { Error } {
-    let made = interactions.message(text, options)
-    if !ctx.is_answered() {
-        let data = IncomingWebhookUpdateForInteractionCallbackRequestPartial {
-            content: .Some(interactions.or_null(made.content)),
-            embeds: .Some(.Value(options.embeds.clone())),
-            components: .Some(.Value(made.components.clone() ?? [])),
-            allowed_mentions: interactions.if_set(options.allowed_mentions),
-            flags: interactions.if_set(made.flags),
-        }
-        return ctx.answer(.UpdateMessage(UpdateMessageInteractionCallbackRequest { type: .UpdateMessage, data: .Some(move data) }), options.files)?
+    ctx.in_turn() { stage =>
+        if stage == UNANSWERED { ctx.send_update(text, options)? } else { ctx.send_edit(text, options)? }
+        ((), ANSWERED)
     }
+}
+
+/// Sends one more message, and returns it. Without an answer yet, this is the answer.
+pub fn Context.follow_up(ctx: Context, text: str, options: Reply = Reply {}) -> Message needs { Rest } fails { Error } {
+    let sent: Option<Message> = ctx.in_turn() { stage =>
+        if stage == UNANSWERED {
+            let data = interactions.message(text, options)
+            ctx.send_callback(.CreateMessage(CreateMessageInteractionCallbackRequest { type: .ChannelMessageWithSource, data: .Some(move data) }), options.files)?
+            (Option<Message>.None, ANSWERED)
+        } else { (.Some(ctx.send_follow_up(text, options)?), ANSWERED) }
+    }
+    match move sent { .Some(message) => message, .None => ctx.answer_message()? }
+}
+
+priv fn Context.send_callback(ctx: Context, callback: InteractionCallbackRequest, files: Vec<rest.File>) needs { Rest } fails { Error } {
+    let _ = rest.create_interaction_response(ctx.interaction.id, ctx.interaction.token.expose(), callback, files: files.clone())?
+}
+
+priv fn Context.send_update(ctx: Context, text: str, options: Reply) needs { Rest } fails { Error } {
+    let made = interactions.message(text, options)
+    let data = IncomingWebhookUpdateForInteractionCallbackRequestPartial {
+        content: .Some(interactions.or_null(made.content)),
+        embeds: .Some(.Value(options.embeds.clone())),
+        components: .Some(.Value(made.components.clone() ?? [])),
+        allowed_mentions: interactions.if_set(options.allowed_mentions),
+        flags: interactions.if_set(made.flags),
+    }
+    ctx.send_callback(.UpdateMessage(UpdateMessageInteractionCallbackRequest { type: .UpdateMessage, data: .Some(move data) }), options.files)?
+}
+
+priv fn Context.send_edit(ctx: Context, text: str, options: Reply) needs { Rest } fails { Error } {
+    let made = interactions.message(text, options)
     let body = IncomingWebhookUpdateRequestPartial {
         content: .Some(interactions.or_null(made.content)),
         embeds: .Some(.Value(options.embeds.clone())),
@@ -92,12 +146,10 @@ pub fn Context.edit(ctx: Context, text: str, options: Reply = Reply {}) needs { 
         flags: interactions.if_set(made.flags),
     }
     let _ = rest.update_original_webhook_message(ctx.interaction.application_id, ctx.interaction.token.expose(), body, files: options.files.clone())?
-    ctx.stage.store(ANSWERED, .Release)
 }
 
-/// Sends one more message, once there is an answer. It returns the message. Right after `defer`, Discord makes it the
-/// deferred answer.
-pub fn Context.follow_up(ctx: Context, text: str, options: Reply = Reply {}) -> Message needs { Rest } fails { Error } {
+/// Right after `defer`, Discord makes this the deferred answer.
+priv fn Context.send_follow_up(ctx: Context, text: str, options: Reply) -> Message needs { Rest } fails { Error } {
     let made = interactions.message(text, options)
     let body = IncomingWebhookRequestPartial {
         content: made.content.clone(),
@@ -107,7 +159,6 @@ pub fn Context.follow_up(ctx: Context, text: str, options: Reply = Reply {}) -> 
         flags: made.flags,
     }
     let sent = rest.execute_webhook(ctx.interaction.application_id, ctx.interaction.token.expose(), body, wait: .Some(true), files: options.files.clone())?
-    ctx.stage.store(ANSWERED, .Release)
     sent ?? std.Default.default()
 }
 
@@ -118,9 +169,11 @@ pub fn Context.answer_message(ctx: Context) -> Message needs { Rest } fails { Er
 
 /// Deletes the bot's answer.
 pub fn Context.delete_answer(ctx: Context) needs { Rest } fails { Error } {
-    rest.delete_original_webhook_message(ctx.interaction.application_id, ctx.interaction.token.expose())?
-    // There is nothing left to fill in.
-    ctx.stage.store(ANSWERED, .Release)
+    ctx.in_turn() { _ =>
+        rest.delete_original_webhook_message(ctx.interaction.application_id, ctx.interaction.token.expose())?
+        // There is nothing left to fill in.
+        ((), ANSWERED)
+    }
 }
 
 /// Opens a form. That has to be the first answer, and it can't answer another form.
@@ -140,10 +193,13 @@ pub fn Context.suggest(ctx: Context, choices: Vec<ChoiceDefinition>) needs { Res
     ctx.answer(.Unknown(RawJson { text: "{\"type\":8,\"data\":{\"choices\":${std.json.encode(shown)}}}" }), [])?
 }
 
-/// Any other first answer.
+/// Any other first answer. It fails if there is one already.
 pub fn Context.answer(ctx: Context, callback: InteractionCallbackRequest, files: Vec<rest.File> = []) needs { Rest } fails { Error } {
-    let _ = rest.create_interaction_response(ctx.interaction.id, ctx.interaction.token.expose(), callback, files: files.clone())?
-    ctx.stage.store(ANSWERED, .Release)
+    ctx.in_turn() { stage =>
+        if stage != UNANSWERED { fail Error.Invalid { detail: "the interaction has its first answer already" } }
+        ctx.send_callback(callback, files)?
+        ((), ANSWERED)
+    }
 }
 
 /// What a component or modal carries, or `.None` if it isn't an `I`.
