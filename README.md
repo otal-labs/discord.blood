@@ -103,6 +103,25 @@ Type `/roll` in the server. Ctrl-C stops the bot once its handlers have finished
 
 The `caps` say what the bot may touch. Blood asks for them again for the packages that `http` uses, which are the three `grants`.
 
+## Speed
+
+Every library got the same bytes from the same fake Discord on one computer. Lower is better.
+
+| | discord.blood | discord.js | discordgo | Discord.Net |
+|---|---|---|---|---|
+| An event the bot has no handler for | **0.09 µs** | 12.8 µs | 10.3 µs | 18.5 µs |
+| A message, reading three fields of it | **0.64 µs** | | | |
+| A message, with all of its fields | **1.4 µs** | 9.8 µs | 22.4 µs | 27.8 µs |
+| Processor time to send a message | **27 µs** | 213 µs | 87 µs | 746 µs |
+| Processor time to start | **under 10 ms** | 314 ms | 17 ms | 423 ms |
+| Memory, after a flood of messages | **8 MB** | 313 MB | 18 MB | 126 MB |
+
+An event without a handler is over 100 times faster than in the others, because it is never parsed. The others parse it, and by default keep
+what it says in their cache; a bot that turns on this library's cache gives up part of that lead. Reading a whole message is 7 to 20 times
+faster. How long Discord takes to answer is the same for everybody, and it's far more than any of this.
+
+[bench](bench) says how this was measured and how to repeat it.
+
 ## Guides
 
 | | |

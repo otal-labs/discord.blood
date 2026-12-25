@@ -1,6 +1,6 @@
 # Decisions
 
-Choices made while building the first version, why, and how to change each. None of them waits for an answer.
+Choices behind the first version, why, and how to change each.
 
 | Choice | Why | To change it |
 |---|---|---|
@@ -11,6 +11,8 @@ Choices made while building the first version, why, and how to change each. None
 | DAVE and MLS are written in Blood instead of binding Discord's C++ library | No C dependency, and tested against the RFC's vectors and a second implementation | Bind `libdave` behind the same functions |
 | The cache is off unless a bot asks for it | Most bots need little of it, and it's the largest cost in other libraries | `discord/cache` |
 | Benchmarks use a fake Discord on this computer | Discord's own answer time would hide every difference | `bench/server.mjs` |
+| The speed goal was 100 times faster than other libraries. It holds for events without a handler, not for messages a bot reads in full | Parsing has a floor, and most bots ignore most events | `discord/gateway/shard.blood`, `tools/gen` |
+| A call without end-to-end encryption ends unless the bot allows it | Nobody should be listened to without knowing | `join(allow_unencrypted: true)` |
 | The copyright holder is OTAL Software Limited | The repository belongs to otal-labs | `LICENSE` |
 
 ## Not tested against the real Discord
