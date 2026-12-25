@@ -1,0 +1,19 @@
+namespace discord.gateway
+
+test "shards with the same key identify 5 seconds apart, and the others at once" {
+    let l = IdentifyLimit.new(SessionLimits { max_concurrency: 2 }, 0)
+    let slots = [l.reserve(shard, 10) for shard in 0..6]
+    assert slots[0] == 10 && slots[1] == 10
+    assert slots[2] >= 5010 && slots[3] == slots[2]
+    assert slots[4] >= slots[2] + 5000 && slots[5] == slots[4]
+}
+
+test "a bot out of new sessions waits for the reset, which brings a full day's worth" {
+    let l = IdentifyLimit.new(SessionLimits { remaining: 1, reset_after_ms: 60_000, total: 2 }, 0)
+    assert l.reserve(0, 0) == 0
+    let reset = l.reserve(0, 6_000)
+    assert reset == 60_000
+    let second = l.reserve(0, 61_000)
+    assert second < 70_000
+    assert l.reserve(0, 70_000) == 60_000 + 86_400_000
+}

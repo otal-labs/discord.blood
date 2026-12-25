@@ -82,6 +82,40 @@ pub fn Envelope.raw(env: Envelope) -> discord.RawJson fails { std.json.Bad } {
     discord.RawJson { text }
 }
 
+/// The ID of the guild the event is about, or else of its channel. `.None` if it has neither, or isn't valid JSON.
+pub fn Envelope.place(env: Envelope) -> Option<u64> {
+    // These are about a guild that is the event's own object.
+    let own = env.kind == .GuildCreate || env.kind == .GuildUpdate || env.kind == .GuildDelete
+    find_place(env.data, if own { "id" } else { "guild_id" }) ?? .None
+}
+
+priv fn find_place(data: [u8], guild_key: str) -> Option<u64> fails { std.json.Bad } {
+    let channel: Option<u64> = .None
+    let at = std.json.skip_ws(data, 0)
+    if at >= data.len() || data[at] != '{' { return .None }
+    loop {
+        at = std.json.skip_ws(data, at + 1)
+        if at >= data.len() || data[at] != '"' { return channel }
+        let start = at + 1
+        std.json.skip_value_at(data, mut at, 2)?
+        let key = data[start..at - 1]
+        at = std.json.skip_ws(data, at)
+        if at >= data.len() || data[at] != ':' { return channel }
+        at = std.json.skip_ws(data, at + 1)
+        if std.bytes.eq(key, guild_key) || std.bytes.eq(key, "channel_id") {
+            let id: Option<discord.Snowflake> = std.Json.from_json_at(data, mut at, 2)?
+            if id is .Some(id) {
+                if std.bytes.eq(key, guild_key) { return .Some(id.value) }
+                channel = .Some(id.value)
+            }
+        } else {
+            std.json.skip_value_at(data, mut at, 2)?
+        }
+        at = std.json.skip_ws(data, at)
+        if at >= data.len() || data[at] != ',' { return channel }
+    }
+}
+
 @derive(std.Copy, std.Eq)
 priv enum Key { Op, S, T, D, Other }
 

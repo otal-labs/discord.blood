@@ -250,6 +250,9 @@ pub fn Session.command(mut s: Session, move command: Command, now: u64) -> str f
     text
 }
 
+/// Says that the bot hasn't been reading, so that a heartbeat without an answer means nothing.
+pub fn Session.not_reading(mut s: Session) { s.beat.unanswered = false }
+
 /// Closes for good. With `resumable`, Discord keeps the session for a few minutes and `saved` continues it.
 pub fn Session.stop(mut s: Session, resumable: bool) {
     if !resumable { s.saved = .None }
@@ -282,8 +285,8 @@ priv struct Hello { heartbeat_interval: u64 }
 
 priv fn Session.greeted(mut s: Session, env: Envelope, now: u64) {
     let hello: Hello = env.decode() catch { std.json.Bad { .. } => return s.unreadable(now) }
-    // Discord sends 41250. Below a second it could only be an attempt to keep the shard busy.
-    let interval = std.num.clamp(hello.heartbeat_interval, 1000, 3_600_000)
+    // Discord sends 41250. The limits only keep a nonsensical one from hurting.
+    let interval = std.num.clamp(hello.heartbeat_interval, 100, 3_600_000)
     s.beat = Beat { interval, due: now + s.rng.below(interval) }
     s.phase = if s.saved is .Some(_) { .ResumeNow } else { .Unidentified }
 }

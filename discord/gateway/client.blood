@@ -1,0 +1,157 @@
+namespace discord.gateway
+
+pub struct Config {
+    /// The bot's token, without "Bot ".
+    pub token: str,
+    pub intents: Intents,
+    /// Set it to a `ws://` URL, together with `allow_insecure`, for a gateway of your own.
+    pub url: str = "wss://gateway.discord.gg",
+    /// Allows `ws://` and private addresses. The token then travels in the clear.
+    pub allow_insecure: bool = false,
+    pub compression: Compression = .Zstd,
+    /// How many shards the bot has, in all of its processes together.
+    pub shard_count: u64 = 1,
+    /// This process runs the shards from `first_shard` up to, but not including, `end_shard`. `.None` is the last one.
+    /// Processes don't know of each other's identifies, so start them one after another.
+    pub first_shard: u64 = 0,
+    pub end_shard: Option<u64> = .None,
+    pub limits: SessionLimits = SessionLimits {},
+    pub presence: Option<Presence> = .None,
+    /// From 50 to 250.
+    pub large_threshold: u64 = 50,
+    pub events: EventSet = EventSet.all(),
+    /// How many events may be handled at once. A guild's events, or a direct channel's, always keep their order and
+    /// never overlap. 0 means one for each processor.
+    pub workers: u64 = 0,
+    /// Sessions that `run` returned earlier, to continue instead of starting over.
+    pub sessions: Vec<SavedSession> = [],
+    /// Whether SIGINT and SIGTERM end `run` as `Client.stop` does.
+    pub stop_on_signal: bool = true,
+    /// Whether a signal keeps the sessions, for a bot that's about to start again.
+    pub keep_sessions: bool = false,
+}
+
+/// Takes the URL, the shard count and the session limits from the answer to Get Gateway Bot.
+pub fn Config.with_info(move config: Config, info: discord.GatewayBot) -> Config {
+    let start = info.session_start_limit
+    Config {
+        url: info.url.clone(),
+        shard_count: std.num.clamp(info.shards, 1, 1_000_000).to_u64(),
+        limits: SessionLimits {
+            max_concurrency: std.num.clamp(start.max_concurrency, 1, 10_000).to_u64(),
+            remaining: std.num.max(start.remaining, 0).to_u64(),
+            reset_after_ms: std.num.clamp(start.reset_after, 0, 86_400_000).to_u64(),
+            total: std.num.clamp(start.total, 1, 1_000_000_000).to_u64(),
+        },
+        ..config
+    }
+}
+
+/// Talks to the gateway from anywhere in the bot. It's safe to use from several tasks.
+pub shareable service discord.gateway.Client {
+    /// Queues `command` for the shard of its guild. A presence goes to every shard. It's sent once the shard is
+    /// ready and Discord's send limit allows it.
+    fn send(command: Command) fails { CommandTooLong, NoSuchShard }
+    /// Asks for members and waits for all of them. For a very large guild, `send` a `Command.RequestMembers` and
+    /// handle each `GuildMembersChunk` instead, which doesn't hold everybody in memory.
+    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { CommandTooLong, NoSuchShard, MembersError }
+    /// How long the shard's last heartbeat took to be answered, in milliseconds.
+    fn latency(shard: u64) -> Option<u64>
+    /// Ends `run`. With `keep_sessions`, Discord holds the sessions for a few minutes, and `run` returns them.
+    fn stop(keep_sessions: bool)
+}
+
+/// This process doesn't run the guild's shard.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct NoSuchShard { pub shard: u64 }
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum MembersError {
+    /// Asked for all members of the same guild too soon.
+    RateLimited { retry_after_ms: u64 },
+    /// Nothing came for 30 seconds.
+    TimedOut,
+    Stopped,
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum RunError {
+    Refused(Refusal),
+    /// The system allows fewer threads than there are shards and workers. Split the shards over more processes.
+    TooManyShards { limit: u64 },
+}
+
+/// What `run` needs from the layer that holds the state.
+priv shareable service Runner {
+    fn shape() -> FleetShape
+    fn run_shard(index: u64)
+    fn next_event(worker: u64) -> Option<discord.Event>
+    fn end_events()
+    fn is_stopping() -> bool
+    fn finish() -> Vec<SavedSession> fails { RunError }
+}
+
+@derive(std.Copy)
+priv struct FleetShape {
+    shards: u64,
+    workers: u64,
+    /// Whether signals stop it, and if so, whether that keeps the sessions.
+    on_signal: Option<bool>,
+}
+
+/// Provide it around everything that uses `Client`, and call `run` inside it.
+pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Client, Runner
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } {
+    let fleet: Fleet = new_fleet(move config)
+    defer drop_fleet(move fleet)
+
+    fn send(command: Command) fails { CommandTooLong, NoSuchShard } { queue_command(fleet, command)? }
+    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { CommandTooLong, NoSuchShard, MembersError } {
+        fetch_members(fleet, query)?
+    }
+    fn latency(shard: u64) -> Option<u64> { shard_latency(fleet, shard) }
+    fn stop(keep_sessions: bool) { fleet.stopping.store(if keep_sessions { STOP_AND_KEEP } else { STOP }, .Release) }
+
+    fn shape() -> FleetShape {
+        let on_signal: Option<bool> = if fleet.config.stop_on_signal { .Some(fleet.config.keep_sessions) } else { .None }
+        FleetShape { shards: fleet.shards, workers: fleet.lanes.len(), on_signal }
+    }
+    fn run_shard(index: u64) { shard_loop(fleet, index) }
+    fn next_event(worker: u64) -> Option<discord.Event> { take_event(fleet.lanes[worker]) }
+    fn end_events() { for lane in fleet.lanes { lane.close() } }
+    fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
+    fn finish() -> Vec<SavedSession> fails { RunError } {
+        let (refusal, ended) = fleet.shared.with { mut s => (s.refusal, std.mem.take(mut s.ended)) }
+        if refusal is .Some(why) { fail RunError.Refused(why) }
+        ended
+    }
+}
+
+/// Connects this process's shards and hands every event to `handler`, until `Client.stop`, a signal, or a refusal.
+/// Returns the sessions if it was told to keep them.
+///
+/// `handler` runs on several tasks at once, but the events of one guild come one after another and in order. A slow
+/// one holds back only the guilds that share its worker, never a heartbeat. It has to deal with its own failures.
+pub fn run(handler: (discord.Event) -> () from { handler }) -> Vec<SavedSession>
+    needs { Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
+    let shape = Runner.shape()
+    let limit = std.tasks.Tasks.carrier_limit()
+    // The caller has a thread too.
+    if shape.shards + shape.workers >= limit { fail RunError.TooManyShards { limit } }
+    // Before any thread starts, because a thread takes over which signals are blocked.
+    let watched: Vec<std.sys.Signal> = if shape.on_signal is .Some(_) { [.Int, .Term] } else { [] }
+    let signals = std.sys.Signals.open(watched)?
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for worker in 0..shape.workers {
+            workers.push_linear(fork { while Runner.next_event(worker) is .Some(event) { handler(event) } })
+        }
+        let shards = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for index in 0..shape.shards { shards.push_linear(fork { Runner.run_shard(index) }) }
+        shards.drain_with { move shard => shard.join_ok() }
+        Runner.end_events()
+        workers.drain_with { move worker => worker.join_ok() }
+    }
+    signals.close()?
+    Runner.finish()?
+}

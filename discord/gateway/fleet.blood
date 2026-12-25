@@ -1,0 +1,125 @@
+namespace discord.gateway
+
+/// The state that the shards, the workers and the callers of `Client` share.
+priv struct Fleet {
+    config: Config,
+    /// How many shards run in this process.
+    shards: u64,
+    shared: std.sync.Mutex<Shared>,
+    /// How many commands wait in `shared`, so that a shard takes the lock only when there are some.
+    queued: std.sync.Atomic<u64>,
+    /// How many callers wait for members.
+    waiting: std.sync.Atomic<u64>,
+    stopping: std.sync.Atomic<u64>,
+    /// One queue of events for each worker.
+    lanes: Vec<std.sync.Channel<Pending>>,
+}
+
+priv struct Shared {
+    limit: IdentifyLimit,
+    commands: Vec<std.VecDeque<Command>>,
+    latency: Vec<Option<u64>>,
+    waits: Vec<MembersWait> = [],
+    next_nonce: u64 = 0,
+    ended: Vec<SavedSession> = [],
+    refusal: Option<Refusal> = .None,
+}
+
+/// One event on its way to a worker, its data still unread.
+priv struct Pending { text: Vec<u8>, lane: u64 }
+
+/// A caller of `Client.members`.
+priv struct MembersWait {
+    nonce: str,
+    /// The messages that came since it last looked.
+    fresh: Vec<Vec<u8>> = [],
+    rate_limited_ms: Option<u64> = .None,
+}
+
+priv const RUNNING: u64 = 0
+priv const STOP: u64 = 1
+priv const STOP_AND_KEEP: u64 = 2
+
+/// Events that may wait for one worker. Past it the shard stops reading, which holds Discord back, and goes on with
+/// its heartbeats.
+priv const MAX_PENDING: u64 = 256
+priv const MEMBERS_TIMEOUT_MS: u64 = 30_000
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+priv fn new_fleet(move config: Config) -> Fleet needs { std.sys.Clock, std.tasks.Tasks } {
+    let end = std.num.min(config.end_shard ?? config.shard_count, config.shard_count)
+    let shards = if end > config.first_shard { end - config.first_shard } else { 0 }
+    let lanes = Vec.new_linear<std.sync.Channel<Pending>>()
+    let workers = if config.workers > 0 { config.workers } else { std.tasks.Tasks.width() }
+    for _ in 0..workers { lanes.push_linear(std.sync.Channel.new(MAX_PENDING)) }
+    let shared = Shared {
+        limit: IdentifyLimit.new(config.limits, now_ms()),
+        commands: [std.VecDeque.new<Command>() for _ in 0..shards],
+        latency: Vec.filled(shards, Option<u64>.None),
+    }
+    Fleet {
+        config,
+        shards,
+        shared: std.sync.Mutex.new(move shared),
+        queued: std.sync.Atomic.new(0u64),
+        waiting: std.sync.Atomic.new(0u64),
+        stopping: std.sync.Atomic.new(RUNNING),
+        lanes,
+    }
+}
+
+priv fn drop_fleet(move fleet: Fleet) {
+    let Fleet { shared, lanes, .. } = move fleet
+    let _ = shared.into_inner()
+    lanes.drain_with { move lane => lane.release() }
+}
+
+/// Where the shard with this number sits in this process.
+priv fn shard_index(fleet: Fleet, shard: u64) -> Option<u64> {
+    let first = fleet.config.first_shard
+    if shard >= first && shard - first < fleet.shards { .Some(shard - first) } else { .None }
+}
+
+priv fn shard_latency(fleet: Fleet, shard: u64) -> Option<u64> {
+    let .Some(index) = shard_index(fleet, shard) else { return .None }
+    fleet.shared.with { mut s => s.latency[index] }
+}
+
+priv fn queue_command(fleet: Fleet, command: Command) fails { CommandTooLong, NoSuchShard } {
+    let _ = command.encode()?
+    let count = fleet.config.shard_count
+    let guild = match command {
+        .UpdatePresence(_) => {
+            for index in 0..fleet.shards { push_command(fleet, index, command.clone()) }
+            return
+        },
+        .RequestSoundboardSounds { guild_ids } => {
+            // One request may name guilds of several shards.
+            for guild in guild_ids {
+                if shard_index(fleet, guild.shard(count)).is_none() { fail NoSuchShard { shard: guild.shard(count) } }
+            }
+            for index in 0..fleet.shards {
+                let mine = [id for id in guild_ids if shard_index(fleet, id.shard(count)) == .Some(index)]
+                if mine.len() > 0 { push_command(fleet, index, .RequestSoundboardSounds { guild_ids: mine }) }
+            }
+            return
+        },
+        .UpdateVoiceState(update) => update.guild_id,
+        .RequestMembers(query) => query.guild_id,
+        .RequestChannelInfo { guild_id } => guild_id,
+    }
+    let .Some(index) = shard_index(fleet, guild.shard(count)) else { fail NoSuchShard { shard: guild.shard(count) } }
+    push_command(fleet, index, command.clone())
+}
+
+priv fn push_command(fleet: Fleet, index: u64, move command: Command) {
+    fleet.shared.with { mut s => s.commands[index].push_back(move command) }
+    let _ = fleet.queued.fetch_add(1, .Release)
+}
+
+priv fn pop_command(fleet: Fleet, index: u64) -> Option<Command> {
+    let command = fleet.shared.with { mut s => s.commands[index].pop_front() }
+    if command.is_some() { let _ = fleet.queued.fetch_sub(1, .Release) }
+    command
+}
