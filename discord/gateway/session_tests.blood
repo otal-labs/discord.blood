@@ -7,7 +7,7 @@ priv const READY: str = "{\"t\":\"READY\",\"s\":1,\"op\":0,\"d\":{\"v\":10,\"ses
 
 priv fn new_session(seed: u64) -> Session {
     let identity = Identity { token: "made-up-token", intents: Intents.GUILDS.with(Intents.GUILD_MESSAGES), shard: 1, shard_count: 4 }
-    Session.new(move identity, "wss://gateway.example.com/", TEST_QUERY, .None, seed)
+    Session.new(move identity, "wss://gateway.example.com/", TEST_QUERY, .None, seed, 0)
 }
 
 /// Runs a new session up to Ready at `now`, on a gateway that answers at once.

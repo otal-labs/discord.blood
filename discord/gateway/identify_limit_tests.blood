@@ -6,6 +6,8 @@ test "shards with the same key identify 5 seconds apart, and the others at once"
     assert slots[0] == 10 && slots[1] == 10
     assert slots[2] >= 5010 && slots[3] == slots[2]
     assert slots[4] >= slots[2] + 5000 && slots[5] == slots[4]
+    // Shards that connect when told to find their slot free, so they go in order.
+    assert [l.start_delay(shard) for shard in 0..6] == [slot - 10 for slot in slots]
 }
 
 test "a bot out of new sessions waits for the reset, which brings a full day's worth" {

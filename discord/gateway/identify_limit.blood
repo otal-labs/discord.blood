@@ -33,6 +33,10 @@ pub fn IdentifyLimit.new(limits: SessionLimits, now: u64) -> IdentifyLimit {
     }
 }
 
+/// How long the shard at `index` waits before it connects. Discord wants shards started `max_concurrency` at a time and
+/// in order, and nobody should hold a connection open for minutes just to identify on it.
+pub fn IdentifyLimit.start_delay(l: IdentifyLimit, index: u64) -> u64 { index / l.limits.max_concurrency * IDENTIFY_GAP_MS }
+
 /// Takes the next slot for `shard` and returns when it is.
 pub fn IdentifyLimit.reserve(mut l: IdentifyLimit, shard: u64, now: u64) -> u64 {
     let key = shard % l.limits.max_concurrency

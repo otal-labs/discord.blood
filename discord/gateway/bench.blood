@@ -42,7 +42,7 @@ pub fn bench_decode_guild_create(mut b: std.perf.Bencher) -> u64 { decode(mut b,
 /// What the session adds to each event: take it in, then ask what's next.
 pub fn bench_session_event(mut b: std.perf.Bencher) -> u64 {
     let identity = Identity { token: "made-up-token", intents: Intents.none() }
-    let s = Session.new(move identity, "wss://gateway.example.com", "v=10", .None, 1)
+    let s = Session.new(move identity, "wss://gateway.example.com", "v=10", .None, 1, 0)
     let _ = s.step(0)
     s.opened(0)
     let _ = s.receive("{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}", 0)
