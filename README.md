@@ -39,7 +39,7 @@ Package {
     deps: [
         Dep {
             name: "discord",
-            source: .Git { url: "https://github.com/otal-labs/discord.blood", tag: "v0.2.0", path: "discord" },
+            source: .Git { url: "https://github.com/otal-labs/discord.blood", tag: "v0.3.0", path: "discord" },
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio],
         },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },

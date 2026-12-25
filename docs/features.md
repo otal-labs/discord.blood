@@ -49,7 +49,7 @@ pub fn main() needs { std.sys.Env } fails { discord.Error } {
 The other is `list.blood`, the script that lists them. Keep it with the bot's code:
 
 ```sh
-curl -O https://raw.githubusercontent.com/otal-labs/discord.blood/main/examples/features/list.blood
+curl -O https://raw.githubusercontent.com/otal-labs/discord.blood/v0.3.0/examples/features/list.blood
 ```
 
 It writes `features.blood` beside `main.blood`, with every feature in that folder and the ones below, in whatever namespaces they are.
@@ -66,6 +66,7 @@ happens to the feature it belongs to. It asks for nothing that no feature wants.
 | You forgot after renaming or deleting one | `blood check` says that a name in `features.blood` is not bound. Run the script. It works even while the bot doesn't compile |
 | You want to know in CI, without the bot's tests | `blood run list.blood -- --check` writes nothing, says what is new or gone, and fails |
 | A feature or its function is `priv` | The script says which. The list is a file of its own and can't name them |
+| You wrote something of your own into `features.blood` | The script stops instead of throwing it away. Move it to another file and delete `features.blood` |
 
 These are errors when the bot is compiled:
 
@@ -204,7 +205,8 @@ The five fields are minute, hour, day of the month, month and weekday, in UTC. E
 of these, and months and weekdays also have names. If both the day and the weekday are given, either one is enough.
 
 A job has a thread of its own and never runs twice at once. A time that comes round while it still runs is skipped, and so is one that
-passes while the bot is down. If a bot runs as several processes, each of them runs the jobs.
+passes while the bot is down or the computer sleeps. When the system's clock is put right, the job goes by the new time, without running
+again for a time it had already. If a bot runs as several processes, each of them runs the jobs.
 
 ## Messages
 
@@ -217,8 +219,14 @@ it only if a feature of this kind works in servers.
 ## Reactions
 
 A reaction that a bot added doesn't count, so the bot can add the first one itself. When one is taken back, Discord doesn't say whether it was
-a bot's. The emoji is all that the feature picks by, so check `reaction.message_id` if only one message matters.
+a bot's, so there only this bot's own don't count. The emoji is all that the feature picks by, so check `reaction.message_id` if only one message matters.
 [examples/features/subscribe.blood](../examples/features/subscribe.blood) gives a role this way.
+
+## Several features for one event
+
+They run one after another, in the order of the list, so a slow one makes the others wait for that event. What fails in one doesn't touch the
+next. Different events are handled at the same time, also those of one server, up to `Config.handlers` of them. For something that takes long,
+do the quick part first, or give it to a job.
 
 ## Errors
 
@@ -226,7 +234,7 @@ A function that fails ends only itself. The log says which feature it was, and s
 other features that wanted the same event still get it.
 
 `fail .Refused { why: "..." }` is for what the user should read instead. After a command it's an answer only they see, after a message it's a
-reply. That also makes a check for several features a plain function:
+reply. It pings nobody, and a bot's message gets none, or two bots could answer each other forever. That also makes a check for several features a plain function:
 
 ```blood
 fn need_moderator(ctx: discord.Context) needs { discord.Bot } fails { discord.Error } {
@@ -251,13 +259,14 @@ struct Help {}
 fn Help.run(help: Help, ctx: discord.Context) needs { discord.Bot, discord.Rest } fails { discord.Error } { ctx.show_help()? }
 ```
 
-Only whoever asks sees the answer, and it has only the commands that their permissions and the kind of channel allow. Two things it doesn't
-know:
+Only whoever asks sees the answer, and it has only the commands that their permissions and the kind of channel allow. An
+age-restricted command is only there in age-restricted channels, and in direct messages. Things it doesn't know:
 
 - **What a server has changed.** In its settings under Integrations, a server can give a command to other people or channels, or take it away.
   Discord tells a bot about that only on request, so `/help` may show a command that Discord then refuses, or leave out one that somebody was
   given.
 - **Your own checks.** A command whose function fails with `Refused` for this user is still shown.
+- **Threads.** Discord doesn't say whether a thread is in an age-restricted channel, so those commands are missing there.
 
 ## Testing
 
@@ -273,7 +282,7 @@ test "roll answers" {
 ```
 
 `discord.testing.click(Count { to: 4 })?` clicks a button, `discord.testing.modal("Feedback", [("text", "good")])?` submits a form, and
-`discord.testing.run_job("Morning", Features_for_bot)?` runs a job now. [Testing](testing.md) has the rest.
+`discord.testing.run_job("Morning", Features_for_bot)?` runs a job now. If two jobs have one name, write the namespace too. [Testing](testing.md) has the rest.
 
 ## Running it
 

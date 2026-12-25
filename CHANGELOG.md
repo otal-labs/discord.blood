@@ -2,7 +2,7 @@
 
 Until 1.0, a new minor version may change the API. Each version names the Blood version it needs.
 
-## Unreleased
+## 0.3.0, Blood 0.0.23
 
 One struct for each thing a bot does. [docs/features.md](docs/features.md) is the guide, and [examples/features](examples/features) a bot.
 
@@ -17,6 +17,9 @@ One struct for each thing a bot does. [docs/features.md](docs/features.md) is th
 
 **Changed**
 
+- What the library sends pings the users it mentions, but no roles and not `@everyone`, unless `allowed_mentions` says so. That goes for
+  `ctx.reply`, `edit`, `follow_up` and `message.reply`. The text of a `Refused` pings nobody. A bot that repeated what somebody typed
+  could ping the whole server.
 - `interactions.Source` has one more operation, `want`, and its `listen` gets the events to hand on. `interactions.prepare` gets the commands.
   That only matters to code that calls or replaces them itself.
 

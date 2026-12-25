@@ -45,7 +45,7 @@ and requests over HTTP that had such values get a line in the log, with the fiel
 If a handler for a command, click or form fails, the user gets "Something went wrong. Try again later.", and the error goes to the log.
 The message never says more, because an error may hold things that aren't for users.
 
-To tell them something, fail with `Refused`. It isn't logged:
+To tell them something, fail with `Refused`. It isn't logged, and pings nobody, whatever is in it:
 
 ```blood
 fail .Refused { why: "There is no tag `$name`." }

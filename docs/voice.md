@@ -10,7 +10,7 @@ Voice is a package of its own, `discord.voice`. Add it beside `discord`:
 ```blood
 Dep {
     name: "discord.voice",
-    source: .Git { url: "https://github.com/otal-labs/discord.blood", tag: "v0.2.0", path: "discord/voice" },
+    source: .Git { url: "https://github.com/otal-labs/discord.blood", tag: "v0.3.0", path: "discord/voice" },
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio],
 },
 ```

@@ -131,6 +131,16 @@ asking the bot.
 
 `reply` also takes `embeds`, `components`, `files` and `allowed_mentions`.
 
+An answer pings the users it mentions, but no roles and not `@everyone`, because its text may be what somebody typed. To ping those too, say so:
+
+```blood
+let mentions = discord.MessageAllowedMentionsRequest { parse: .Some([.Users, .Roles, .Everyone]) }
+ctx.reply("@everyone, it begins!", allowed_mentions: .Some(mentions))?
+```
+
+That goes for everything that `Context` sends and for `message.reply`. Requests through `discord.rest` go out as you write them, and without
+`allowed_mentions` Discord pings everybody they mention.
+
 Discord waits **3 seconds** for the first answer. If your work may take longer, call `ctx.defer()` first. After that you have **15
 minutes** in all.
 
