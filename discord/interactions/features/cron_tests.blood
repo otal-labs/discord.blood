@@ -17,6 +17,9 @@ test "a schedule's next time" {
         // A date or a weekday, whichever comes first.
         ("0 0 13 * fri", "2026-12-25T00:00:00Z", "2027-01-01T00:00:00Z"),
         ("0 12 29 feb *", "2096-03-01T00:00:00Z", "2104-02-29T12:00:00Z"),
+        // A step isn't a date for that rule, so this is a Wednesday that is the first of February.
+        ("0 9 */30 2 wed", "2026-12-25T00:00:00Z", "2034-02-01T09:00:00Z"),
+        ("0 9 */30 2 wed", "2096-03-01T00:00:00Z", "2102-02-01T09:00:00Z"),
         ("5/20 8-9,20 * * *", "2026-12-25T09:45:00Z", "2026-12-25T20:05:00Z"),
     ] { std.test.assert_eq(line, after(line, from)?, wanted) }
 }

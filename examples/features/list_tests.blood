@@ -89,3 +89,58 @@ test "nothing is written over a file of the author's, without a bot or without f
     assert find([file("a.blood", feature)]).problems.len() == 1
     assert find([file("main.blood", MAIN)]).problems.len() == 1
 }
+
+test "`priv` belongs to what stands right behind it" {
+    for before in ["priv type Id = u64", "priv prop is_big: bool", "priv const A: u64 = 5", "priv enum A { B }"] {
+        std.test.assert_eq(before, names_with([file("a.blood", "namespace acme\n$before\n${DERIVE}struct Roll {}\nfn Roll.run() {}\n")]), ["acme.Roll", "acme.Roll.run"])
+    }
+    assert names_with([file("a.blood", "namespace acme\n${DERIVE}priv linear struct Roll {}\n")])[0].starts_with("a.blood:3: ")
+}
+
+test "what Blood takes for a test file has no features for the bot" {
+    let real = file("a.blood", "namespace acme\n${DERIVE}struct Real {}\nfn Real.run() {}\n")
+    for path in ["a_test.blood", "a_spec.blood", "tests.blood", "mod/tests.blood", "tests/a.blood", "mod/tests/a.blood"] {
+        let fake = file(path, "namespace acme\n${DERIVE}struct Fake {}\nfn Fake.run() {}\n")
+        std.test.assert_eq(path, names_with([file(real.path, real.text), fake]), ["acme.Real", "acme.Real.run"])
+    }
+}
+
+test "a checkout with Windows line ends is as good as any" {
+    let list = find([file("main.blood", MAIN), file("a.blood", "namespace acme\n${DERIVE}struct Roll {}\nfn Roll.run() {}\n")])
+    assert compare(list.lists[0], list.lists[0].text.replace("\n", "\r\n")).is_empty()
+}
+
+test "code that somebody added to the list isn't thrown away" {
+    let roll = "namespace acme\n${DERIVE}struct Roll {}\nfn Roll.run() {}\n"
+    let old = find([file("main.blood", MAIN), file("a.blood", roll)])
+    let wave = roll.replace("Roll", "Wave")
+    assert find([file("main.blood", MAIN), file("a.blood", wave), file("features.blood", old.lists[0].text)]).problems.is_empty()
+    let added = find([file("main.blood", MAIN), file("a.blood", wave), file("features.blood", "${old.lists[0].text}\nconst MINE: u64 = 5\n")])
+    assert added.problems.len() == 1 && added.problems[0].contains("features.blood")
+}
+
+test "a file that can't be read is named, and what editors leave behind is no bother" {
+    provide { std.sys.Host } {
+        let place = std.r#test.TempDir.new()?
+        defer place.close() ?? ()
+        let root = place.path()
+        std.sys.write_text("$root/main.blood", MAIN)?
+        std.sys.Fs.symlink("nowhere", "$root/.#main.blood")?
+        std.sys.Fs.symlink("nowhere", "$root/gone.blood")?
+        std.sys.Fs.write("$root/latin.blood", [0x2f, 0x2f, 0xe9])?
+        let (sources, unreadable) = read_sources(root)?
+        assert sources.len() == 1 && unreadable.len() == 1 && unreadable[0].starts_with("latin.blood ")
+    }
+}
+
+test "from a folder further down the bot is found, but not beyond its package or workspace" {
+    provide { std.sys.Host } {
+        let place = std.r#test.TempDir.new()?
+        defer place.close() ?? ()
+        let root = place.path()
+        for folder in ["all", "all/bot", "all/bot/jobs", "alone", "alone/jobs"] { std.sys.Fs.create_dir("$root/$folder")? }
+        for file in ["all/workspace.blood", "all/bot/package.blood", "alone/package.blood"] { std.sys.write_text("$root/$file", "")? }
+        assert folders_up("$root/all/bot/jobs")? == ["$root/all/bot/jobs", "$root/all/bot/jobs/..", "$root/all/bot/jobs/../.."]
+        assert folders_up("$root/alone/jobs")? == ["$root/alone/jobs", "$root/alone/jobs/.."]
+    }
+}

@@ -4,7 +4,8 @@
 ///     blood run list.blood
 ///
 /// A bot is a file that says `Features_for_bot`, as in `discord.run_features(Features_for_bot)`. Its list goes beside
-/// it and has every struct with `@derive(discord.Feature)` in that folder and below. Tests don't count.
+/// it and has every struct with `@derive(discord.Feature)` in that folder and below. Tests don't count. In a folder
+/// without a bot it looks further up, as far as the package or workspace goes.
 ///
 /// `blood run list.blood -- --check` writes nothing and fails if a list is out of date.
 ///
@@ -40,17 +41,17 @@ priv fn check() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std
 }
 
 priv fn write() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, NothingWritten } {
-    let found = find(read_sources()?)
+    let (root, found) = look()?
     for note in found.notes { std.sys.Stdio.eprintln("note: $note") }
     if !found.problems.is_empty() {
         for problem in found.problems { std.sys.Stdio.eprintln(problem) }
         fail NothingWritten {}
     }
     for list in found.lists {
-        let changes = changes_of(list)?
+        let changes = changes_of(root, list)?
         if changes.is_empty() { std.sys.Stdio.eprintln("${list.path} is up to date (${count(list)})."); continue }
         for change in changes { std.sys.Stdio.eprintln(change) }
-        std.sys.write_text(list.path, list.text)?
+        std.sys.write_text("$root/${list.path}", list.text)?
         std.sys.Stdio.eprintln("Wrote ${list.path} (${count(list)}).")
     }
 }
@@ -59,42 +60,90 @@ priv fn count(list: List) -> str { if list.features == 1 { "1 feature" } else { 
 
 /// What's wrong with the lists in this folder and below. The test that `features.blood` brings along asks this.
 pub fn out_of_date() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let found = find(read_sources()?)
+    let (root, found) = look()?
     let wrong = found.problems.clone()
-    for list in found.lists { wrong.append_move(changes_of(list)?) }
+    for list in found.lists { wrong.append_move(changes_of(root, list)?) }
     if !wrong.is_empty() { wrong.push("Run `$COMMAND` in the bot's folder.") }
     wrong
 }
 
-priv fn read_sources() -> Vec<Source> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+/// Looks in this folder and then in those above it, until there is a bot. Returns the folder too.
+priv fn look() -> (str, Found) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folders = folders_up(".")?
+    let here = look_in(folders[0])?
+    for folder in folders {
+        let found = look_in(folder)?
+        if !found.lists.is_empty() { return (folder.clone(), found) }
+    }
+    (".", here)
+}
+
+/// `start` and the folders above it, as far as the package goes, or the workspace if there is one.
+priv fn folders_up(start: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folders: Vec<str> = [start.clone()]
+    let last: u64 = 0
+    let has_package = false
+    loop {
+        let folder = folders[folders.len() - 1].clone()
+        if std.sys.Fs.exists("$folder/workspace.blood")? { last = folders.len() - 1; break }
+        if !has_package && std.sys.Fs.exists("$folder/package.blood")? { last = folders.len() - 1; has_package = true }
+        let above = if folder == "." { ".." } else { "$folder/.." }
+        if std.sys.Fs.resolve(above)? == std.sys.Fs.resolve(folder)? { break }
+        folders.push(above)
+    }
+    [folders[i].clone() for i in 0..last + 1]
+}
+
+priv fn look_in(root: str) -> Found needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (sources, unreadable) = read_sources(root)?
+    let found = find(sources)
+    found.problems.append_cloned(unreadable)
+    found
+}
+
+/// All the `.blood` files below `root`, with paths from there, and a line for each that can't be read.
+priv fn read_sources(root: str) -> (Vec<Source>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let sources: Vec<Source> = []
-    let folders: Vec<str> = ["."]
+    let unreadable: Vec<str> = []
+    let folders: Vec<str> = [""]
     while folders.len() > 0 {
-        let folder = folders.pop() ?? "."
-        let entries = std.sys.Fs.list(folder) catch {
-            // Such as a database's files. The bot's code isn't in there, or it couldn't be compiled either.
-            std.sys.IoError { kind: .Denied, .. } => continue,
-            _ => ?
+        let folder = folders.pop() ?? ""
+        let entries = std.sys.Fs.list("$root/$folder") catch {
+            std.sys.IoError { kind, .. } => {
+                // Such as a database's files. The bot's code isn't in there, or it couldn't be compiled either.
+                if folder != "" && kind == .Denied { continue }
+                fail std.sys.IoError { kind, path: "$root/$folder" }
+            },
         }
         for entry in entries {
-            let path = if folder == "." { entry.name.clone() } else { "$folder/${entry.name}" }
-            if entry.kind == .Dir {
-                // Neither holds a bot's code, and both can be huge.
-                if !entry.name.starts_with(".") && entry.name != "node_modules" { folders.push(path) }
-            } else if entry.name.ends_with(".blood") { sources.push(Source { path, text: std.sys.Fs.read_text(path)? }) }
+            // Git's, Blood's and the system's own folders, and what editors leave beside a file that is open.
+            if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
+            let path = if folder == "" { entry.name.clone() } else { "$folder/${entry.name}" }
+            if entry.kind == .Dir { folders.push(path); continue }
+            if !entry.name.ends_with(".blood") { continue }
+            let text = std.sys.Fs.read_text("$root/$path") catch {
+                std.sys.IoError { kind, .. } => {
+                    // A link to nowhere.
+                    if !(entry.kind == .Symlink && kind == .NotFound) { unreadable.push("$path can't be read: $kind.") }
+                    continue
+                },
+                std.Malformed { .. } => { unreadable.push("$path isn't UTF-8, so Blood can't read it either."); continue },
+            }
+            sources.push(Source { path, text })
         }
     }
-    sources
+    (sources, unreadable)
 }
 
 /// What a list lacks or has too much. Empty if it's up to date.
-priv fn changes_of(list: List) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let old = if std.sys.Fs.exists(list.path)? { std.sys.Fs.read_text(list.path)? } else { "" }
-    compare(list, old)
+priv fn changes_of(root: str, list: List) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "$root/${list.path}"
+    compare(list, if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" })
 }
 
 pub fn compare(list: List, old: str) -> Vec<str> {
-    if old == list.text { return [] }
+    // Git may write a checkout with Windows' line ends.
+    if old.replace("\r\n", "\n") == list.text { return [] }
     if old == "" { return ["${list.path} isn't there yet."] }
     let had = listed_in(old)
     let changes = ["${list.path} lacks `$name`." for name in without(list.names, had)]
@@ -244,7 +293,8 @@ priv fn declared_in(source: Source) -> Declared {
         match token.text {
             "namespace" => space = next,
             "@" => {
-                let inside = argument_of(tokens, i + 1)
+                i += 1
+                let inside = argument_of(tokens, i)
                 if next == "derive" && inside.contains("discord.Feature") { is_feature = true }
                 if next == "discord.Feature" && inside.any({ word => word == "reaction" || word == "Events" || word.ends_with(".Events") }) { takes_all = true }
             },
@@ -262,8 +312,9 @@ priv fn declared_in(source: Source) -> Declared {
                 takes_all = false
                 is_priv = false
             },
-            "enum" | "trait" | "impl" | "service" | "layer" | "const" | "test" | "alias" | "bundle" => { is_feature = false; takes_all = false; is_priv = false },
-            _ => {},
+            "pub" | "linear" => {},
+            // Something else begins or goes on, and what stood before a struct isn't about the next one.
+            _ => { is_feature = false; takes_all = false; is_priv = false },
         }
     }
     declared
@@ -303,6 +354,12 @@ priv fn package_of(path: str, packages: Vec<str>) -> str {
 
 priv struct Bot { folder: str, space: str, package: str }
 
+/// What Blood itself takes for a test file. The bot can't use what is in one.
+priv fn is_test(path: str) -> bool {
+    path.ends_with("_tests.blood") || path.ends_with("_test.blood") || path.ends_with("_spec.blood")
+        || path == "tests.blood" || path.ends_with("/tests.blood") || path.starts_with("tests/") || path.contains("/tests/")
+}
+
 /// `sources` are all the `.blood` files, with paths from one folder.
 pub fn find(sources: Vec<Source>) -> Found {
     let packages = [folder_of(source.path) for source in sources if source.path == "package.blood" || source.path.ends_with("/package.blood")]
@@ -310,7 +367,7 @@ pub fn find(sources: Vec<Source>) -> Found {
     let functions: Vec<Function> = []
     let bots: Vec<Bot> = []
     for source in sources {
-        if source.path.ends_with("_tests.blood") { continue }
+        if is_test(source.path) { continue }
         let declared = declared_in(source)
         features.append_move(declared.features)
         functions.append_move(declared.functions)
@@ -365,12 +422,21 @@ pub fn find(sources: Vec<Source>) -> Found {
         let bot = bots[i]
         let path = if bot.folder == "" { "features.blood" } else { "${bot.folder}/features.blood" }
         for source in sources {
-            if source.path == path && !source.text.starts_with(HEADER) { found.problems.push("$path was written by hand. Rename it, because the list goes there.") }
+            if source.path != path { continue }
+            if !source.text.starts_with(HEADER) { found.problems.push("$path was written by hand. Rename it, because the list goes there.") }
+            else if !is_untouched(source.text) { found.problems.push("$path has something that this script didn't write. Move what is yours to another file, delete $path and run this again.") }
         }
         if counts[i] == 0 { found.problems.push("There is no struct with `@derive(discord.Feature)` beside $path or below.") }
         found.lists.push(List { path, features: counts[i], text: write_list(bot.space, names_by_bot[i]), names: names_by_bot[i].clone() })
     }
     found
+}
+
+/// Whether a list is as the script wrote it, whatever it has in it.
+priv fn is_untouched(text: str) -> bool {
+    let tokens = tokens_of(text)
+    let space = if tokens.len() > 1 && tokens[0].text == "namespace" { tokens[1].text.clone() } else { "" }
+    text.replace("\r\n", "\n") == write_list(space, listed_in(text))
 }
 
 priv const HEADER: str = "// Written by `blood run list.blood`. Don't edit it, run that again."

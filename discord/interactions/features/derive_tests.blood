@@ -27,3 +27,9 @@ test "the list refuses two features with one name, and a function that nothing w
         assert (try check_functions(roll, .Command, [])).is_ok() == is_right
     }
 }
+
+test "an answer to messages has to work somewhere" {
+    assert places_of("Ping", [arg("contexts", .Str { value: "BotDm" })])? == (false, true)
+    assert places_of("Ping", [])? == (true, true)
+    for wrong in ["", " ", "PrivateChannel"] { assert (try places_of("Ping", [arg("contexts", .Str { value: wrong.clone() })])).is_err() }
+}

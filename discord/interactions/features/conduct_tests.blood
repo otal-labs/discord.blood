@@ -1,0 +1,106 @@
+/// Jobs, and clocks that somebody puts right.
+namespace discord.interactions
+
+/// A clock whose wall time can jump while the machine's own goes on. A wait passes the time at once. After `jump_after`
+/// waits the wall clock moves by `jump_s`. The bot stops after `stop_after` waits.
+priv layer JumpClock(start_s: i64, jump_after: u64, jump_s: i64): std.sys.Clock, Jumps {
+    let state: std.sync.Mutex<JumpState> = jump_state(start_s)
+    defer drop_jumps(move state)
+    fn now() -> u64 { state.with { mut s => s.now } }
+    fn wall() -> std.time.Timestamp { state.with { mut s => std.time.Timestamp { ns: s.now.to_i64() + s.offset } } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) { state.with { mut s => s.now += std.num.max(d.ns, 0).to_u64() } }
+    fn pass_until(until: u64) -> u64 {
+        state.with { mut s =>
+            s.now = std.num.max(s.now, until)
+            s.waits += 1
+            if s.waits == jump_after { s.offset += jump_s * 1_000_000_000 }
+            s.waits
+        }
+    }
+}
+priv fn jump_state(start_s: i64) -> std.sync.Mutex<JumpState> { std.sync.Mutex.new(JumpState { now: 1, offset: start_s * 1_000_000_000, waits: 0 }) }
+priv fn drop_jumps(move state: std.sync.Mutex<JumpState>) { let _ = state.into_inner() }
+priv struct JumpState { now: u64, offset: i64, waits: u64 }
+priv shareable service Jumps { fn pass_until(until: u64) -> u64 }
+
+priv layer WaitingBot: discord.Bot needs { Jumps } {
+    fn take_turn(key: str, every_ms: u64) -> Option<u64> { .None }
+    fn watch(filter: Filter) -> u64 { 1 }
+    fn next_for(watch: u64, until_ns: u64) -> Option<discord.Event> { let _ = Jumps.pass_until(until_ns); .None }
+    fn hand_back(watch: u64, move event: discord.Event) {}
+    fn unwatch(watch: u64) {}
+}
+
+priv const NINE: i64 = 1_798_189_200 // 2026-12-25T09:00:00Z
+
+test "a job waits for its time" {
+    provide { JumpClock(NINE - 600, 0, 0) } { provide { WaitingBot } {
+        let .Some(due) = wait_until_due("0 9 * * *") else { fail discord.Error.Cancelled }
+        std.test.assert_eq("due", due.unix_ms() / 1000, NINE)
+    } }
+}
+
+test "a clock put right from a wrong future doesn't put the job off" {
+    // It starts a year ahead, and is put right after 2 minutes.
+    provide { JumpClock(NINE - 600 + 365 * 86400, 2, -365 * 86400) } { provide { WaitingBot } {
+        let .Some(due) = wait_until_due("0 9 * * *") else { fail discord.Error.Cancelled }
+        std.test.assert_eq("next run by the right clock", due.unix_ms() / 1000, NINE)
+    } }
+}
+
+test "a clock put right from the past doesn't run a daily job at any moment" {
+    // Like a small computer without a battery: it starts in 1970, and the network sets the clock after 2 minutes, to 03:00.
+    provide { JumpClock(600, 2, NINE - 6 * 3600 - 600) } { provide { WaitingBot } {
+        let .Some(_) = wait_until_due("0 9 * * *") else { fail discord.Error.Cancelled }
+        std.test.assert_eq("wall time of the run", std.sys.Clock.wall().ns / 1_000_000_000, NINE)
+    } }
+}
+
+test "a clock that goes back by a moment doesn't run a job twice" {
+    provide { JumpClock(NINE - 60, 2, -1) } { provide { WaitingBot } {
+        let .Some(first) = wait_until_due("0 9 * * *") else { fail discord.Error.Cancelled }
+        // The job is quick, and the network then sets the clock back by a second.
+        let _ = Jumps.pass_until(std.sys.Clock.now() + 1000)
+        let .Some(second) = wait_until_due("0 9 * * *", .Some(first)) else { fail discord.Error.Cancelled }
+        std.test.assert_eq("hours between the runs", (second.unix_ms() - first.unix_ms()) / 3_600_000, 24)
+    } }
+}
+
+@derive(discord.Feature)
+@discord.Feature(job: "0 0 1 1 *")
+priv struct Yearly {}
+priv fn Yearly.run(y: Yearly, due: discord.Timestamp) fails { discord.Error } {}
+
+/// Slow
+@derive(discord.Feature)
+priv struct Slow {}
+priv fn Slow.run(s: Slow, ctx: discord.Context) needs { discord.Rest, std.sys.Clock } fails { discord.Error } {
+    ctx.reply("begins")?
+    std.sys.Clock.sleep(std.time.millis(300))
+    let _ = discord.rest.create_message(discord.testing.CHANNEL_ID, discord.MessageCreateRequest { content: .Some("ends") })?
+}
+
+@deriver(discord.features, attr_owner: discord.Feature, uses: [Slow, Slow.run, Yearly, Yearly.run])
+priv trait WithJob {}
+
+@derive(WithJob)
+priv fn timed(call: discord.Call) {}
+
+@timeout(ms: 30000)
+test "a job that waits gives no handler a place" {
+    provide { std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, std.Log.Null, NoGateway, discord.Settings.Of(discord.Config { register: false, ..bot_config(1) }) } {
+        provide { Scripted([discord.testing.command("slow"), discord.testing.command("slow")], .None, 4) } { discord.run_features(WithJob_for_timed)? }
+        std.test.assert_eq("order", discord.testing.replies(), ["begins", "ends", "begins", "ends"])
+    }
+}
+
+test "a job that takes longer than its period skips what came round meanwhile" {
+    provide { JumpClock(NINE + 5, 0, 0) } { provide { WaitingBot } {
+        let .Some(first) = wait_until_due("* * * * *") else { return }
+        let _ = Jumps.pass_until(std.sys.Clock.now() + 150_000_000_000)
+        let .Some(second) = wait_until_due("* * * * *", .Some(first)) else { return }
+        std.test.assert_eq("seconds between", (second.unix_ms() - first.unix_ms()) / 1000, 180)
+    } }
+}
+

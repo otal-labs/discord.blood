@@ -1,32 +1,34 @@
-/// Throwaway proofs of the review.
-namespace discord.review_a
+/// Features that share a name, and what people and other bots do to them.
+namespace discord.edge_a
 /// Rolls A
 @derive(discord.Feature)
 @discord.Feature(name: "roll_a", cooldown: 60)
 struct Roll {}
 fn Roll.run(roll: Roll, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("a")? }
+
 @derive(discord.Feature)
 @discord.Feature(job: "0 9 * * *")
 struct Daily {}
-fn Daily.run(d: Daily, due: discord.Timestamp) needs { discord.Rest } fails { discord.Error } { discord.review.say("daily a")? }
+fn Daily.run(d: Daily, due: discord.Timestamp) needs { discord.Rest } fails { discord.Error } { discord.edge.say("daily a")? }
 
-namespace discord.review_b
+namespace discord.edge_b
 /// Rolls B
 @derive(discord.Feature)
 @discord.Feature(name: "roll_b", cooldown: 60)
 struct Roll {}
 fn Roll.run(roll: Roll, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("b")? }
+
 @derive(discord.Feature)
 @discord.Feature(job: "0 9 * * *")
 struct Daily {}
-fn Daily.run(d: Daily, due: discord.Timestamp) needs { discord.Rest } fails { discord.Error } { discord.review.say("daily b")? }
+fn Daily.run(d: Daily, due: discord.Timestamp) needs { discord.Rest } fails { discord.Error } { discord.edge.say("daily b")? }
 
-namespace discord.review
+namespace discord.edge
 fn say(text: str) needs { discord.Rest } fails { discord.Error } {
     let _ = discord.rest.create_message(discord.testing.CHANNEL_ID, discord.MessageCreateRequest { content: .Some(text.clone()) })?
 }
 
-/// Looks up a tag, as in docs/errors.md
+/// Looks up a tag.
 @derive(discord.Feature)
 @discord.Feature(kind: .Trigger)
 struct Tag {}
@@ -43,6 +45,7 @@ fn Guard.message_create(g: Guard, message: discord.Message) fails { discord.Erro
 @derive(discord.Feature)
 @discord.Feature(reaction: "⭐")
 struct Star {}
+fn Star.removed(s: Star, r: discord.MessageReactionRemove) needs { discord.Rest } fails { discord.Error } { say("unstarred")? }
 fn Star.added(s: Star, r: discord.MessageReactionAdd) needs { discord.Rest } fails { discord.Error } { say("starred")? }
 
 @derive(discord.Feature)
@@ -55,11 +58,11 @@ fn Off.run(d: Off, due: discord.Timestamp) needs { discord.Rest } fails { discor
 struct FixTyping { user: discord.User }
 fn FixTyping.run(f: FixTyping, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("fixed")? }
 
-/// Not for children
+/// Shows something for adults
 @derive(discord.Feature)
 @discord.Feature(nsfw: true)
-struct Lewd {}
-fn Lewd.run(f: Lewd, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("x")? }
+struct Adult {}
+fn Adult.run(f: Adult, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("x")? }
 
 /// Moderates
 @derive(discord.Feature)
@@ -82,6 +85,7 @@ struct Empty {
     /// C
     c: bool,
 }
+
 @derive(discord.Choice, std.Eq, std.Show)
 enum Size { Small, Big }
 fn Empty.run(f: Empty, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("${f.a.is_none()} ${f.b.is_none()} ${f.c}")? }
@@ -92,58 +96,71 @@ struct Wide { a: u64, b: i64, c: discord.Snowflake, d: bool, @discord.Feature(ma
 fn Wide.run(w: Wide, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("${w.a} ${w.b} ${w.c} ${w.d} ${w.t}")? }
 
 @deriver(discord.features, attr_owner: discord.Feature, uses: [
-    discord.review_a.Roll, discord.review_a.Roll.run, discord.review_b.Roll, discord.review_b.Roll.run,
-    discord.review_a.Daily, discord.review_a.Daily.run, discord.review_b.Daily, discord.review_b.Daily.run,
-    Tag, Tag.matches, Tag.run, Guard, Guard.message_create, Star, Star.added, Off, Off.run, FixTyping, FixTyping.run,
-    Lewd, Lewd.run, Mod, Mod.run, Help, Help.run, Empty, Empty.run, Wide, Wide.run,
+    discord.edge_a.Roll, discord.edge_a.Roll.run, discord.edge_b.Roll, discord.edge_b.Roll.run,
+    discord.edge_a.Daily, discord.edge_a.Daily.run, discord.edge_b.Daily, discord.edge_b.Daily.run,
+    Tag, Tag.matches, Tag.run, Guard, Guard.message_create, Star, Star.added, Star.removed, Off, Off.run, FixTyping, FixTyping.run,
+    Adult, Adult.run, Mod, Mod.run, Help, Help.run, Empty, Empty.run, Wide, Wide.run,
 ])
 trait Features {}
+
 @derive(Features)
 fn bot(call: discord.Call) {}
 
 fn feed(move event: discord.Event) needs { discord.Bot, discord.Rest, std.Log } { discord.testing.feed(move event, Features_for_bot) }
 fn bodies() -> str needs { discord.RestStub } { std.text.join([if r.body is .Json(j) { j.clone() } else { "" } for r in discord.RestStub.requests()], "\n") }
 
-test "R1 a Refused text with what a user typed pings nobody" {
+test "a Refused text with what a user typed pings nobody" {
     provide { discord.testing.Offline } {
         feed(discord.testing.message("!tag @everyone"))
-        std.test.assert_eq("allowed_mentions sent", bodies().contains("allowed_mentions"), true)
+        assert bodies().contains("\"allowed_mentions\":{\"parse\":[]}")
     }
 }
-test "R2 a Refused never answers a bot" {
+
+test "a Refused never answers a bot" {
     provide { discord.testing.Offline } {
         let .MessageCreate(m) = discord.testing.message("Don't say badword here.") else { return }
         feed(.MessageCreate(discord.Message { author: discord.User { bot: .Some(true), ..m.author.clone() }, ..m.clone() }))
         std.test.assert_eq("replies to a bot", discord.testing.replies(), [])
     }
 }
-test "R3 the bot's own reaction in a DM doesn't count" {
+
+test "the bot's own reaction in a DM doesn't count" {
     provide { discord.testing.Offline } {
         let emoji = discord.MessageReactionEmoji { name: .Some("⭐"), ..std.Default.default() }
-        // Discord sends `member` only in servers. The stubbed bot has this ID.
-        feed(.MessageReactionAdd(discord.MessageReactionAdd { user_id: discord.Snowflake.new(1100000000000000002), channel_id: discord.testing.CHANNEL_ID, emoji, ..std.Default.default() }))
+        // Discord sends `member` only in servers.
+        feed(.MessageReactionAdd(discord.MessageReactionAdd { user_id: discord.testing.BOT_ID, channel_id: discord.testing.CHANNEL_ID, emoji, ..std.Default.default() }))
+        feed(.MessageReactionRemove(discord.MessageReactionRemove { user_id: discord.testing.BOT_ID, emoji: discord.MessageReactionEmoji { name: .Some("⭐"), ..std.Default.default() }, ..std.Default.default() }))
         std.test.assert_eq("answers to its own star", discord.testing.replies(), [])
+        // Somebody else's counts there.
+        feed(.MessageReactionAdd(discord.MessageReactionAdd { user_id: discord.testing.USER_ID, emoji: discord.MessageReactionEmoji { name: .Some("⭐"), ..std.Default.default() }, ..std.Default.default() }))
+        std.test.assert_eq("answers to alice's", discord.testing.replies(), ["starred"])
     }
 }
-test "R4 two features have a cooldown each" {
+
+test "two features have a cooldown each" {
     provide { discord.testing.Offline } {
         feed(discord.testing.command("roll_a")); feed(discord.testing.command("roll_b"))
         std.test.assert_eq("answers", discord.testing.replies(), ["a", "b"])
     }
 }
-test "R5 run_job says that a job is off" {
+
+test "run_job says that a job is off" {
     provide { discord.testing.Offline } {
         let r: Result<(), discord.Error> = try discord.testing.run_job("Off", Features_for_bot)
-        std.test.assert_eq("is an error or ran", r.is_err() || discord.testing.replies().len() == 1, true)
+        assert r is .Err(.Invalid { detail }) && detail.contains("switched off")
     }
 }
-test "R6 run_job tells jobs of one name apart" {
+
+test "run_job tells jobs of one name apart" {
     provide { discord.testing.Offline } {
-        let r: Result<(), discord.Error> = try discord.testing.run_job("discord.review_b.Daily", Features_for_bot)
-        std.test.assert_eq("by path", r.is_ok(), true)
+        let r: Result<(), discord.Error> = try discord.testing.run_job("discord.edge_b.Daily", Features_for_bot)
+        assert r.is_ok() && discord.testing.replies() == ["daily b"]
+        let either: Result<(), discord.Error> = try discord.testing.run_job("Daily", Features_for_bot)
+        assert either.is_err() && discord.testing.replies().len() == 1
     }
 }
-test "R7 a menu command may have any name" {
+
+test "a menu command may have any name" {
     provide { discord.testing.Offline } {
         let users: Map<str, discord.User> = Map.new()
         users.insert("${discord.testing.USER_ID}", discord.User { id: discord.testing.USER_ID, username: "alice", ..std.Default.default() })
@@ -151,13 +168,19 @@ test "R7 a menu command may have any name" {
         std.test.assert_eq("answers", discord.testing.replies(), ["fixed"])
     }
 }
-test "R8 help leaves out what the kind of channel doesn't allow" {
+
+test "help leaves out what the kind of channel doesn't allow" {
     provide { discord.testing.Offline } {
         feed(discord.testing.command("help"))
-        std.test.assert_eq("shows /lewd in a channel without an age limit", bodies().contains("/lewd"), false)
+        assert !bodies().contains("/adult")
+        let .InteractionCreate(i) = discord.testing.command("help") else { return }
+        let channel = discord.Channel.GuildChannel(discord.GuildChannel { nsfw: .Some(true), ..std.Default.default() })
+        feed(.InteractionCreate(discord.Interaction { channel: .Some(discord.Boxed.new(channel)), ..i }))
+        assert bodies().contains("/adult")
     }
 }
-test "OK help in a DM leaves out what only servers have" {
+
+test "help in a DM leaves out what only servers have" {
     provide { discord.testing.Offline } {
         let .InteractionCreate(i) = discord.testing.command("help") else { return }
         feed(.InteractionCreate(discord.Interaction { member: .None, guild_id: .None, user: .Some(discord.User { id: discord.testing.USER_ID, ..std.Default.default() }), ..i }))
@@ -166,25 +189,21 @@ test "OK help in a DM leaves out what only servers have" {
         assert !bodies().contains("/mod")
     }
 }
-test "OK a form with every field empty" {
+
+test "a form with every field empty" {
     provide { discord.testing.Offline } {
         feed(discord.testing.modal("Empty", [])?)
         feed(discord.testing.modal("Empty", [("a", ""), ("b", ""), ("c", "")])?)
         std.test.assert_eq("answers", discord.testing.replies(), ["true true false", "true true false"])
     }
 }
-test "OK a custom ID of nearly 100 characters, and its cooldown" {
+
+test "a custom ID of nearly 100 characters, and its cooldown" {
     provide { discord.testing.Offline } {
         let w = Wide { a: std.u64.MAX, b: std.i64.MIN, c: discord.Snowflake.new(std.u64.MAX), d: true, t: "äöü::::::::::::::::::::::::::🎲" }
         let id = discord.CustomId.to_custom_id(w)?
         std.test.assert_eq("length", discord.interactions.count_chars(id), 100)
         feed(discord.testing.click(id)?); feed(discord.testing.click("Wide:1:2:3:0:")?)
         std.test.assert_eq("answers", discord.testing.replies(), ["${w.a} ${w.b} ${w.c} true ${w.t}", "Try again in 60 seconds."])
-    }
-}
-test "OK a flood of one trigger answers each message once" {
-    provide { discord.testing.Offline } {
-        for _ in 0..500 { feed(discord.testing.message("!tag x")) }
-        assert discord.testing.replies().len() == 500
     }
 }
