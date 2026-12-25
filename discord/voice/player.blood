@@ -63,8 +63,10 @@ priv fn start_playing(mut player: Player) {
     player.is_paused = false
 }
 
-/// Queues a packet. One that isn't Opus is dropped.
+/// Queues a packet. One that isn't Opus is dropped, and so is one that comes after the end: the answer
+/// to a request from before a stop must not play.
 priv fn queue_packet(mut player: Player, move packet: Vec<u8>) {
+    if player.state is .Idle || player.is_finished { return }
     let .Some(samples) = packet_samples(packet) else { return }
     player.queued += samples.to_u64()
     player.queue.push_back(packet)

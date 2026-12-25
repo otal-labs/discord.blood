@@ -1,0 +1,71 @@
+namespace discord.voice
+
+/// What this client told the gateway and can't be sure has arrived. The gateway sends again what a
+/// dropped connection lost of its own messages, but it can't know what was lost of ours.
+///
+/// One rule covers every message. It stays here until something settles it: the answer it was for, a
+/// newer message of its kind, or an answered heartbeat, since the gateway reads in order and so has read
+/// everything sent before that. What a dropped connection leaves here is sent once more on the next.
+///
+/// Not at once, though: the gateway may have read a message whose answer was lost instead, and it ends a
+/// session that selects its protocol twice. So a heartbeat goes first. Its answer comes behind everything
+/// the gateway sends again, and what that hasn't settled never arrived.
+priv struct Outbox {
+    /// Whether the gateway knows this session on the current connection.
+    is_open: bool = false,
+    owed: Vec<Owed> = [],
+}
+
+/// What a message is about. A newer one takes the place of an older one.
+@derive(std.Copy, std.Eq, std.Show)
+priv enum Topic { Protocol, Speaking, KeyPackage, Commit, Refusal, Ready { transition: u16 } }
+
+@derive(std.Copy, std.Eq, std.Show)
+priv enum Fate {
+    /// Its connection is gone, or there was none.
+    Lost,
+    Sent,
+    /// Sent before the heartbeat that is out.
+    Covered,
+}
+
+priv struct Owed { topic: Topic, message: Action, fate: Fate }
+
+/// Sends a message now, or once there is a connection.
+priv fn post(mut box: Outbox, topic: Topic, message: Action, mut out: Vec<Action>) {
+    settle(mut box, topic)
+    if box.is_open { out.push(message.clone()) }
+    box.owed.push(Owed { topic, message: message.clone(), fate: if box.is_open { .Sent } else { .Lost } })
+}
+
+/// There is no more need to send this again.
+priv fn settle(mut box: Outbox, topic: Topic) { box.owed.retain { owed => owed.topic != topic } }
+
+/// What became of the message about `topic`, unless that is settled.
+priv fn fate_of(box: Outbox, topic: Topic) -> Option<Fate> {
+    let i = box.owed.find_index { owed => owed.topic == topic } ?? return .None
+    .Some(box.owed[i].fate)
+}
+
+priv fn has_lost(box: Outbox) -> bool { box.owed.find_index({ owed => owed.fate == .Lost }) is .Some(_) }
+
+priv fn connection_lost(mut box: Outbox) {
+    box.is_open = false
+    for owed in mut box.owed { owed.fate = .Lost }
+}
+
+priv fn heartbeat_sent(mut box: Outbox) {
+    for owed in mut box.owed { if owed.fate == .Sent { owed.fate = .Covered } }
+}
+
+/// The gateway answered the heartbeat.
+priv fn heartbeat_answered(mut box: Outbox, mut out: Vec<Action>) {
+    box.owed.retain { owed => owed.fate != .Covered }
+    if !box.is_open { return }
+    for owed in mut box.owed {
+        if owed.fate == .Lost {
+            out.push(owed.message.clone())
+            owed.fate = .Sent
+        }
+    }
+}

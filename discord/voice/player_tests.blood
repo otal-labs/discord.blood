@@ -61,14 +61,18 @@ test "a pause and a gap in the stream fall silent, and playback goes on where it
     assert run(mut player, 5_000, 5_010) == [(5_000, 4)]
 }
 
-test "stopping drops what is queued" {
+test "stopping drops what is queued and what is fed after it" {
     let player = Player {}
     start_playing(mut player)
     for n in 1..=50 { queue_packet(mut player, packet(n)) }
     let _ = run(mut player, 1_000, 1_010)
     stop_playing(mut player)
+    queue_packet(mut player, packet(51))
     let rest = run(mut player, 1_010, 3_000)
     assert rest.len() == 6 && rest[5] == (1_120, 0)
+    // Nor does it wait for the next playback.
+    queue_packet(mut player, packet(52))
+    assert player.queue.is_empty() && player.queued == 0
 }
 
 test "short frames keep to the clock and anything that isn't Opus is dropped" {
