@@ -56,17 +56,21 @@ impl std.Json for AfkTimeouts {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for AfkTimeouts {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct BanUserFromGuildRequest {
     @std.Json(omit_empty: true) pub delete_message_seconds: Option<i64> = .None,
     @std.Json(omit_empty: true) pub delete_message_days: Option<i64> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ConnectedAccountGuild {
-    pub id: Snowflake = Snowflake { value: 0 },
     pub name: str = "",
-    pub icon: Option<str> = .None,
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -111,55 +115,59 @@ impl std.Json for FormField {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
-pub struct Guild {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
-    pub icon: Option<str> = .None,
-    pub description: Option<str> = .None,
-    pub home_header: Option<str> = .None,
-    pub splash: Option<str> = .None,
-    pub discovery_splash: Option<str> = .None,
-    pub features: Vec<GuildFeatures> = [],
-    pub banner: Option<str> = .None,
-    pub owner_id: Snowflake = Snowflake { value: 0 },
-    pub application_id: Option<Snowflake> = .None,
-    pub r#region: str = "",
-    pub afk_channel_id: Option<Snowflake> = .None,
-    pub afk_timeout: AfkTimeouts = .Unknown(-1),
-    pub system_channel_id: Option<Snowflake> = .None,
-    pub system_channel_flags: SystemChannelFlags = SystemChannelFlags {},
-    pub widget_enabled: bool = false,
-    pub widget_channel_id: Option<Snowflake> = .None,
-    pub verification_level: VerificationLevels = .Unknown(-1),
-    pub roles: Vec<GuildRole> = [],
-    pub default_message_notifications: UserNotificationSettings = .Unknown(-1),
-    pub mfa_level: GuildMFALevel = .Unknown(-1),
-    pub explicit_content_filter: GuildExplicitContentFilterTypes = .Unknown(-1),
-    pub max_presences: Option<i64> = .None,
-    pub max_members: i64 = 0,
-    pub max_stage_video_channel_users: i64 = 0,
-    pub max_video_channel_users: i64 = 0,
-    pub vanity_url_code: Option<str> = .None,
-    pub premium_tier: PremiumGuildTiers = .Unknown(-1),
-    pub premium_subscription_count: i64 = 0,
-    pub preferred_locale: AvailableLocalesEnum = .Unknown(""),
-    pub rules_channel_id: Option<Snowflake> = .None,
-    pub safety_alerts_channel_id: Option<Snowflake> = .None,
-    pub public_updates_channel_id: Option<Snowflake> = .None,
-    pub premium_progress_bar_enabled: bool = false,
-    pub premium_progress_bar_enabled_user_updated_at: Option<Timestamp> = .None,
-    pub nsfw: bool = false,
-    pub nsfw_level: GuildNSFWContentLevel = .Unknown(-1),
-    pub emojis: Vec<Emoji> = [],
-    pub stickers: Vec<GuildSticker> = [],
-    pub incidents_data: Option<GuildIncidentsData> = .None,
+impl std.Default for FormField {
+    fn default() -> Self { .Unknown(RawJson {}) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
+pub struct Guild {
+    pub widget_enabled: bool = false,
+    pub widget_channel_id: Option<Snowflake>,
+    @std.Json(default: true) pub verification_level: VerificationLevels,
+    pub vanity_url_code: Option<str>,
+    pub system_channel_id: Option<Snowflake>,
+    @std.Json(default: true) pub system_channel_flags: SystemChannelFlags,
+    @std.Json(default: true) pub stickers: Vec<GuildSticker>,
+    pub splash: Option<str>,
+    pub safety_alerts_channel_id: Option<Snowflake>,
+    pub rules_channel_id: Option<Snowflake>,
+    @std.Json(default: true) pub roles: Vec<GuildRole>,
+    pub r#region: str = "",
+    pub public_updates_channel_id: Option<Snowflake>,
+    @std.Json(default: true) pub premium_tier: PremiumGuildTiers,
+    pub premium_subscription_count: i64 = 0,
+    pub premium_progress_bar_enabled_user_updated_at: Option<Timestamp>,
+    pub premium_progress_bar_enabled: bool = false,
+    @std.Json(default: true) pub preferred_locale: AvailableLocalesEnum,
+    @std.Json(default: true) pub owner_id: Snowflake,
+    @std.Json(default: true) pub nsfw_level: GuildNSFWContentLevel,
+    pub nsfw: bool = false,
+    pub name: str = "",
+    @std.Json(default: true) pub mfa_level: GuildMFALevel,
+    pub max_video_channel_users: i64 = 0,
+    pub max_stage_video_channel_users: i64 = 0,
+    pub max_presences: Option<i64>,
+    pub max_members: i64 = 0,
+    pub incidents_data: Option<GuildIncidentsData>,
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
+    pub home_header: Option<str>,
+    @std.Json(default: true) pub features: Vec<GuildFeatures>,
+    @std.Json(default: true) pub explicit_content_filter: GuildExplicitContentFilterTypes,
+    @std.Json(default: true) pub emojis: Vec<Emoji>,
+    pub discovery_splash: Option<str>,
+    pub description: Option<str>,
+    @std.Json(default: true) pub default_message_notifications: UserNotificationSettings,
+    pub banner: Option<str>,
+    pub application_id: Option<Snowflake>,
+    @std.Json(default: true) pub afk_timeout: AfkTimeouts,
+    pub afk_channel_id: Option<Snowflake>,
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildBan {
-    pub user: User = User {},
-    pub reason: Option<str> = .None,
+    @std.Json(default: true) pub user: User,
+    pub reason: Option<str>,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -204,6 +212,10 @@ impl std.Json for GuildExplicitContentFilterTypes {
         GuildExplicitContentFilterTypes.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for GuildExplicitContentFilterTypes {
+    fn default() -> Self { .Unknown(-1) }
 }
 
 @derive(std.Eq, std.Hash, std.Show)
@@ -354,13 +366,17 @@ impl std.Json for GuildFeatures {
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for GuildFeatures {
+    fn default() -> Self { .Unknown("") }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildHomeSettings {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    pub welcome_message: Option<WelcomeMessage>,
+    @std.Json(default: true) pub resource_channels: Vec<ResourceChannel>,
+    @std.Json(default: true) pub new_member_actions: Vec<NewMemberAction>,
     pub enabled: bool = false,
-    pub welcome_message: Option<WelcomeMessage> = .None,
-    pub new_member_actions: Vec<NewMemberAction> = [],
-    pub resource_channels: Vec<ResourceChannel> = [],
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -371,28 +387,28 @@ pub struct GuildIncidentActionsRequest {
     @std.Json(omit_empty: true) pub dms_disabled_until: Option<Timestamp> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildIncidentsData {
     /// When invites get enabled again
-    pub invites_disabled_until: Option<Timestamp> = .None,
+    pub invites_disabled_until: Option<Timestamp>,
     /// When direct messages get enabled again
-    pub dms_disabled_until: Option<Timestamp> = .None,
+    pub dms_disabled_until: Option<Timestamp>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildJoinRequest {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub created_at: Timestamp = Timestamp {},
-    pub reviewed_at: Option<Timestamp> = .None,
-    pub application_status: Option<GuildJoinRequestApplicationStatus> = .None,
+    @std.Json(default: true) pub user_id: Snowflake,
+    pub user: Option<User>,
+    pub reviewed_at: Option<Timestamp>,
     /// Reason request was rejected. Only set when application_status is REJECTED
-    pub rejection_reason: Option<str> = .None,
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub user_id: Snowflake = Snowflake { value: 0 },
-    pub user: Option<User> = .None,
+    pub rejection_reason: Option<str>,
+    @std.Json(default: true) pub id: Snowflake,
     /// Applicant's responses on join request form
-    pub form_responses: Option<Vec<FormField>> = .None,
-    pub actioned_by_user: Option<User> = .None,
+    pub form_responses: Option<Vec<FormField>>,
+    @std.Json(default: true) pub created_at: Timestamp,
+    pub application_status: Option<GuildJoinRequestApplicationStatus>,
+    pub actioned_by_user: Option<User>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Eq, std.Hash, std.Show)
@@ -443,10 +459,14 @@ impl std.Json for GuildJoinRequestApplicationStatus {
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for GuildJoinRequestApplicationStatus {
+    fn default() -> Self { .Unknown("") }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildJoinRequestsList {
-    pub total: Option<i64> = .None,
-    pub guild_join_requests: Option<Vec<GuildJoinRequest>> = .None,
+    pub total: Option<i64>,
+    pub guild_join_requests: Option<Vec<GuildJoinRequest>>,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -487,6 +507,10 @@ impl std.Json for GuildMFALevel {
         GuildMFALevel.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for GuildMFALevel {
+    fn default() -> Self { .Unknown(-1) }
 }
 
 @derive(std.Eq, std.Hash, std.Show)
@@ -537,6 +561,10 @@ impl std.Json for GuildMemberVerificationFormFieldType {
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
 }
 
+impl std.Default for GuildMemberVerificationFormFieldType {
+    fn default() -> Self { .Unknown("") }
+}
+
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
 pub enum GuildNSFWContentLevel {
     Default,
@@ -581,13 +609,17 @@ impl std.Json for GuildNSFWContentLevel {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for GuildNSFWContentLevel {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildOnboarding {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub prompts: Vec<OnboardingPrompt> = [],
-    pub default_channel_ids: Vec<Snowflake> = [],
+    @std.Json(default: true) pub prompts: Vec<OnboardingPrompt>,
+    @std.Json(default: true) pub mode: GuildOnboardingMode,
     pub enabled: bool = false,
-    pub mode: GuildOnboardingMode = .Unknown(-1),
+    @std.Json(default: true) pub default_channel_ids: Vec<Snowflake>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -630,6 +662,10 @@ impl std.Json for GuildOnboardingMode {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for GuildOnboardingMode {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct GuildPatchRequestPartial {
     @std.Json(omit_empty: true) pub name: Option<str> = .None,
@@ -655,144 +691,144 @@ pub struct GuildPatchRequestPartial {
     @std.Json(omit_empty: true) pub premium_progress_bar_enabled: Option<Nullable<bool>> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildPreview {
-    pub id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub stickers: Vec<GuildSticker>,
+    pub splash: Option<str>,
     pub name: str = "",
-    pub icon: Option<str> = .None,
-    pub description: Option<str> = .None,
-    pub home_header: Option<str> = .None,
-    pub splash: Option<str> = .None,
-    pub discovery_splash: Option<str> = .None,
-    pub features: Vec<GuildFeatures> = [],
-    pub approximate_member_count: i64 = 0,
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
+    pub home_header: Option<str>,
+    @std.Json(default: true) pub features: Vec<GuildFeatures>,
+    @std.Json(default: true) pub emojis: Vec<Emoji>,
+    pub discovery_splash: Option<str>,
+    pub description: Option<str>,
     pub approximate_presence_count: i64 = 0,
-    pub emojis: Vec<Emoji> = [],
-    pub stickers: Vec<GuildSticker> = [],
+    pub approximate_member_count: i64 = 0,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildProductPurchase {
-    pub listing_id: Snowflake = Snowflake { value: 0 },
     pub product_name: str = "",
+    @std.Json(default: true) pub listing_id: Snowflake,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildPrune {
-    pub pruned: Option<i64> = .None,
+    pub pruned: Option<i64>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildSearch {
-    pub messages: Vec<Vec<SearchMessage>> = [],
-    pub doing_deep_historical_index: bool = false,
     pub total_results: i64 = 0,
-    pub threads: Option<Vec<Thread>> = .None,
-    pub members: Option<Vec<ThreadMember>> = .None,
-    pub documents_indexed: Option<i64> = .None,
+    pub threads: Option<Vec<Thread>>,
+    @std.Json(default: true) pub messages: Vec<Vec<SearchMessage>>,
+    pub members: Option<Vec<ThreadMember>>,
+    pub doing_deep_historical_index: bool = false,
+    pub documents_indexed: Option<i64>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildWelcomeScreen {
-    pub description: Option<str> = .None,
-    pub welcome_channels: Vec<GuildWelcomeScreenChannel> = [],
+    @std.Json(default: true) pub welcome_channels: Vec<GuildWelcomeScreenChannel>,
+    pub description: Option<str>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildWithCounts {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
-    pub icon: Option<str> = .None,
-    pub description: Option<str> = .None,
-    pub home_header: Option<str> = .None,
-    pub splash: Option<str> = .None,
-    pub discovery_splash: Option<str> = .None,
-    pub features: Vec<GuildFeatures> = [],
-    pub banner: Option<str> = .None,
-    pub owner_id: Snowflake = Snowflake { value: 0 },
-    pub application_id: Option<Snowflake> = .None,
-    pub r#region: str = "",
-    pub afk_channel_id: Option<Snowflake> = .None,
-    pub afk_timeout: AfkTimeouts = .Unknown(-1),
-    pub system_channel_id: Option<Snowflake> = .None,
-    pub system_channel_flags: SystemChannelFlags = SystemChannelFlags {},
     pub widget_enabled: bool = false,
-    pub widget_channel_id: Option<Snowflake> = .None,
-    pub verification_level: VerificationLevels = .Unknown(-1),
-    pub roles: Vec<GuildRole> = [],
-    pub default_message_notifications: UserNotificationSettings = .Unknown(-1),
-    pub mfa_level: GuildMFALevel = .Unknown(-1),
-    pub explicit_content_filter: GuildExplicitContentFilterTypes = .Unknown(-1),
-    pub max_presences: Option<i64> = .None,
-    pub max_members: i64 = 0,
-    pub max_stage_video_channel_users: i64 = 0,
-    pub max_video_channel_users: i64 = 0,
-    pub vanity_url_code: Option<str> = .None,
-    pub premium_tier: PremiumGuildTiers = .Unknown(-1),
+    pub widget_channel_id: Option<Snowflake>,
+    @std.Json(default: true) pub verification_level: VerificationLevels,
+    pub vanity_url_code: Option<str>,
+    pub system_channel_id: Option<Snowflake>,
+    @std.Json(default: true) pub system_channel_flags: SystemChannelFlags,
+    @std.Json(default: true) pub stickers: Vec<GuildSticker>,
+    pub splash: Option<str>,
+    pub safety_alerts_channel_id: Option<Snowflake>,
+    pub rules_channel_id: Option<Snowflake>,
+    @std.Json(default: true) pub roles: Vec<GuildRole>,
+    pub r#region: str = "",
+    pub public_updates_channel_id: Option<Snowflake>,
+    @std.Json(default: true) pub premium_tier: PremiumGuildTiers,
     pub premium_subscription_count: i64 = 0,
-    pub preferred_locale: AvailableLocalesEnum = .Unknown(""),
-    pub rules_channel_id: Option<Snowflake> = .None,
-    pub safety_alerts_channel_id: Option<Snowflake> = .None,
-    pub public_updates_channel_id: Option<Snowflake> = .None,
+    pub premium_progress_bar_enabled_user_updated_at: Option<Timestamp>,
     pub premium_progress_bar_enabled: bool = false,
-    pub premium_progress_bar_enabled_user_updated_at: Option<Timestamp> = .None,
+    @std.Json(default: true) pub preferred_locale: AvailableLocalesEnum,
+    @std.Json(default: true) pub owner_id: Snowflake,
+    @std.Json(default: true) pub nsfw_level: GuildNSFWContentLevel,
     pub nsfw: bool = false,
-    pub nsfw_level: GuildNSFWContentLevel = .Unknown(-1),
-    pub emojis: Vec<Emoji> = [],
-    pub stickers: Vec<GuildSticker> = [],
-    pub incidents_data: Option<GuildIncidentsData> = .None,
-    pub approximate_member_count: Option<i64> = .None,
-    pub approximate_presence_count: Option<i64> = .None,
-}
-
-@derive(std.Json, std.Eq, std.Show)
-pub struct MultipleChoiceFormField {
-    /// Type of form field
-    pub field_type: GuildMemberVerificationFormFieldType = .MultipleChoice,
-    /// Label shown above field
-    pub label: Option<str> = .None,
-    /// Optional helper text shown below label
-    pub description: Option<str> = .None,
-    /// Whether applicant must fill in field
-    pub required: Option<bool> = .None,
-    /// Choices applicant can select from
-    pub choices: Vec<str> = [],
-    /// Index of choice selected by applicant
-    pub response: Option<i64> = .None,
-}
-
-@derive(std.Json, std.Eq, std.Show)
-pub struct MyGuild {
-    pub id: Snowflake = Snowflake { value: 0 },
     pub name: str = "",
-    pub icon: Option<str> = .None,
-    pub banner: Option<str> = .None,
-    pub owner: bool = false,
-    pub permissions: Permissions = Permissions {},
-    pub features: Vec<GuildFeatures> = [],
-    pub approximate_member_count: Option<i64> = .None,
-    pub approximate_presence_count: Option<i64> = .None,
+    @std.Json(default: true) pub mfa_level: GuildMFALevel,
+    pub max_video_channel_users: i64 = 0,
+    pub max_stage_video_channel_users: i64 = 0,
+    pub max_presences: Option<i64>,
+    pub max_members: i64 = 0,
+    pub incidents_data: Option<GuildIncidentsData>,
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
+    pub home_header: Option<str>,
+    @std.Json(default: true) pub features: Vec<GuildFeatures>,
+    @std.Json(default: true) pub explicit_content_filter: GuildExplicitContentFilterTypes,
+    @std.Json(default: true) pub emojis: Vec<Emoji>,
+    pub discovery_splash: Option<str>,
+    pub description: Option<str>,
+    @std.Json(default: true) pub default_message_notifications: UserNotificationSettings,
+    pub banner: Option<str>,
+    pub approximate_presence_count: Option<i64>,
+    pub approximate_member_count: Option<i64>,
+    pub application_id: Option<Snowflake>,
+    @std.Json(default: true) pub afk_timeout: AfkTimeouts,
+    pub afk_channel_id: Option<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
+pub struct MultipleChoiceFormField {
+    /// Index of choice selected by applicant
+    pub response: Option<i64>,
+    /// Whether applicant must fill in field
+    pub required: Option<bool>,
+    /// Label shown above field
+    pub label: Option<str>,
+    /// Type of form field
+    @std.Json(default: true) pub field_type: GuildMemberVerificationFormFieldType,
+    /// Optional helper text shown below label
+    pub description: Option<str>,
+    /// Choices applicant can select from
+    @std.Json(default: true) pub choices: Vec<str>,
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
+pub struct MyGuild {
+    @std.Json(default: true) pub permissions: Permissions,
+    pub owner: bool = false,
+    pub name: str = "",
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
+    @std.Json(default: true) pub features: Vec<GuildFeatures>,
+    pub banner: Option<str>,
+    pub approximate_presence_count: Option<i64>,
+    pub approximate_member_count: Option<i64>,
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct OnboardingPrompt {
-    pub id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub type: OnboardingPromptType,
     pub title: str = "",
-    pub options: Vec<OnboardingPromptOption> = [],
     pub single_select: bool = false,
     pub required: bool = false,
+    @std.Json(default: true) pub options: Vec<OnboardingPromptOption>,
     pub in_onboarding: bool = false,
-    pub type: OnboardingPromptType = .Unknown(-1),
+    @std.Json(default: true) pub id: Snowflake,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct OnboardingPromptOption {
-    pub id: Snowflake = Snowflake { value: 0 },
     pub title: str = "",
+    @std.Json(default: true) pub role_ids: Vec<Snowflake>,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub emoji: SettingsEmoji,
     pub description: str = "",
-    pub emoji: SettingsEmoji = SettingsEmoji {},
-    pub role_ids: Vec<Snowflake> = [],
-    pub channel_ids: Vec<Snowflake> = [],
+    @std.Json(default: true) pub channel_ids: Vec<Snowflake>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -847,20 +883,24 @@ impl std.Json for OnboardingPromptType {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for OnboardingPromptType {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ParagraphFormField {
-    /// Type of form field
-    pub field_type: GuildMemberVerificationFormFieldType = .Paragraph,
-    /// Label shown above field
-    pub label: Option<str> = .None,
-    /// Optional helper text shown below label
-    pub description: Option<str> = .None,
-    /// Whether applicant must fill in field
-    pub required: Option<bool> = .None,
-    /// Placeholder text shown in empty input
-    pub placeholder: Option<str> = .None,
     /// Applicant's text response
-    pub response: Option<str> = .None,
+    pub response: Option<str>,
+    /// Whether applicant must fill in field
+    pub required: Option<bool>,
+    /// Placeholder text shown in empty input
+    pub placeholder: Option<str>,
+    /// Label shown above field
+    pub label: Option<str>,
+    /// Type of form field
+    @std.Json(default: true) pub field_type: GuildMemberVerificationFormFieldType,
+    /// Optional helper text shown below label
+    pub description: Option<str>,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -911,6 +951,10 @@ impl std.Json for PremiumGuildTiers {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for PremiumGuildTiers {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct PruneGuildRequest {
     @std.Json(omit_empty: true) pub days: Option<i64> = .None,
@@ -918,36 +962,36 @@ pub struct PruneGuildRequest {
     @std.Json(omit_empty: true) pub include_roles: Option<Vec<Snowflake>> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct TermsFormField {
-    /// Type of form field
-    pub field_type: GuildMemberVerificationFormFieldType = .Terms,
-    /// Label shown above field
-    pub label: Option<str> = .None,
-    /// Optional helper text shown below label
-    pub description: Option<str> = .None,
-    /// Whether applicant must fill in field
-    pub required: Option<bool> = .None,
     /// Terms applicant must acknowledge
-    pub values: Vec<str> = [],
+    @std.Json(default: true) pub values: Vec<str>,
     /// Whether applicant accepted terms
-    pub response: Option<bool> = .None,
+    pub response: Option<bool>,
+    /// Whether applicant must fill in field
+    pub required: Option<bool>,
+    /// Label shown above field
+    pub label: Option<str>,
+    /// Type of form field
+    @std.Json(default: true) pub field_type: GuildMemberVerificationFormFieldType,
+    /// Optional helper text shown below label
+    pub description: Option<str>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct TextInputFormField {
-    /// Type of form field
-    pub field_type: GuildMemberVerificationFormFieldType = .TextInput,
-    /// Label shown above field
-    pub label: Option<str> = .None,
-    /// Optional helper text shown below label
-    pub description: Option<str> = .None,
-    /// Whether applicant must fill in field
-    pub required: Option<bool> = .None,
-    /// Placeholder text shown in empty input
-    pub placeholder: Option<str> = .None,
     /// Applicant's text response
-    pub response: Option<str> = .None,
+    pub response: Option<str>,
+    /// Whether applicant must fill in field
+    pub required: Option<bool>,
+    /// Placeholder text shown in empty input
+    pub placeholder: Option<str>,
+    /// Label shown above field
+    pub label: Option<str>,
+    /// Type of form field
+    @std.Json(default: true) pub field_type: GuildMemberVerificationFormFieldType,
+    /// Optional helper text shown below label
+    pub description: Option<str>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -985,35 +1029,35 @@ pub struct UpdateOnboardingPromptRequest {
     pub id: Snowflake,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct UserGuildOnboarding {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub prompts: Vec<OnboardingPrompt> = [],
-    pub default_channel_ids: Vec<Snowflake> = [],
+    @std.Json(default: true) pub prompts: Vec<OnboardingPrompt>,
+    @std.Json(default: true) pub mode: GuildOnboardingMode,
     pub enabled: bool = false,
-    pub mode: GuildOnboardingMode = .Unknown(-1),
+    @std.Json(default: true) pub default_channel_ids: Vec<Snowflake>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct UserPrimaryGuild {
-    /// the id of the user's primary guild
-    pub identity_guild_id: Option<Snowflake> = .None,
-    /// whether the user is displaying the primary guild's server tag
-    pub identity_enabled: Option<bool> = .None,
     /// the text of the user's server tag, limited to 4 characters
-    pub tag: Option<str> = .None,
+    pub tag: Option<str>,
+    /// the id of the user's primary guild
+    pub identity_guild_id: Option<Snowflake>,
+    /// whether the user is displaying the primary guild's server tag
+    pub identity_enabled: Option<bool>,
     /// the server tag badge hash
-    pub badge: Option<str> = .None,
+    pub badge: Option<str>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct VanityURL {
-    pub code: Option<str> = .None,
     pub uses: i64 = 0,
-    pub error: Option<VanityURLError> = .None,
+    pub error: Option<VanityURLError>,
+    pub code: Option<str>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct VanityURLError {
     pub message: str = "",
     pub code: i64 = 0,
@@ -1071,6 +1115,10 @@ impl std.Json for VerificationLevels {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for VerificationLevels {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct WelcomeScreenPatchRequestPartial {
     @std.Json(omit_empty: true) pub description: Option<Nullable<str>> = .None,
@@ -1078,17 +1126,17 @@ pub struct WelcomeScreenPatchRequestPartial {
     @std.Json(omit_empty: true) pub enabled: Option<Nullable<bool>> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct Widget {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
-    pub instant_invite: Option<str> = .None,
-    pub channels: Vec<WidgetChannel> = [],
-    pub members: Vec<WidgetMember> = [],
     pub presence_count: i64 = 0,
+    pub name: str = "",
+    @std.Json(default: true) pub members: Vec<WidgetMember>,
+    pub instant_invite: Option<str>,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub channels: Vec<WidgetChannel>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct WidgetActivity {
     pub name: str = "",
 }
@@ -1145,10 +1193,14 @@ impl std.Json for WidgetImageStyles {
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for WidgetImageStyles {
+    fn default() -> Self { .Unknown("") }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct WidgetSettings {
     pub enabled: bool = false,
-    pub channel_id: Option<Snowflake> = .None,
+    pub channel_id: Option<Snowflake>,
 }
 
 @derive(std.Eq, std.Hash, std.Show)
@@ -1184,4 +1236,8 @@ impl std.Json for WidgetUserDiscriminator {
         WidgetUserDiscriminator.from_str(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
+}
+
+impl std.Default for WidgetUserDiscriminator {
+    fn default() -> Self { .Unknown("") }
 }

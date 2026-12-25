@@ -1,7 +1,7 @@
 namespace discord
 
 /// What a member or role may do. Discord sends the bits as a decimal string.
-@derive(std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 pub struct Permissions { pub bits: u64 = 0 }
 
 /// Allows creation of instant invites.

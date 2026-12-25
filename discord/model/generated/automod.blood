@@ -36,6 +36,10 @@ impl std.Json for AutomodAction {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
+impl std.Default for AutomodAction {
+    fn default() -> Self { .Unknown(RawJson {}) }
+}
+
 @derive(std.Eq, std.Show)
 pub enum AutomodActionResponse {
     BlockMessage(BlockMessageActionResponse),
@@ -69,6 +73,10 @@ impl std.Json for AutomodActionResponse {
         }
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
+}
+
+impl std.Default for AutomodActionResponse {
+    fn default() -> Self { .Unknown(RawJson {}) }
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -119,6 +127,10 @@ impl std.Json for AutomodActionType {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for AutomodActionType {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
 pub enum AutomodEventType {
     /// A user submitted a message to a channel
@@ -157,6 +169,10 @@ impl std.Json for AutomodEventType {
         AutomodEventType.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for AutomodEventType {
+    fn default() -> Self { .Unknown(-1) }
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -203,6 +219,10 @@ impl std.Json for AutomodKeywordPresetType {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for AutomodKeywordPresetType {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Eq, std.Show)
 pub enum AutomodRule {
     DefaultKeyword(DefaultKeywordRule),
@@ -239,6 +259,10 @@ impl std.Json for AutomodRule {
         }
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
+}
+
+impl std.Default for AutomodRule {
+    fn default() -> Self { .Unknown(RawJson {}) }
 }
 
 @derive(std.Eq, std.Show)
@@ -279,6 +303,10 @@ impl std.Json for AutomodRuleCreateRequest {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
+impl std.Default for AutomodRuleCreateRequest {
+    fn default() -> Self { .Unknown(RawJson {}) }
+}
+
 @derive(std.Eq, std.Show)
 pub enum AutomodRulePatchRequest {
     DefaultKeywordList(DefaultKeywordListUpsertRequestPartial),
@@ -315,6 +343,10 @@ impl std.Json for AutomodRulePatchRequest {
         }
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
+}
+
+impl std.Default for AutomodRulePatchRequest {
+    fn default() -> Self { .Unknown(RawJson {}) }
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -369,14 +401,18 @@ impl std.Json for AutomodTriggerType {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for AutomodTriggerType {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct BlockMessageActionMetadata {
     @std.Json(omit_empty: true) pub custom_message: Option<str> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct BlockMessageActionMetadataResponse {
-    pub custom_message: Option<str> = .None,
+    pub custom_message: Option<str>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -385,10 +421,10 @@ pub struct DefaultKeywordListTriggerMetadata {
     @std.Json(omit_empty: true) pub presets: Option<Vec<AutomodKeywordPresetType>> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct DefaultKeywordListTriggerMetadataResponse {
-    pub allow_list: Vec<str> = [],
-    pub presets: Vec<AutomodKeywordPresetType> = [],
+    @std.Json(default: true) pub presets: Vec<AutomodKeywordPresetType>,
+    @std.Json(default: true) pub allow_list: Vec<str>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -415,19 +451,19 @@ pub struct DefaultKeywordListUpsertRequestPartial {
     @std.Json(omit_empty: true) pub trigger_metadata: Option<DefaultKeywordListTriggerMetadata> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct DefaultKeywordRule {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub creator_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub trigger_type: AutomodTriggerType,
+    @std.Json(default: true) pub trigger_metadata: DefaultKeywordListTriggerMetadataResponse,
     pub name: str = "",
-    pub event_type: AutomodEventType = .Unknown(-1),
-    pub actions: Vec<AutomodActionResponse> = [],
-    pub trigger_type: AutomodTriggerType = .DefaultKeywordList,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub exempt_roles: Vec<Snowflake>,
+    @std.Json(default: true) pub exempt_channels: Vec<Snowflake>,
+    @std.Json(default: true) pub event_type: AutomodEventType,
     pub enabled: bool = false,
-    pub exempt_roles: Vec<Snowflake> = [],
-    pub exempt_channels: Vec<Snowflake> = [],
-    pub trigger_metadata: DefaultKeywordListTriggerMetadataResponse = DefaultKeywordListTriggerMetadataResponse {},
+    @std.Json(default: true) pub creator_id: Snowflake,
+    @std.Json(default: true) pub actions: Vec<AutomodActionResponse>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -435,24 +471,24 @@ pub struct FlagToChannelActionMetadata {
     pub channel_id: Snowflake,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct FlagToChannelActionMetadataResponse {
-    pub channel_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub channel_id: Snowflake,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct KeywordRule {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub creator_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub trigger_type: AutomodTriggerType,
+    @std.Json(default: true) pub trigger_metadata: KeywordTriggerMetadataResponse,
     pub name: str = "",
-    pub event_type: AutomodEventType = .Unknown(-1),
-    pub actions: Vec<AutomodActionResponse> = [],
-    pub trigger_type: AutomodTriggerType = .Keyword,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub exempt_roles: Vec<Snowflake>,
+    @std.Json(default: true) pub exempt_channels: Vec<Snowflake>,
+    @std.Json(default: true) pub event_type: AutomodEventType,
     pub enabled: bool = false,
-    pub exempt_roles: Vec<Snowflake> = [],
-    pub exempt_channels: Vec<Snowflake> = [],
-    pub trigger_metadata: KeywordTriggerMetadataResponse = KeywordTriggerMetadataResponse {},
+    @std.Json(default: true) pub creator_id: Snowflake,
+    @std.Json(default: true) pub actions: Vec<AutomodActionResponse>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -462,11 +498,11 @@ pub struct KeywordTriggerMetadata {
     @std.Json(omit_empty: true) pub allow_list: Option<Vec<str>> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct KeywordTriggerMetadataResponse {
-    pub keyword_filter: Vec<str> = [],
-    pub regex_patterns: Vec<str> = [],
-    pub allow_list: Vec<str> = [],
+    @std.Json(default: true) pub regex_patterns: Vec<str>,
+    @std.Json(default: true) pub keyword_filter: Vec<str>,
+    @std.Json(default: true) pub allow_list: Vec<str>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -493,26 +529,26 @@ pub struct KeywordUpsertRequestPartial {
     @std.Json(omit_empty: true) pub trigger_metadata: Option<Nullable<KeywordTriggerMetadata>> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct MLSpamRule {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub creator_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub trigger_type: AutomodTriggerType,
+    @std.Json(default: true) pub trigger_metadata: MLSpamTriggerMetadataResponse,
     pub name: str = "",
-    pub event_type: AutomodEventType = .Unknown(-1),
-    pub actions: Vec<AutomodActionResponse> = [],
-    pub trigger_type: AutomodTriggerType = .MlSpam,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub exempt_roles: Vec<Snowflake>,
+    @std.Json(default: true) pub exempt_channels: Vec<Snowflake>,
+    @std.Json(default: true) pub event_type: AutomodEventType,
     pub enabled: bool = false,
-    pub exempt_roles: Vec<Snowflake> = [],
-    pub exempt_channels: Vec<Snowflake> = [],
-    pub trigger_metadata: MLSpamTriggerMetadataResponse = MLSpamTriggerMetadataResponse {},
+    @std.Json(default: true) pub creator_id: Snowflake,
+    @std.Json(default: true) pub actions: Vec<AutomodActionResponse>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct MLSpamTriggerMetadata {
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct MLSpamTriggerMetadataResponse {
 }
 
@@ -540,19 +576,19 @@ pub struct MLSpamUpsertRequestPartial {
     @std.Json(omit_empty: true) pub trigger_metadata: Option<Nullable<MLSpamTriggerMetadata>> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct MentionSpamRule {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub creator_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub trigger_type: AutomodTriggerType,
+    @std.Json(default: true) pub trigger_metadata: MentionSpamTriggerMetadataResponse,
     pub name: str = "",
-    pub event_type: AutomodEventType = .Unknown(-1),
-    pub actions: Vec<AutomodActionResponse> = [],
-    pub trigger_type: AutomodTriggerType = .MentionSpam,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub exempt_roles: Vec<Snowflake>,
+    @std.Json(default: true) pub exempt_channels: Vec<Snowflake>,
+    @std.Json(default: true) pub event_type: AutomodEventType,
     pub enabled: bool = false,
-    pub exempt_roles: Vec<Snowflake> = [],
-    pub exempt_channels: Vec<Snowflake> = [],
-    pub trigger_metadata: MentionSpamTriggerMetadataResponse = MentionSpamTriggerMetadataResponse {},
+    @std.Json(default: true) pub creator_id: Snowflake,
+    @std.Json(default: true) pub actions: Vec<AutomodActionResponse>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -561,7 +597,7 @@ pub struct MentionSpamTriggerMetadata {
     @std.Json(omit_empty: true) pub mention_raid_protection_enabled: Option<bool> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct MentionSpamTriggerMetadataResponse {
     pub mention_total_limit: i64 = 0,
     pub mention_raid_protection_enabled: bool = false,
@@ -595,7 +631,7 @@ pub struct MentionSpamUpsertRequestPartial {
 pub struct QuarantineUserActionMetadata {
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct QuarantineUserActionMetadataResponse {
 }
 
@@ -628,29 +664,33 @@ impl std.Json for TriggeringInteractionMetadata {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
+impl std.Default for TriggeringInteractionMetadata {
+    fn default() -> Self { .Unknown(RawJson {}) }
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct UserCommunicationDisabledActionMetadata {
     @std.Json(omit_empty: true) pub duration_seconds: Option<i64> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct UserCommunicationDisabledActionMetadataResponse {
     pub duration_seconds: i64 = 0,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct UserProfileRule {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub creator_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub trigger_type: AutomodTriggerType,
+    @std.Json(default: true) pub trigger_metadata: UserProfileMetadataResponse,
     pub name: str = "",
-    pub event_type: AutomodEventType = .Unknown(-1),
-    pub actions: Vec<AutomodActionResponse> = [],
-    pub trigger_type: AutomodTriggerType = .UserProfile,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub exempt_roles: Vec<Snowflake>,
+    @std.Json(default: true) pub exempt_channels: Vec<Snowflake>,
+    @std.Json(default: true) pub event_type: AutomodEventType,
     pub enabled: bool = false,
-    pub exempt_roles: Vec<Snowflake> = [],
-    pub exempt_channels: Vec<Snowflake> = [],
-    pub trigger_metadata: UserProfileMetadataResponse = UserProfileMetadataResponse {},
+    @std.Json(default: true) pub creator_id: Snowflake,
+    @std.Json(default: true) pub actions: Vec<AutomodActionResponse>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)

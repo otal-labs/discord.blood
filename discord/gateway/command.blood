@@ -22,9 +22,9 @@ pub struct Presence {
     pub afk: bool = false,
 }
 
-@derive(std.Copy, std.Eq, std.Show, std.Json)
+@derive(std.Copy, std.Default, std.Eq, std.Show, std.Json)
 @std.Json(rename_all: "lowercase")
-pub enum Status { Online, Dnd, Idle, Invisible, Offline }
+pub enum Status { Online, Dnd, Idle, Invisible, @std.Default(default) Offline }
 
 /// Joins, moves between or leaves (`channel_id: .None`) voice channels.
 @derive(std.Copy, std.Eq, std.Show, std.Json)

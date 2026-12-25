@@ -9,12 +9,12 @@ pub struct ByNWeekday {
     pub day: RecurrenceRuleWeekdays,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ByNWeekdayResponse {
     /// The week to reoccur on (1-5, where 5 represents the last week)
     pub n: i64 = 0,
     /// The day within the week to reoccur on
-    pub day: RecurrenceRuleWeekdays = .Unknown(-1),
+    @std.Json(default: true) pub day: RecurrenceRuleWeekdays,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -22,7 +22,7 @@ pub struct EntityMetadataExternal {
     pub location: str,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct EntityMetadataExternalResponse {
     /// Location of the external event
     pub location: str = "",
@@ -32,7 +32,7 @@ pub struct EntityMetadataExternalResponse {
 pub struct EntityMetadataStageInstance {
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct EntityMetadataStageInstanceResponse {
 }
 
@@ -40,47 +40,47 @@ pub struct EntityMetadataStageInstanceResponse {
 pub struct EntityMetadataVoice {
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct EntityMetadataVoiceResponse {
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ExternalScheduledEvent {
-    /// ID of the scheduled event
-    pub id: Snowflake = Snowflake { value: 0 },
-    /// ID of the guild the scheduled event belongs to
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    pub user_rsvp: Option<ScheduledEventUser>,
+    /// Number of users subscribed to the scheduled event
+    pub user_count: Option<i64>,
+    /// Status of the scheduled event
+    @std.Json(default: true) pub status: GuildScheduledEventStatuses,
+    /// When the scheduled event will start
+    @std.Json(default: true) pub scheduled_start_time: Timestamp,
+    /// When the scheduled event will end, or null if no end time
+    pub scheduled_end_time: Option<Timestamp>,
+    /// Recurrence rule for the scheduled event, or null if not recurring
+    pub recurrence_rule: Option<RecurrenceRuleResponse>,
+    /// Privacy level of the scheduled event
+    @std.Json(default: true) pub privacy_level: GuildScheduledEventPrivacyLevels,
     /// Name of the scheduled event
     pub name: str = "",
-    /// Description of the scheduled event
-    pub description: Option<str> = .None,
-    /// Channel ID in which the scheduled event will be hosted, or null if entity type is EXTERNAL
-    pub channel_id: Option<Snowflake> = .None,
-    /// ID of the user that created the scheduled event
-    pub creator_id: Option<Snowflake> = .None,
-    /// User that created the scheduled event
-    pub creator: Option<User> = .None,
     /// Cover image hash of the scheduled event
-    pub image: Option<str> = .None,
-    /// When the scheduled event will start
-    pub scheduled_start_time: Timestamp = Timestamp {},
-    /// When the scheduled event will end, or null if no end time
-    pub scheduled_end_time: Option<Timestamp> = .None,
-    /// Status of the scheduled event
-    pub status: GuildScheduledEventStatuses = .Unknown(-1),
+    pub image: Option<str>,
+    /// ID of the scheduled event
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub guild_scheduled_event_exceptions: Vec<GuildScheduledEventException>,
     /// Type of hosting entity associated with the scheduled event
-    pub entity_type: GuildScheduledEventEntityTypes = .External,
+    @std.Json(default: true) pub entity_type: GuildScheduledEventEntityTypes,
+    @std.Json(default: true) pub entity_metadata: EntityMetadataExternalResponse,
     /// ID of the hosting entity associated with the scheduled event
-    pub entity_id: Option<Snowflake> = .None,
-    /// Recurrence rule for the scheduled event, or null if not recurring
-    pub recurrence_rule: Option<RecurrenceRuleResponse> = .None,
-    /// Number of users subscribed to the scheduled event
-    pub user_count: Option<i64> = .None,
-    /// Privacy level of the scheduled event
-    pub privacy_level: GuildScheduledEventPrivacyLevels = .Unknown(-1),
-    pub user_rsvp: Option<ScheduledEventUser> = .None,
-    pub guild_scheduled_event_exceptions: Vec<GuildScheduledEventException> = [],
-    pub entity_metadata: EntityMetadataExternalResponse = EntityMetadataExternalResponse {},
+    pub entity_id: Option<Snowflake>,
+    /// Description of the scheduled event
+    pub description: Option<str>,
+    /// ID of the user that created the scheduled event
+    pub creator_id: Option<Snowflake>,
+    /// User that created the scheduled event
+    pub creator: Option<User>,
+    /// Channel ID in which the scheduled event will be hosted, or null if entity type is EXTERNAL
+    pub channel_id: Option<Snowflake>,
+    /// ID of the guild the scheduled event belongs to
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -146,6 +146,10 @@ impl std.Json for GuildScheduledEvent {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
+impl std.Default for GuildScheduledEvent {
+    fn default() -> Self { .Unknown(RawJson {}) }
+}
+
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
 pub enum GuildScheduledEventEntityTypes {
     None,
@@ -190,18 +194,22 @@ impl std.Json for GuildScheduledEventEntityTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for GuildScheduledEventEntityTypes {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildScheduledEventException {
-    /// ID of the scheduled event this exception belongs to
-    pub event_id: Snowflake = Snowflake { value: 0 },
-    /// ID of the event exception
-    pub event_exception_id: Snowflake = Snowflake { value: 0 },
     /// Overridden start time of this occurrence
-    pub scheduled_start_time: Option<Timestamp> = .None,
+    pub scheduled_start_time: Option<Timestamp>,
     /// Overridden end time of this occurrence
-    pub scheduled_end_time: Option<Timestamp> = .None,
+    pub scheduled_end_time: Option<Timestamp>,
     /// Whether this occurrence is canceled
     pub is_canceled: bool = false,
+    /// ID of the scheduled event this exception belongs to
+    @std.Json(default: true) pub event_id: Snowflake,
+    /// ID of the event exception
+    @std.Json(default: true) pub event_exception_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -262,6 +270,10 @@ impl std.Json for GuildScheduledEventPrivacyLevels {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for GuildScheduledEventPrivacyLevels {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
 pub enum GuildScheduledEventStatuses {
     Scheduled,
@@ -306,6 +318,10 @@ impl std.Json for GuildScheduledEventStatuses {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for GuildScheduledEventStatuses {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
 pub enum GuildScheduledEventUserResponses {
     /// User is not interested in the event
@@ -344,6 +360,10 @@ impl std.Json for GuildScheduledEventUserResponses {
         GuildScheduledEventUserResponses.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for GuildScheduledEventUserResponses {
+    fn default() -> Self { .Unknown(-1) }
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -414,6 +434,10 @@ impl std.Json for RecurrenceRuleFrequencies {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for RecurrenceRuleFrequencies {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
 pub enum RecurrenceRuleMonths {
     January,
@@ -482,28 +506,32 @@ impl std.Json for RecurrenceRuleMonths {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for RecurrenceRuleMonths {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct RecurrenceRuleResponse {
     /// Starting time of the recurrence interval
-    pub start: Timestamp = Timestamp {},
-    /// Ending time of the recurrence interval
-    pub end: Option<Timestamp> = .None,
-    /// How often the event occurs
-    pub frequency: RecurrenceRuleFrequencies = .Unknown(-1),
+    @std.Json(default: true) pub start: Timestamp,
     /// The spacing between events, defined by frequency
     pub interval: i64 = 0,
-    /// Set of specific days within a week for the event to recur on
-    pub by_weekday: Option<Vec<RecurrenceRuleWeekdays>> = .None,
-    /// List of specific days within a specific week to recur on
-    pub by_n_weekday: Option<Vec<ByNWeekdayResponse>> = .None,
-    /// Set of specific months to recur on
-    pub by_month: Option<Vec<RecurrenceRuleMonths>> = .None,
-    /// Set of specific dates within a month to recur on
-    pub by_month_day: Option<Vec<i64>> = .None,
-    /// Set of days within a year to recur on (1-364)
-    pub by_year_day: Option<Vec<i64>> = .None,
+    /// How often the event occurs
+    @std.Json(default: true) pub frequency: RecurrenceRuleFrequencies,
+    /// Ending time of the recurrence interval
+    pub end: Option<Timestamp>,
     /// Total number of times the event is allowed to recur
-    pub count: Option<i64> = .None,
+    pub count: Option<i64>,
+    /// Set of days within a year to recur on (1-364)
+    pub by_year_day: Option<Vec<i64>>,
+    /// Set of specific days within a week for the event to recur on
+    pub by_weekday: Option<Vec<RecurrenceRuleWeekdays>>,
+    /// List of specific days within a specific week to recur on
+    pub by_n_weekday: Option<Vec<ByNWeekdayResponse>>,
+    /// Set of specific dates within a month to recur on
+    pub by_month_day: Option<Vec<i64>>,
+    /// Set of specific months to recur on
+    pub by_month: Option<Vec<RecurrenceRuleMonths>>,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -559,42 +587,46 @@ impl std.Json for RecurrenceRuleWeekdays {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for RecurrenceRuleWeekdays {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ScheduledEvent {
-    /// ID of the scheduled event
-    pub id: Snowflake = Snowflake { value: 0 },
-    /// ID of the guild the scheduled event belongs to
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    pub user_rsvp: Option<ScheduledEventUser>,
+    /// Number of users subscribed to the scheduled event
+    pub user_count: Option<i64>,
+    /// Status of the scheduled event
+    @std.Json(default: true) pub status: GuildScheduledEventStatuses,
+    /// When the scheduled event will start
+    @std.Json(default: true) pub scheduled_start_time: Timestamp,
+    /// When the scheduled event will end, or null if no end time
+    pub scheduled_end_time: Option<Timestamp>,
+    /// Recurrence rule for the scheduled event, or null if not recurring
+    pub recurrence_rule: Option<RecurrenceRuleResponse>,
+    /// Privacy level of the scheduled event
+    @std.Json(default: true) pub privacy_level: GuildScheduledEventPrivacyLevels,
     /// Name of the scheduled event
     pub name: str = "",
-    /// Description of the scheduled event
-    pub description: Option<str> = .None,
-    /// Channel ID in which the scheduled event will be hosted, or null if entity type is EXTERNAL
-    pub channel_id: Option<Snowflake> = .None,
-    /// ID of the user that created the scheduled event
-    pub creator_id: Option<Snowflake> = .None,
-    /// User that created the scheduled event
-    pub creator: Option<User> = .None,
     /// Cover image hash of the scheduled event
-    pub image: Option<str> = .None,
-    /// When the scheduled event will start
-    pub scheduled_start_time: Timestamp = Timestamp {},
-    /// When the scheduled event will end, or null if no end time
-    pub scheduled_end_time: Option<Timestamp> = .None,
-    /// Status of the scheduled event
-    pub status: GuildScheduledEventStatuses = .Unknown(-1),
+    pub image: Option<str>,
+    /// ID of the scheduled event
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub guild_scheduled_event_exceptions: Vec<GuildScheduledEventException>,
     /// Type of hosting entity associated with the scheduled event
-    pub entity_type: GuildScheduledEventEntityTypes = .Unknown(-1),
+    @std.Json(default: true) pub entity_type: GuildScheduledEventEntityTypes,
     /// ID of the hosting entity associated with the scheduled event
-    pub entity_id: Option<Snowflake> = .None,
-    /// Recurrence rule for the scheduled event, or null if not recurring
-    pub recurrence_rule: Option<RecurrenceRuleResponse> = .None,
-    /// Number of users subscribed to the scheduled event
-    pub user_count: Option<i64> = .None,
-    /// Privacy level of the scheduled event
-    pub privacy_level: GuildScheduledEventPrivacyLevels = .Unknown(-1),
-    pub user_rsvp: Option<ScheduledEventUser> = .None,
-    pub guild_scheduled_event_exceptions: Vec<GuildScheduledEventException> = [],
+    pub entity_id: Option<Snowflake>,
+    /// Description of the scheduled event
+    pub description: Option<str>,
+    /// ID of the user that created the scheduled event
+    pub creator_id: Option<Snowflake>,
+    /// User that created the scheduled event
+    pub creator: Option<User>,
+    /// Channel ID in which the scheduled event will be hosted, or null if entity type is EXTERNAL
+    pub channel_id: Option<Snowflake>,
+    /// ID of the guild the scheduled event belongs to
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Eq, std.Show)
@@ -629,6 +661,10 @@ impl std.Json for ScheduledEventCreateRequest {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
+impl std.Default for ScheduledEventCreateRequest {
+    fn default() -> Self { .Unknown(RawJson {}) }
+}
+
 @derive(std.Eq, std.Show)
 pub enum ScheduledEventPatchRequest {
     External(ExternalScheduledEventPatchRequestPartial),
@@ -654,67 +690,67 @@ impl std.Json for ScheduledEventPatchRequest {
     fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "ScheduledEventPatchRequest", found: .Missing } }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ScheduledEventUser {
-    /// ID of the scheduled event
-    pub guild_scheduled_event_id: Snowflake = Snowflake { value: 0 },
-    /// ID of the scheduled event exception
-    pub guild_scheduled_event_exception_id: Option<Snowflake> = .None,
     /// ID of the user
-    pub user_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub user_id: Snowflake,
     /// User object for the RSVP user
-    pub user: Option<User> = .None,
-    /// Guild member object for the RSVP user
-    pub member: Option<GuildMember> = .None,
+    pub user: Option<User>,
     /// User's RSVP status for the event
-    pub response: GuildScheduledEventUserResponses = .Unknown(-1),
+    @std.Json(default: true) pub response: GuildScheduledEventUserResponses,
+    /// Guild member object for the RSVP user
+    pub member: Option<GuildMember>,
+    /// ID of the scheduled event
+    @std.Json(default: true) pub guild_scheduled_event_id: Snowflake,
+    /// ID of the scheduled event exception
+    pub guild_scheduled_event_exception_id: Option<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ScheduledEventUserCount {
+    /// Map of exception IDs to user counts for each exception
+    @std.Json(default: true) pub guild_scheduled_event_exception_counts: Map<str, i64>,
     /// The number of users subscribed to the scheduled event
     pub guild_scheduled_event_count: i64 = 0,
-    /// Map of exception IDs to user counts for each exception
-    pub guild_scheduled_event_exception_counts: Map<str, i64> = Map.new(),
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct StageScheduledEvent {
-    /// ID of the scheduled event
-    pub id: Snowflake = Snowflake { value: 0 },
-    /// ID of the guild the scheduled event belongs to
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    pub user_rsvp: Option<ScheduledEventUser>,
+    /// Number of users subscribed to the scheduled event
+    pub user_count: Option<i64>,
+    /// Status of the scheduled event
+    @std.Json(default: true) pub status: GuildScheduledEventStatuses,
+    /// When the scheduled event will start
+    @std.Json(default: true) pub scheduled_start_time: Timestamp,
+    /// When the scheduled event will end, or null if no end time
+    pub scheduled_end_time: Option<Timestamp>,
+    /// Recurrence rule for the scheduled event, or null if not recurring
+    pub recurrence_rule: Option<RecurrenceRuleResponse>,
+    /// Privacy level of the scheduled event
+    @std.Json(default: true) pub privacy_level: GuildScheduledEventPrivacyLevels,
     /// Name of the scheduled event
     pub name: str = "",
-    /// Description of the scheduled event
-    pub description: Option<str> = .None,
-    /// Channel ID in which the scheduled event will be hosted, or null if entity type is EXTERNAL
-    pub channel_id: Option<Snowflake> = .None,
-    /// ID of the user that created the scheduled event
-    pub creator_id: Option<Snowflake> = .None,
-    /// User that created the scheduled event
-    pub creator: Option<User> = .None,
     /// Cover image hash of the scheduled event
-    pub image: Option<str> = .None,
-    /// When the scheduled event will start
-    pub scheduled_start_time: Timestamp = Timestamp {},
-    /// When the scheduled event will end, or null if no end time
-    pub scheduled_end_time: Option<Timestamp> = .None,
-    /// Status of the scheduled event
-    pub status: GuildScheduledEventStatuses = .Unknown(-1),
+    pub image: Option<str>,
+    /// ID of the scheduled event
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub guild_scheduled_event_exceptions: Vec<GuildScheduledEventException>,
     /// Type of hosting entity associated with the scheduled event
-    pub entity_type: GuildScheduledEventEntityTypes = .StageInstance,
+    @std.Json(default: true) pub entity_type: GuildScheduledEventEntityTypes,
+    pub entity_metadata: Option<EntityMetadataStageInstanceResponse>,
     /// ID of the hosting entity associated with the scheduled event
-    pub entity_id: Option<Snowflake> = .None,
-    /// Recurrence rule for the scheduled event, or null if not recurring
-    pub recurrence_rule: Option<RecurrenceRuleResponse> = .None,
-    /// Number of users subscribed to the scheduled event
-    pub user_count: Option<i64> = .None,
-    /// Privacy level of the scheduled event
-    pub privacy_level: GuildScheduledEventPrivacyLevels = .Unknown(-1),
-    pub user_rsvp: Option<ScheduledEventUser> = .None,
-    pub guild_scheduled_event_exceptions: Vec<GuildScheduledEventException> = [],
-    pub entity_metadata: Option<EntityMetadataStageInstanceResponse> = .None,
+    pub entity_id: Option<Snowflake>,
+    /// Description of the scheduled event
+    pub description: Option<str>,
+    /// ID of the user that created the scheduled event
+    pub creator_id: Option<Snowflake>,
+    /// User that created the scheduled event
+    pub creator: Option<User>,
+    /// Channel ID in which the scheduled event will be hosted, or null if entity type is EXTERNAL
+    pub channel_id: Option<Snowflake>,
+    /// ID of the guild the scheduled event belongs to
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -748,43 +784,43 @@ pub struct StageScheduledEventPatchRequestPartial {
     @std.Json(omit_empty: true) pub entity_metadata: Option<Nullable<EntityMetadataStageInstance>> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct VoiceScheduledEvent {
-    /// ID of the scheduled event
-    pub id: Snowflake = Snowflake { value: 0 },
-    /// ID of the guild the scheduled event belongs to
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    pub user_rsvp: Option<ScheduledEventUser>,
+    /// Number of users subscribed to the scheduled event
+    pub user_count: Option<i64>,
+    /// Status of the scheduled event
+    @std.Json(default: true) pub status: GuildScheduledEventStatuses,
+    /// When the scheduled event will start
+    @std.Json(default: true) pub scheduled_start_time: Timestamp,
+    /// When the scheduled event will end, or null if no end time
+    pub scheduled_end_time: Option<Timestamp>,
+    /// Recurrence rule for the scheduled event, or null if not recurring
+    pub recurrence_rule: Option<RecurrenceRuleResponse>,
+    /// Privacy level of the scheduled event
+    @std.Json(default: true) pub privacy_level: GuildScheduledEventPrivacyLevels,
     /// Name of the scheduled event
     pub name: str = "",
-    /// Description of the scheduled event
-    pub description: Option<str> = .None,
-    /// Channel ID in which the scheduled event will be hosted, or null if entity type is EXTERNAL
-    pub channel_id: Option<Snowflake> = .None,
-    /// ID of the user that created the scheduled event
-    pub creator_id: Option<Snowflake> = .None,
-    /// User that created the scheduled event
-    pub creator: Option<User> = .None,
     /// Cover image hash of the scheduled event
-    pub image: Option<str> = .None,
-    /// When the scheduled event will start
-    pub scheduled_start_time: Timestamp = Timestamp {},
-    /// When the scheduled event will end, or null if no end time
-    pub scheduled_end_time: Option<Timestamp> = .None,
-    /// Status of the scheduled event
-    pub status: GuildScheduledEventStatuses = .Unknown(-1),
+    pub image: Option<str>,
+    /// ID of the scheduled event
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub guild_scheduled_event_exceptions: Vec<GuildScheduledEventException>,
     /// Type of hosting entity associated with the scheduled event
-    pub entity_type: GuildScheduledEventEntityTypes = .Voice,
+    @std.Json(default: true) pub entity_type: GuildScheduledEventEntityTypes,
+    pub entity_metadata: Option<EntityMetadataVoiceResponse>,
     /// ID of the hosting entity associated with the scheduled event
-    pub entity_id: Option<Snowflake> = .None,
-    /// Recurrence rule for the scheduled event, or null if not recurring
-    pub recurrence_rule: Option<RecurrenceRuleResponse> = .None,
-    /// Number of users subscribed to the scheduled event
-    pub user_count: Option<i64> = .None,
-    /// Privacy level of the scheduled event
-    pub privacy_level: GuildScheduledEventPrivacyLevels = .Unknown(-1),
-    pub user_rsvp: Option<ScheduledEventUser> = .None,
-    pub guild_scheduled_event_exceptions: Vec<GuildScheduledEventException> = [],
-    pub entity_metadata: Option<EntityMetadataVoiceResponse> = .None,
+    pub entity_id: Option<Snowflake>,
+    /// Description of the scheduled event
+    pub description: Option<str>,
+    /// ID of the user that created the scheduled event
+    pub creator_id: Option<Snowflake>,
+    /// User that created the scheduled event
+    pub creator: Option<User>,
+    /// Channel ID in which the scheduled event will be hosted, or null if entity type is EXTERNAL
+    pub channel_id: Option<Snowflake>,
+    /// ID of the guild the scheduled event belongs to
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)

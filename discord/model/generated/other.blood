@@ -344,6 +344,10 @@ impl std.Json for ActionTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
 }
 
+impl std.Default for ActionTypes {
+    fn default() -> Self { .Unknown("") }
+}
+
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
 pub enum ActivityActionTypes {
     Join,
@@ -391,7 +395,11 @@ impl std.Json for ActivityActionTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for ActivityActionTypes {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ActivityInstanceCallback {
     pub id: str = "",
 }
@@ -564,17 +572,21 @@ impl std.Json for AvailableLocalesEnum {
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for AvailableLocalesEnum {
+    fn default() -> Self { .Unknown("") }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ContentScanMetadata {
     pub flags: i64 = 0,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct CustomClientTheme {
-    pub colors: Vec<str> = [],
     pub gradient_angle: i64 = 0,
+    @std.Json(default: true) pub colors: Vec<str>,
+    @std.Json(default: true) pub base_theme: MessageShareCustomUserThemeBaseTheme,
     pub base_mix: i64 = 0,
-    pub base_theme: MessageShareCustomUserThemeBaseTheme = .Unknown(-1),
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -647,6 +659,10 @@ impl std.Json for MetadataItemTypes {
         MetadataItemTypes.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for MetadataItemTypes {
+    fn default() -> Self { .Unknown(-1) }
 }
 
 @derive(std.Eq, std.Hash, std.Show)
@@ -729,10 +745,14 @@ impl std.Json for NameplatePalette {
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for NameplatePalette {
+    fn default() -> Self { .Unknown("") }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct PermissionsResponse {
     /// The computed permissions, as a stringified bitfield
-    pub permissions: Permissions = Permissions {},
+    @std.Json(default: true) pub permissions: Permissions,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -783,10 +803,14 @@ impl std.Json for PremiumTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for PremiumTypes {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct PurchaseNotification {
-    pub type: PurchaseType = .Unknown(-1),
-    pub guild_product_purchase: Option<GuildProductPurchase> = .None,
+    @std.Json(default: true) pub type: PurchaseType,
+    pub guild_product_purchase: Option<GuildProductPurchase>,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -824,7 +848,11 @@ impl std.Json for PurchaseType {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for PurchaseType {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct TypingIndicator {
 }
 
@@ -866,4 +894,8 @@ impl std.Json for VideoQualityModes {
         VideoQualityModes.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for VideoQualityModes {
+    fn default() -> Self { .Unknown(-1) }
 }

@@ -1,7 +1,7 @@
 namespace discord
 
 /// What a rich presence activity allows.
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct ActivityFlags { pub bits: u64 = 0 }
 
@@ -21,7 +21,7 @@ pub fn ActivityFlags.union(a: ActivityFlags, b: ActivityFlags) -> ActivityFlags 
 pub fn ActivityFlags.without(flags: ActivityFlags, removed: ActivityFlags) -> ActivityFlags { ActivityFlags { bits: flags.bits & ~removed.bits } }
 
 /// Public features and approved intents of an application.
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct ApplicationFlags { pub bits: u64 = 0 }
 
@@ -51,7 +51,7 @@ pub fn ApplicationFlags.contains(flags: ApplicationFlags, wanted: ApplicationFla
 pub fn ApplicationFlags.union(a: ApplicationFlags, b: ApplicationFlags) -> ApplicationFlags { ApplicationFlags { bits: a.bits | b.bits } }
 pub fn ApplicationFlags.without(flags: ApplicationFlags, removed: ApplicationFlags) -> ApplicationFlags { ApplicationFlags { bits: flags.bits & ~removed.bits } }
 
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct AttachmentFlags { pub bits: u64 = 0 }
 
@@ -77,7 +77,7 @@ pub fn AttachmentFlags.contains(flags: AttachmentFlags, wanted: AttachmentFlags)
 pub fn AttachmentFlags.union(a: AttachmentFlags, b: AttachmentFlags) -> AttachmentFlags { AttachmentFlags { bits: a.bits | b.bits } }
 pub fn AttachmentFlags.without(flags: AttachmentFlags, removed: AttachmentFlags) -> AttachmentFlags { AttachmentFlags { bits: flags.bits & ~removed.bits } }
 
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct ChannelFlags { pub bits: u64 = 0 }
 
@@ -97,7 +97,7 @@ pub fn ChannelFlags.contains(flags: ChannelFlags, wanted: ChannelFlags) -> bool 
 pub fn ChannelFlags.union(a: ChannelFlags, b: ChannelFlags) -> ChannelFlags { ChannelFlags { bits: a.bits | b.bits } }
 pub fn ChannelFlags.without(flags: ChannelFlags, removed: ChannelFlags) -> ChannelFlags { ChannelFlags { bits: flags.bits & ~removed.bits } }
 
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct EmbedFlags { pub bits: u64 = 0 }
 
@@ -115,7 +115,7 @@ pub fn EmbedFlags.contains(flags: EmbedFlags, wanted: EmbedFlags) -> bool { flag
 pub fn EmbedFlags.union(a: EmbedFlags, b: EmbedFlags) -> EmbedFlags { EmbedFlags { bits: a.bits | b.bits } }
 pub fn EmbedFlags.without(flags: EmbedFlags, removed: EmbedFlags) -> EmbedFlags { EmbedFlags { bits: flags.bits & ~removed.bits } }
 
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct EmbedMediaFlags { pub bits: u64 = 0 }
 
@@ -127,7 +127,7 @@ pub fn EmbedMediaFlags.contains(flags: EmbedMediaFlags, wanted: EmbedMediaFlags)
 pub fn EmbedMediaFlags.union(a: EmbedMediaFlags, b: EmbedMediaFlags) -> EmbedMediaFlags { EmbedMediaFlags { bits: a.bits | b.bits } }
 pub fn EmbedMediaFlags.without(flags: EmbedMediaFlags, removed: EmbedMediaFlags) -> EmbedMediaFlags { EmbedMediaFlags { bits: flags.bits & ~removed.bits } }
 
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct GuildMemberFlags { pub bits: u64 = 0 }
 
@@ -157,7 +157,7 @@ pub fn GuildMemberFlags.contains(flags: GuildMemberFlags, wanted: GuildMemberFla
 pub fn GuildMemberFlags.union(a: GuildMemberFlags, b: GuildMemberFlags) -> GuildMemberFlags { GuildMemberFlags { bits: a.bits | b.bits } }
 pub fn GuildMemberFlags.without(flags: GuildMemberFlags, removed: GuildMemberFlags) -> GuildMemberFlags { GuildMemberFlags { bits: flags.bits & ~removed.bits } }
 
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct InviteFlags { pub bits: u64 = 0 }
 
@@ -169,7 +169,7 @@ pub fn InviteFlags.contains(flags: InviteFlags, wanted: InviteFlags) -> bool { f
 pub fn InviteFlags.union(a: InviteFlags, b: InviteFlags) -> InviteFlags { InviteFlags { bits: a.bits | b.bits } }
 pub fn InviteFlags.without(flags: InviteFlags, removed: InviteFlags) -> InviteFlags { InviteFlags { bits: flags.bits & ~removed.bits } }
 
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct LobbyMemberFlags { pub bits: u64 = 0 }
 
@@ -181,7 +181,7 @@ pub fn LobbyMemberFlags.contains(flags: LobbyMemberFlags, wanted: LobbyMemberFla
 pub fn LobbyMemberFlags.union(a: LobbyMemberFlags, b: LobbyMemberFlags) -> LobbyMemberFlags { LobbyMemberFlags { bits: a.bits | b.bits } }
 pub fn LobbyMemberFlags.without(flags: LobbyMemberFlags, removed: LobbyMemberFlags) -> LobbyMemberFlags { LobbyMemberFlags { bits: flags.bits & ~removed.bits } }
 
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct MessageFlags { pub bits: u64 = 0 }
 
@@ -217,7 +217,7 @@ pub fn MessageFlags.contains(flags: MessageFlags, wanted: MessageFlags) -> bool 
 pub fn MessageFlags.union(a: MessageFlags, b: MessageFlags) -> MessageFlags { MessageFlags { bits: a.bits | b.bits } }
 pub fn MessageFlags.without(flags: MessageFlags, removed: MessageFlags) -> MessageFlags { MessageFlags { bits: flags.bits & ~removed.bits } }
 
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct RoleFlags { pub bits: u64 = 0 }
 
@@ -229,7 +229,7 @@ pub fn RoleFlags.contains(flags: RoleFlags, wanted: RoleFlags) -> bool { flags.b
 pub fn RoleFlags.union(a: RoleFlags, b: RoleFlags) -> RoleFlags { RoleFlags { bits: a.bits | b.bits } }
 pub fn RoleFlags.without(flags: RoleFlags, removed: RoleFlags) -> RoleFlags { RoleFlags { bits: flags.bits & ~removed.bits } }
 
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct SkuFlags { pub bits: u64 = 0 }
 
@@ -246,7 +246,7 @@ pub fn SkuFlags.union(a: SkuFlags, b: SkuFlags) -> SkuFlags { SkuFlags { bits: a
 pub fn SkuFlags.without(flags: SkuFlags, removed: SkuFlags) -> SkuFlags { SkuFlags { bits: flags.bits & ~removed.bits } }
 
 /// Which system messages the system channel leaves out.
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct SystemChannelFlags { pub bits: u64 = 0 }
 
@@ -269,7 +269,7 @@ pub fn SystemChannelFlags.union(a: SystemChannelFlags, b: SystemChannelFlags) ->
 pub fn SystemChannelFlags.without(flags: SystemChannelFlags, removed: SystemChannelFlags) -> SystemChannelFlags { SystemChannelFlags { bits: flags.bits & ~removed.bits } }
 
 /// Badges on an account.
-@derive(std.Json, std.Copy, std.Eq, std.Hash, std.Show)
+@derive(std.Json, std.Copy, std.Default, std.Eq, std.Hash, std.Show)
 @std.Json(transparent)
 pub struct UserFlags { pub bits: u64 = 0 }
 

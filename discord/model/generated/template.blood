@@ -7,89 +7,89 @@ pub struct CreateGuildTemplateRequest {
     @std.Json(omit_empty: true) pub description: Option<str> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildTemplate {
-    pub code: str = "",
-    pub name: str = "",
-    pub description: Option<str> = .None,
     pub usage_count: i64 = 0,
-    pub creator_id: Snowflake = Snowflake { value: 0 },
-    pub creator: Option<User> = .None,
-    pub created_at: Timestamp = Timestamp {},
-    pub updated_at: Timestamp = Timestamp {},
-    pub source_guild_id: Snowflake = Snowflake { value: 0 },
-    pub serialized_source_guild: GuildTemplateSnapshot = GuildTemplateSnapshot {},
-    pub is_dirty: Option<bool> = .None,
+    @std.Json(default: true) pub updated_at: Timestamp,
+    @std.Json(default: true) pub source_guild_id: Snowflake,
+    @std.Json(default: true) pub serialized_source_guild: GuildTemplateSnapshot,
+    pub name: str = "",
+    pub is_dirty: Option<bool>,
+    pub description: Option<str>,
+    @std.Json(default: true) pub creator_id: Snowflake,
+    pub creator: Option<User>,
+    @std.Json(default: true) pub created_at: Timestamp,
+    pub code: str = "",
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildTemplateChannel {
-    pub id: Option<i64> = .None,
-    pub type: ChannelTypes = .Unknown(-1),
-    pub name: Option<str> = .None,
-    pub position: Option<i64> = .None,
-    pub topic: Option<str> = .None,
-    pub bitrate: i64 = 0,
     pub user_limit: i64 = 0,
-    pub nsfw: bool = false,
-    pub rate_limit_per_user: i64 = 0,
-    pub parent_id: Option<Snowflake> = .None,
-    pub default_auto_archive_duration: Option<ThreadAutoArchiveDuration> = .None,
-    pub permission_overwrites: Vec<ChannelPermissionOverwrite> = [],
-    pub available_tags: Option<Vec<GuildTemplateChannelTags>> = .None,
+    @std.Json(default: true) pub type: ChannelTypes,
+    pub topic: Option<str>,
+    pub theme_color: Option<i64>,
     pub template: str = "",
-    pub default_reaction_emoji: Option<DefaultReactionEmoji> = .None,
-    pub default_thread_rate_limit_per_user: Option<i64> = .None,
-    pub default_sort_order: Option<ThreadSortOrder> = .None,
-    pub default_forum_layout: Option<ForumLayout> = .None,
-    pub default_tag_setting: Option<ThreadSearchTagSetting> = .None,
-    pub theme_color: Option<i64> = .None,
+    pub rate_limit_per_user: i64 = 0,
+    pub position: Option<i64>,
+    @std.Json(default: true) pub permission_overwrites: Vec<ChannelPermissionOverwrite>,
+    pub parent_id: Option<Snowflake>,
+    pub nsfw: bool = false,
+    pub name: Option<str>,
+    pub id: Option<i64>,
+    pub default_thread_rate_limit_per_user: Option<i64>,
+    pub default_tag_setting: Option<ThreadSearchTagSetting>,
+    pub default_sort_order: Option<ThreadSortOrder>,
+    pub default_reaction_emoji: Option<DefaultReactionEmoji>,
+    pub default_forum_layout: Option<ForumLayout>,
+    pub default_auto_archive_duration: Option<ThreadAutoArchiveDuration>,
+    pub bitrate: i64 = 0,
+    pub available_tags: Option<Vec<GuildTemplateChannelTags>>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildTemplateChannelTags {
-    pub id: Option<i64> = .None,
     pub name: str = "",
-    pub emoji_id: Option<Snowflake> = .None,
-    pub emoji_name: Option<str> = .None,
-    pub moderated: Option<bool> = .None,
+    pub moderated: Option<bool>,
+    pub id: Option<i64>,
+    pub emoji_name: Option<str>,
+    pub emoji_id: Option<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildTemplateRole {
-    pub id: i64 = 0,
+    pub unicode_emoji: Option<str>,
+    @std.Json(default: true) pub permissions: Permissions,
     pub name: str = "",
-    pub permissions: Permissions = Permissions {},
-    pub color: i64 = 0,
-    pub colors: Option<GuildTemplateRoleColors> = .None,
-    pub hoist: bool = false,
     pub mentionable: bool = false,
-    pub icon: Option<str> = .None,
-    pub unicode_emoji: Option<str> = .None,
+    pub id: i64 = 0,
+    pub icon: Option<str>,
+    pub hoist: bool = false,
+    pub colors: Option<GuildTemplateRoleColors>,
+    pub color: i64 = 0,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildTemplateRoleColors {
+    pub tertiary_color: Option<i64>,
+    pub secondary_color: Option<i64>,
     pub primary_color: i64 = 0,
-    pub secondary_color: Option<i64> = .None,
-    pub tertiary_color: Option<i64> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildTemplateSnapshot {
+    @std.Json(default: true) pub verification_level: VerificationLevels,
+    pub system_channel_id: Option<Snowflake>,
+    @std.Json(default: true) pub system_channel_flags: SystemChannelFlags,
+    @std.Json(default: true) pub roles: Vec<GuildTemplateRole>,
+    pub r#region: Option<str>,
+    @std.Json(default: true) pub preferred_locale: AvailableLocalesEnum,
     pub name: str = "",
-    pub description: Option<str> = .None,
-    pub r#region: Option<str> = .None,
-    pub verification_level: VerificationLevels = .Unknown(-1),
-    pub default_message_notifications: UserNotificationSettings = .Unknown(-1),
-    pub explicit_content_filter: GuildExplicitContentFilterTypes = .Unknown(-1),
-    pub preferred_locale: AvailableLocalesEnum = .Unknown(""),
-    pub afk_channel_id: Option<Snowflake> = .None,
-    pub afk_timeout: AfkTimeouts = .Unknown(-1),
-    pub system_channel_id: Option<Snowflake> = .None,
-    pub system_channel_flags: SystemChannelFlags = SystemChannelFlags {},
-    pub roles: Vec<GuildTemplateRole> = [],
-    pub channels: Vec<GuildTemplateChannel> = [],
+    @std.Json(default: true) pub explicit_content_filter: GuildExplicitContentFilterTypes,
+    pub description: Option<str>,
+    @std.Json(default: true) pub default_message_notifications: UserNotificationSettings,
+    @std.Json(default: true) pub channels: Vec<GuildTemplateChannel>,
+    @std.Json(default: true) pub afk_timeout: AfkTimeouts,
+    pub afk_channel_id: Option<Snowflake>,
 }
 
 @derive(std.Json, std.Eq, std.Show)

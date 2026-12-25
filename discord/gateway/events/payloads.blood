@@ -1,262 +1,262 @@
 namespace discord
 
 /// The first event of a new session.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct Ready {
     pub v: u64 = 0,
-    pub user: User = User {},
+    @std.Json(default: true) pub user: User,
     /// The guilds this shard serves. Each follows in a `GuildCreate`.
-    pub guilds: Vec<UnavailableGuild> = [],
+    @std.Json(default: true) pub guilds: Vec<UnavailableGuild>,
     pub session_id: str = "",
     pub resume_gateway_url: str = "",
     /// This shard's number and the number of shards.
-    pub shard: Vec<u64> = [],
-    pub application: ReadyApplication = ReadyApplication {},
+    @std.Json(default: true) pub shard: Vec<u64>,
+    @std.Json(default: true) pub application: ReadyApplication,
 }
 
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct ReadyApplication {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub flags: ApplicationFlags = ApplicationFlags {},
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub flags: ApplicationFlags,
 }
 
 /// `unavailable` is false when the bot isn't in the guild any more, and true during an outage.
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct UnavailableGuild {
-    pub id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub id: Snowflake,
     pub unavailable: bool = false,
 }
 
 /// Discord refused a command, such as a second request for all members of a guild within 30 seconds.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct RateLimited {
     pub opcode: u64 = 0,
     /// Seconds.
     pub retry_after: f64 = 0.0,
-    pub meta: RateLimitedMeta = RateLimitedMeta {},
+    @std.Json(default: true) pub meta: RateLimitedMeta,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct RateLimitedMeta {
-    pub guild_id: Option<Snowflake> = .None,
-    pub nonce: Option<str> = .None,
+    pub guild_id: Option<Snowflake>,
+    pub nonce: Option<str>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct AutoModerationActionExecution {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub action: AutomodActionResponse = .Unknown(RawJson {}),
-    pub rule_id: Snowflake = Snowflake { value: 0 },
-    pub rule_trigger_type: AutomodTriggerType = .Unknown(-1),
-    pub user_id: Snowflake = Snowflake { value: 0 },
-    pub channel_id: Option<Snowflake> = .None,
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub action: AutomodActionResponse,
+    @std.Json(default: true) pub rule_id: Snowflake,
+    @std.Json(default: true) pub rule_trigger_type: AutomodTriggerType,
+    @std.Json(default: true) pub user_id: Snowflake,
+    pub channel_id: Option<Snowflake>,
     /// Missing if the message was blocked.
-    pub message_id: Option<Snowflake> = .None,
-    pub alert_system_message_id: Option<Snowflake> = .None,
+    pub message_id: Option<Snowflake>,
+    pub alert_system_message_id: Option<Snowflake>,
     /// Empty without `Intents.MESSAGE_CONTENT`.
     pub content: str = "",
-    pub matched_keyword: Option<str> = .None,
-    pub matched_content: Option<str> = .None,
+    pub matched_keyword: Option<str>,
+    pub matched_content: Option<str>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct ChannelInfo {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub channels: Vec<ChannelInfoEntry> = [],
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub channels: Vec<ChannelInfoEntry>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct ChannelInfoEntry {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub status: Option<str> = .None,
+    @std.Json(default: true) pub id: Snowflake,
+    pub status: Option<str>,
     /// Unix seconds.
-    pub voice_start_time: Option<u64> = .None,
+    pub voice_start_time: Option<u64>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct ChannelPinsUpdate {
-    pub guild_id: Option<Snowflake> = .None,
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub last_pin_timestamp: Option<Timestamp> = .None,
+    pub guild_id: Option<Snowflake>,
+    @std.Json(default: true) pub channel_id: Snowflake,
+    pub last_pin_timestamp: Option<Timestamp>,
 }
 
 /// A thread was made, or the bot was added to a private one, in which case `thread.member` is set.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct ThreadCreate {
     @std.Json(flatten: true) pub thread: Thread,
     pub newly_created: bool = false,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct ThreadDelete {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub parent_id: Option<Snowflake> = .None,
-    pub type: ChannelTypes = .Unknown(-1),
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub guild_id: Snowflake,
+    pub parent_id: Option<Snowflake>,
+    @std.Json(default: true) pub type: ChannelTypes,
 }
 
 /// The bot can now see a channel, so these are its active threads.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct ThreadListSync {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub guild_id: Snowflake,
     /// Threads known in these channels and missing from `threads` are gone. Without it, that holds for the whole guild.
-    pub channel_ids: Option<Vec<Snowflake>> = .None,
-    pub threads: Vec<Thread> = [],
-    pub members: Vec<ThreadMember> = [],
+    pub channel_ids: Option<Vec<Snowflake>>,
+    @std.Json(default: true) pub threads: Vec<Thread>,
+    @std.Json(default: true) pub members: Vec<ThreadMember>,
 }
 
 /// The bot's own membership of a thread changed.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct ThreadMemberUpdate {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub guild_id: Snowflake,
     @std.Json(flatten: true) pub member: ThreadMember,
 }
 
 /// Without `Intents.GUILD_MEMBERS` it comes only when the bot itself is added or removed.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct ThreadMembersUpdate {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub guild_id: Snowflake,
     /// Stops counting at 50.
     pub member_count: i64 = 0,
-    pub added_members: Vec<AddedThreadMember> = [],
-    pub removed_member_ids: Vec<Snowflake> = [],
+    @std.Json(default: true) pub added_members: Vec<AddedThreadMember>,
+    @std.Json(default: true) pub removed_member_ids: Vec<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct AddedThreadMember {
     @std.Json(flatten: true) pub member: ThreadMember,
-    pub presence: Option<PresenceUpdate> = .None,
+    pub presence: Option<PresenceUpdate>,
 }
 
 /// The bot joined a guild, or one it's in became available. Only `guild.id` is set if `unavailable` is.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct GuildCreate {
     @std.Json(flatten: true) pub guild: Guild,
     pub unavailable: bool = false,
-    pub joined_at: Timestamp = Timestamp {},
+    @std.Json(default: true) pub joined_at: Timestamp,
     pub large: bool = false,
     pub member_count: i64 = 0,
     /// Without a `guild_id`.
-    pub voice_states: Vec<VoiceState> = [],
+    @std.Json(default: true) pub voice_states: Vec<VoiceState>,
     /// Everyone in a small guild. In a large one, or without `Intents.GUILD_PRESENCES`, only some.
-    pub members: Vec<GuildMember> = [],
-    pub channels: Vec<Channel> = [],
-    pub threads: Vec<Thread> = [],
-    pub presences: Vec<PresenceUpdate> = [],
-    pub stage_instances: Vec<StageInstance> = [],
-    pub guild_scheduled_events: Vec<GuildScheduledEvent> = [],
-    pub soundboard_sounds: Vec<SoundboardSound> = [],
+    @std.Json(default: true) pub members: Vec<GuildMember>,
+    @std.Json(default: true) pub channels: Vec<Channel>,
+    @std.Json(default: true) pub threads: Vec<Thread>,
+    @std.Json(default: true) pub presences: Vec<PresenceUpdate>,
+    @std.Json(default: true) pub stage_instances: Vec<StageInstance>,
+    @std.Json(default: true) pub guild_scheduled_events: Vec<GuildScheduledEvent>,
+    @std.Json(default: true) pub soundboard_sounds: Vec<SoundboardSound>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct GuildAuditLogEntryCreate {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub guild_id: Snowflake,
     @std.Json(flatten: true) pub entry: AuditLogEntry,
 }
 
 /// Who was banned or unbanned.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct GuildBanChange {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub user: User = User {},
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub user: User,
 }
 
 /// All emojis the guild has now.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct GuildEmojisUpdate {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub emojis: Vec<Emoji> = [],
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub emojis: Vec<Emoji>,
 }
 
 /// All stickers the guild has now.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct GuildStickersUpdate {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub stickers: Vec<GuildSticker> = [],
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub stickers: Vec<GuildSticker>,
 }
 
-@derive(std.Json, std.Copy, std.Eq, std.Show)
-pub struct GuildIntegrationsUpdate { pub guild_id: Snowflake = Snowflake { value: 0 } }
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
+pub struct GuildIntegrationsUpdate { @std.Json(default: true) pub guild_id: Snowflake }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct GuildMemberAdd {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub guild_id: Snowflake,
     @std.Json(flatten: true) pub member: GuildMember,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct GuildMemberRemove {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub user: User = User {},
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub user: User,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct GuildMemberUpdate {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub roles: Vec<Snowflake> = [],
-    pub user: User = User {},
-    pub nick: Option<str> = .None,
-    pub avatar: Option<str> = .None,
-    pub banner: Option<str> = .None,
-    pub joined_at: Option<Timestamp> = .None,
-    pub premium_since: Option<Timestamp> = .None,
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub roles: Vec<Snowflake>,
+    @std.Json(default: true) pub user: User,
+    pub nick: Option<str>,
+    pub avatar: Option<str>,
+    pub banner: Option<str>,
+    pub joined_at: Option<Timestamp>,
+    pub premium_since: Option<Timestamp>,
     /// `.None` says nothing about it.
-    pub deaf: Option<bool> = .None,
+    pub deaf: Option<bool>,
     /// `.None` says nothing about it.
-    pub mute: Option<bool> = .None,
+    pub mute: Option<bool>,
     pub pending: bool = false,
     /// When the member's timeout ends. It may lie in the past.
-    pub communication_disabled_until: Option<Timestamp> = .None,
-    pub flags: GuildMemberFlags = GuildMemberFlags {},
-    pub avatar_decoration_data: Option<UserAvatarDecoration> = .None,
-    pub collectibles: Option<UserCollectibles> = .None,
+    pub communication_disabled_until: Option<Timestamp>,
+    @std.Json(default: true) pub flags: GuildMemberFlags,
+    pub avatar_decoration_data: Option<UserAvatarDecoration>,
+    pub collectibles: Option<UserCollectibles>,
 }
 
 /// A part of the answer to `Command.RequestMembers`, up to 1000 members.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct GuildMembersChunk {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub members: Vec<GuildMember> = [],
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub members: Vec<GuildMember>,
     /// Counts from 0.
     pub chunk_index: u64 = 0,
     pub chunk_count: u64 = 0,
     /// Those of the requested `user_ids` that aren't in the guild.
-    pub not_found: Vec<Snowflake> = [],
-    pub presences: Vec<PresenceUpdate> = [],
+    @std.Json(default: true) pub not_found: Vec<Snowflake>,
+    @std.Json(default: true) pub presences: Vec<PresenceUpdate>,
     pub nonce: str = "",
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct GuildRoleChange {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub role: GuildRole = GuildRole {},
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub role: GuildRole,
 }
 
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct GuildRoleDelete {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub role_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub role_id: Snowflake,
 }
 
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct GuildScheduledEventUserChange {
-    pub guild_scheduled_event_id: Snowflake = Snowflake { value: 0 },
-    pub user_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub guild_scheduled_event_id: Snowflake,
+    @std.Json(default: true) pub user_id: Snowflake,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct GuildSoundboardSoundDelete {
-    pub sound_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub sound_id: Snowflake,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 /// All soundboard sounds the guild has now.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct GuildSoundboardSounds {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub soundboard_sounds: Vec<SoundboardSound> = [],
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub soundboard_sounds: Vec<SoundboardSound>,
 }
 
 @derive(std.Eq, std.Show)
@@ -279,190 +279,179 @@ impl std.Json for IntegrationChange {
     fn absent() -> Self fails { std.json.Bad } { IntegrationChange {} }
 }
 
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct IntegrationDelete {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub application_id: Option<Snowflake> = .None,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub guild_id: Snowflake,
+    pub application_id: Option<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct InviteCreate {
-    pub channel_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub channel_id: Snowflake,
     pub code: str = "",
-    pub created_at: Timestamp = Timestamp {},
-    pub guild_id: Option<Snowflake> = .None,
-    pub inviter: Option<User> = .None,
+    @std.Json(default: true) pub created_at: Timestamp,
+    pub guild_id: Option<Snowflake>,
+    pub inviter: Option<User>,
     /// Seconds. 0 means it doesn't expire.
     pub max_age: u64 = 0,
     /// 0 means any number.
     pub max_uses: u64 = 0,
-    pub target_type: Option<InviteTargetTypes> = .None,
-    pub target_user: Option<User> = .None,
-    pub target_application: Option<InviteApplication> = .None,
+    pub target_type: Option<InviteTargetTypes>,
+    pub target_user: Option<User>,
+    pub target_application: Option<InviteApplication>,
     pub temporary: bool = false,
     pub uses: u64 = 0,
-    pub expires_at: Option<Timestamp> = .None,
-    pub role_ids: Vec<Snowflake> = [],
+    pub expires_at: Option<Timestamp>,
+    @std.Json(default: true) pub role_ids: Vec<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct InviteDelete {
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Option<Snowflake> = .None,
+    @std.Json(default: true) pub channel_id: Snowflake,
+    pub guild_id: Option<Snowflake>,
     pub code: str = "",
 }
 
-/// A message with where it was sent and who sent it.
-@derive(std.Json, std.Eq, std.Show)
-pub struct MessageEvent {
-    @std.Json(flatten: true) pub message: Message,
-    /// Missing in direct and ephemeral messages.
-    pub guild_id: Option<Snowflake> = .None,
-    /// The author as a member, without `user`. Missing for webhooks and outside of guilds.
-    pub member: Option<GuildMember> = .None,
-    pub channel_type: Option<ChannelTypes> = .None,
-}
-
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct MessageDelete {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Option<Snowflake> = .None,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub channel_id: Snowflake,
+    pub guild_id: Option<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct MessageDeleteBulk {
-    pub ids: Vec<Snowflake> = [],
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Option<Snowflake> = .None,
+    @std.Json(default: true) pub ids: Vec<Snowflake>,
+    @std.Json(default: true) pub channel_id: Snowflake,
+    pub guild_id: Option<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct MessageReactionAdd {
-    pub user_id: Snowflake = Snowflake { value: 0 },
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub message_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Option<Snowflake> = .None,
-    pub member: Option<GuildMember> = .None,
-    pub emoji: MessageReactionEmoji = MessageReactionEmoji {},
-    pub message_author_id: Option<Snowflake> = .None,
+    @std.Json(default: true) pub user_id: Snowflake,
+    @std.Json(default: true) pub channel_id: Snowflake,
+    @std.Json(default: true) pub message_id: Snowflake,
+    pub guild_id: Option<Snowflake>,
+    pub member: Option<GuildMember>,
+    @std.Json(default: true) pub emoji: MessageReactionEmoji,
+    pub message_author_id: Option<Snowflake>,
     /// Whether it's a super reaction.
     pub burst: bool = false,
     /// Such as `#ff0088`.
-    pub burst_colors: Vec<str> = [],
-    pub type: ReactionTypes = .Unknown(-1),
+    @std.Json(default: true) pub burst_colors: Vec<str>,
+    @std.Json(default: true) pub type: ReactionTypes,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct MessageReactionRemove {
-    pub user_id: Snowflake = Snowflake { value: 0 },
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub message_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Option<Snowflake> = .None,
-    pub emoji: MessageReactionEmoji = MessageReactionEmoji {},
+    @std.Json(default: true) pub user_id: Snowflake,
+    @std.Json(default: true) pub channel_id: Snowflake,
+    @std.Json(default: true) pub message_id: Snowflake,
+    pub guild_id: Option<Snowflake>,
+    @std.Json(default: true) pub emoji: MessageReactionEmoji,
     pub burst: bool = false,
-    pub type: ReactionTypes = .Unknown(-1),
+    @std.Json(default: true) pub type: ReactionTypes,
 }
 
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct MessageReactionRemoveAll {
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub message_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Option<Snowflake> = .None,
+    @std.Json(default: true) pub channel_id: Snowflake,
+    @std.Json(default: true) pub message_id: Snowflake,
+    pub guild_id: Option<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct MessageReactionRemoveEmoji {
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub message_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Option<Snowflake> = .None,
-    pub emoji: MessageReactionEmoji = MessageReactionEmoji {},
+    @std.Json(default: true) pub channel_id: Snowflake,
+    @std.Json(default: true) pub message_id: Snowflake,
+    pub guild_id: Option<Snowflake>,
+    @std.Json(default: true) pub emoji: MessageReactionEmoji,
 }
 
 /// One answer picked or taken back in a poll.
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct MessagePollVote {
-    pub user_id: Snowflake = Snowflake { value: 0 },
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub message_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Option<Snowflake> = .None,
+    @std.Json(default: true) pub user_id: Snowflake,
+    @std.Json(default: true) pub channel_id: Snowflake,
+    @std.Json(default: true) pub message_id: Snowflake,
+    pub guild_id: Option<Snowflake>,
     pub answer_id: u64 = 0,
 }
 
 /// Only `user.id` is sure to be set.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct PresenceUpdate {
-    pub user: User = User {},
-    pub guild_id: Option<Snowflake> = .None,
-    pub status: gateway.Status = .Offline,
-    pub activities: Vec<gateway.Activity> = [],
-    pub client_status: ClientStatus = ClientStatus {},
+    @std.Json(default: true) pub user: User,
+    pub guild_id: Option<Snowflake>,
+    @std.Json(default: true) pub status: gateway.Status,
+    @std.Json(default: true) pub activities: Vec<gateway.Activity>,
+    @std.Json(default: true) pub client_status: ClientStatus,
 }
 
 /// Where a user is online. A device that isn't is `.None`.
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct ClientStatus {
-    pub desktop: Option<gateway.Status> = .None,
-    pub mobile: Option<gateway.Status> = .None,
-    pub web: Option<gateway.Status> = .None,
-    pub vr: Option<gateway.Status> = .None,
+    pub desktop: Option<gateway.Status>,
+    pub mobile: Option<gateway.Status>,
+    pub web: Option<gateway.Status>,
+    pub vr: Option<gateway.Status>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct TypingStart {
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Option<Snowflake> = .None,
-    pub user_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub channel_id: Snowflake,
+    pub guild_id: Option<Snowflake>,
+    @std.Json(default: true) pub user_id: Snowflake,
     /// Unix seconds.
     pub timestamp: u64 = 0,
-    pub member: Option<GuildMember> = .None,
+    pub member: Option<GuildMember>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct VoiceChannelEffectSend {
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub user_id: Snowflake = Snowflake { value: 0 },
-    pub emoji: Option<MessageReactionEmoji> = .None,
+    @std.Json(default: true) pub channel_id: Snowflake,
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub user_id: Snowflake,
+    pub emoji: Option<MessageReactionEmoji>,
     /// 0 for the Nitro animation, 1 for the standard one.
-    pub animation_type: Option<u64> = .None,
-    pub animation_id: Option<u64> = .None,
-    pub sound_id: Option<Snowflake> = .None,
+    pub animation_type: Option<u64>,
+    pub animation_id: Option<u64>,
+    pub sound_id: Option<Snowflake>,
     /// From 0 to 1.
-    pub sound_volume: Option<f64> = .None,
+    pub sound_volume: Option<f64>,
 }
 
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct VoiceChannelStartTimeUpdate {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub guild_id: Snowflake,
     /// Unix seconds.
-    pub voice_start_time: Option<u64> = .None,
+    pub voice_start_time: Option<u64>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct VoiceChannelStatusUpdate {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub status: Option<str> = .None,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub guild_id: Snowflake,
+    pub status: Option<str>,
 }
 
 /// Where to connect for voice.
-@derive(std.Json, std.Eq)
+@derive(std.Json, std.Default, std.Eq)
 pub struct VoiceServerUpdate {
     pub token: str = "",
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub guild_id: Snowflake,
     /// `.None` while Discord looks for a new server. Disconnect and wait for the next update.
-    pub endpoint: Option<str> = .None,
+    pub endpoint: Option<str>,
 }
 
 impl std.Show for VoiceServerUpdate {
     fn show(x: Self, mut out: str) { out.push("VoiceServerUpdate { token: hidden, guild_id: ${x.guild_id}, endpoint: ${x.endpoint} }") }
 }
 
-@derive(std.Json, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
 pub struct WebhooksUpdate {
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub channel_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub guild_id: Snowflake,
+    @std.Json(default: true) pub channel_id: Snowflake,
 }

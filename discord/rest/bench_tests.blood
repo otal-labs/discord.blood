@@ -6,7 +6,7 @@ priv const BENCH_MESSAGE: str = r#"{"type":0,"tts":false,"timestamp":"2024-05-01
 pub fn bench_decode_message(mut b: std.perf.Bencher) -> u64 {
     let sum: u64 = 0
     while b.step() {
-        let message: discord.Message = std.json.decode(BENCH_MESSAGE) ?? discord.Message {}
+        let message: discord.Message = std.json.decode(BENCH_MESSAGE) ?? std.Default.default()
         sum = sum.wrapping_add(message.id.value)
     }
     sum

@@ -272,32 +272,36 @@ impl std.Json for AuditLogActionTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for AuditLogActionTypes {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct AuditLogEntry {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub action_type: AuditLogActionTypes = .Unknown(-1),
-    pub user_id: Option<Snowflake> = .None,
-    pub target_id: Option<Snowflake> = .None,
-    pub changes: Option<Vec<AuditLogObjectChange>> = .None,
-    pub options: Option<Map<str, str>> = .None,
-    pub reason: Option<str> = .None,
+    pub user_id: Option<Snowflake>,
+    pub target_id: Option<Snowflake>,
+    pub reason: Option<str>,
+    pub options: Option<Map<str, str>>,
+    @std.Json(default: true) pub id: Snowflake,
+    pub changes: Option<Vec<AuditLogObjectChange>>,
+    @std.Json(default: true) pub action_type: AuditLogActionTypes,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct AuditLogObjectChange {
-    pub key: Option<str> = .None,
-    pub new_value: Option<RawJson> = .None,
-    pub old_value: Option<RawJson> = .None,
+    pub old_value: Option<RawJson>,
+    pub new_value: Option<RawJson>,
+    pub key: Option<str>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildAuditLog {
-    pub audit_log_entries: Vec<AuditLogEntry> = [],
-    pub users: Vec<User> = [],
-    pub integrations: Vec<PartialIntegration> = [],
-    pub webhooks: Vec<Webhook> = [],
-    pub guild_scheduled_events: Vec<GuildScheduledEvent> = [],
-    pub threads: Vec<Thread> = [],
-    pub application_commands: Vec<ApplicationCommand> = [],
-    pub auto_moderation_rules: Vec<Option<AutomodRule>> = [],
+    @std.Json(default: true) pub webhooks: Vec<Webhook>,
+    @std.Json(default: true) pub users: Vec<User>,
+    @std.Json(default: true) pub threads: Vec<Thread>,
+    @std.Json(default: true) pub integrations: Vec<PartialIntegration>,
+    @std.Json(default: true) pub guild_scheduled_events: Vec<GuildScheduledEvent>,
+    @std.Json(default: true) pub auto_moderation_rules: Vec<Option<AutomodRule>>,
+    @std.Json(default: true) pub audit_log_entries: Vec<AuditLogEntry>,
+    @std.Json(default: true) pub application_commands: Vec<ApplicationCommand>,
 }

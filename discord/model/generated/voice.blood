@@ -14,28 +14,28 @@ pub struct UpdateVoiceStateRequestPartial {
     @std.Json(omit_empty: true) pub channel_id: Option<Nullable<Snowflake>> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct VoiceRegion {
-    pub id: str = "",
-    pub name: str = "",
-    pub custom: bool = false,
-    pub deprecated: bool = false,
     pub optimal: bool = false,
+    pub name: str = "",
+    pub id: str = "",
+    pub deprecated: bool = false,
+    pub custom: bool = false,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct VoiceState {
-    pub channel_id: Option<Snowflake> = .None,
-    pub deaf: bool = false,
-    pub guild_id: Option<Snowflake> = .None,
-    pub member: Option<GuildMember> = .None,
-    pub mute: bool = false,
-    pub request_to_speak_timestamp: Option<Timestamp> = .None,
+    @std.Json(default: true) pub user_id: Snowflake,
     pub suppress: bool = false,
-    pub self_stream: Option<bool> = .None,
-    pub self_deaf: bool = false,
-    pub self_mute: bool = false,
-    pub self_video: bool = false,
     pub session_id: str = "",
-    pub user_id: Snowflake = Snowflake { value: 0 },
+    pub self_video: bool = false,
+    pub self_stream: Option<bool>,
+    pub self_mute: bool = false,
+    pub self_deaf: bool = false,
+    pub request_to_speak_timestamp: Option<Timestamp>,
+    pub mute: bool = false,
+    pub member: Option<GuildMember>,
+    pub deaf: bool = false,
+    pub channel_id: Option<Snowflake>,
+    pub guild_id: Option<Snowflake>,
 }

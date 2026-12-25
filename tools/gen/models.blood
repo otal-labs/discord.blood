@@ -191,9 +191,21 @@ priv fn add_struct(mut g: Gen, spec: std.json.Value, name: str, schema: std.json
     let required = [item.as_str() ?? "" for item in items(schema, "required")]
     let code = ""
     push_doc(mut code, "", text(schema, "description"))
-    code.push("@derive(std.Json, std.Eq, std.Show)\npub struct $name {\n")
+    code.push("@derive(std.Json, std.Eq, std.Show${if place.response { ", std.Default" } else { "" }})\npub struct $name {\n")
     let .Some(properties) = schema.get_view("properties") else { fail Unsupported { what: "$name has no properties" } }
-    for field in keys(properties) {
+    let fields = [field.clone() for field in keys(properties)]
+    if place.response {
+        for extra in EVENT_FIELDS { if extra.owner == name { fields.push(extra.field.clone()) } }
+        // As Discord writes them, which lets the reader find each where it expects it.
+        fields.sort_by({ a, b => wire_order(b, a) })
+    }
+    for field in fields {
+        for extra in EVENT_FIELDS {
+            if place.response && extra.owner == name && extra.field == field {
+                push_doc(mut code, "    ", extra.about)
+                code.push("    pub $field: Option<${extra.type}>,\n")
+            }
+        }
         let .Some(property) = properties.get_view(field) else { continue }
         // A file goes beside the JSON, so it's a parameter of the endpoint instead.
         if text(property, "contentEncoding") == "binary" { continue }
@@ -203,10 +215,10 @@ priv fn add_struct(mut g: Gen, spec: std.json.Value, name: str, schema: std.json
         push_doc(mut code, "    ", text(property, "description"))
         if place.response {
             if ty.code == "NullMarker" || (always && !ty.nullable) {
-                code.push("    pub $label: ${ty.code} = ${ty.default},\n")
+                code.push(response_field(label, ty))
             } else {
                 let held = if is_boxed(ty.code) { "Boxed<${ty.code}>" } else { ty.code.clone() }
-                code.push("    pub $label: Option<$held> = .None,\n")
+                code.push("    pub $label: Option<$held>,\n")
             }
         } else if always {
             if ty.nullable { code.push("    pub $label: Option<${ty.code}>,\n") }
@@ -219,6 +231,24 @@ priv fn add_struct(mut g: Gen, spec: std.json.Value, name: str, schema: std.json
     }
     code.push("}\n")
     define(mut g, name, move code)?
+}
+
+/// A field with a default that isn't a plain literal, not even `.None`, makes `std.Json` read its whole struct twice.
+/// `default: true` gives a missing one its `std.Default` in a single pass.
+priv fn response_field(label: str, ty: Ty) -> str {
+    match ty.code {
+        "str" | "i64" | "f64" | "bool" => "    pub $label: ${ty.code} = ${ty.default},\n",
+        _ => "    @std.Json(default: true) pub $label: ${ty.code},\n",
+    }
+}
+
+/// Discord sorts an object's keys backwards, and adds the guild's ID at the end.
+priv fn wire_order(a: str, b: str) -> std.Ordering {
+    match (a == "guild_id", b == "guild_id") {
+        (true, false) => .Less,
+        (false, true) => .Greater,
+        _ => a.cmp(b),
+    }
 }
 
 priv fn add_enum(mut g: Gen, name: str, schema_name: str, schema: std.json.Value) fails { Unsupported } {
@@ -266,7 +296,12 @@ priv fn add_enum(mut g: Gen, name: str, schema_name: str, schema: std.json.Value
         "        let value: $raw = std.Json.from_json_at(bytes, mut at, depth)?\n        $name.$read(value)\n",
         ".Unknown($missing)",
     )
+    push_default(mut code, name, ".Unknown($missing)")
     define(mut g, name, move code)?
+}
+
+priv fn push_default(mut code: str, name: str, value: str) {
+    code.push("\nimpl std.Default for $name {\n    fn default() -> Self { $value }\n}\n")
 }
 
 priv fn push_json_impl(mut code: str, name: str, write: str, read: str, missing: str) {
@@ -363,6 +398,7 @@ priv fn write_union(mut g: Gen, spec: std.json.Value, name: str, move members: V
         let look = if numeric { "number_tag(bytes, at, \"$tag\")? ?? -1" } else { "text_tag(bytes, at, \"$tag\")?" }
         let read = "        match $look {\n$arms            _ => .Unknown(raw_at(bytes, mut at, depth)?),\n        }\n"
         push_json_impl(mut code, name, write, read, ".Unknown(RawJson {})")
+        push_default(mut code, name, ".Unknown(RawJson {})")
     }
     define(mut g, name, move code)?
 }

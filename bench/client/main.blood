@@ -29,8 +29,7 @@ pub fn main() -> u8 {
             let started = std.sync.Atomic.new(0u64)
             let cpu = std.sync.Atomic.new(0u64)
             let run: Option<Vec<discord.gateway.SavedSession>> = try discord.gateway.run({ event =>
-                let .MessageCreate(created) = event else { return }
-                let message = created.message
+                let .MessageCreate(message) = event else { return }
                 if message.content == "!start" {
                     started.store(std.perf.now_ns(), .Relaxed)
                     cpu.store(cpu_us(), .Relaxed)
