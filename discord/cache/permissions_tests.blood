@@ -26,30 +26,30 @@ priv const NONE: discord.Permissions = discord.Permissions {}
 test "overwrites apply in Discord's order: everyone, then roles together, then the member" {
     let who = alice([RED, BLUE])
     let all = VIEW.union(SEND).union(REACT)
-    assert channel_permissions(who, guild_roles(), [], false) == all
+    assert channel_permissions(who, guild_roles(), [], .Text) == all
 
     let everyone_denied = overwrite(.Role, GUILD, NONE, SEND)
-    assert channel_permissions(who, guild_roles(), [everyone_denied.clone()], false) == all.without(SEND)
+    assert channel_permissions(who, guild_roles(), [everyone_denied.clone()], .Text) == all.without(SEND)
     let red_allowed = overwrite(.Role, RED, SEND, NONE)
-    assert channel_permissions(who, guild_roles(), [red_allowed.clone(), everyone_denied.clone()], false) == all
+    assert channel_permissions(who, guild_roles(), [red_allowed.clone(), everyone_denied.clone()], .Text) == all
     // Between roles an allow wins, whatever their order.
     let blue_denied = overwrite(.Role, BLUE, NONE, SEND)
-    assert channel_permissions(who, guild_roles(), [red_allowed.clone(), blue_denied.clone()], false) == all
-    assert channel_permissions(who, guild_roles(), [blue_denied.clone(), red_allowed.clone()], false) == all
+    assert channel_permissions(who, guild_roles(), [red_allowed.clone(), blue_denied.clone()], .Text) == all
+    assert channel_permissions(who, guild_roles(), [blue_denied.clone(), red_allowed.clone()], .Text) == all
     let alice_denied = overwrite(.Member, ALICE, NONE, SEND)
-    assert channel_permissions(who, guild_roles(), [alice_denied, red_allowed.clone()], false) == all.without(SEND)
+    assert channel_permissions(who, guild_roles(), [alice_denied, red_allowed.clone()], .Text) == all.without(SEND)
     // Someone else's, and that of a role Alice doesn't have.
     let others = [overwrite(.Member, RED, NONE, SEND), overwrite(.Role, discord.Snowflake.new(12), NONE, SEND)]
-    assert channel_permissions(who, guild_roles(), others, false) == all
+    assert channel_permissions(who, guild_roles(), others, .Text) == all
 }
 
 test "the owner and administrators get past every overwrite and timeout" {
     let deny_all = [overwrite(.Member, ALICE, NONE, ALL_PERMISSIONS)]
     let owner = Subject { is_owner: true, timed_out: true, ..alice([]) }
-    assert channel_permissions(owner, guild_roles(), deny_all, false) == ALL_PERMISSIONS
+    assert channel_permissions(owner, guild_roles(), deny_all, .Text) == ALL_PERMISSIONS
     let admin = Subject { timed_out: true, ..alice([RED]) }
     let roles: Vec<Role> = [Role { id: GUILD }, Role { id: RED, permissions: discord.Permissions.ADMINISTRATOR }]
-    assert channel_permissions(admin, roles, deny_all, false) == ALL_PERMISSIONS
+    assert channel_permissions(admin, roles, deny_all, .Text) == ALL_PERMISSIONS
     assert guild_permissions(admin, roles) == ALL_PERMISSIONS
 }
 
@@ -58,20 +58,31 @@ test "a timed out member keeps only viewing and reading history" {
     let roles: Vec<Role> = [Role { id: GUILD, permissions: VIEW.union(SEND).union(history) }]
     let who = Subject { timed_out: true, ..alice([]) }
     assert guild_permissions(who, roles) == VIEW.union(history)
-    assert channel_permissions(who, roles, [overwrite(.Member, ALICE, SEND, NONE)], false) == VIEW.union(history)
+    assert channel_permissions(who, roles, [overwrite(.Member, ALICE, SEND, NONE)], .Text) == VIEW.union(history)
 }
 
 test "without viewing nothing is left, and without sending no mentions, links or files" {
     let files = discord.Permissions.ATTACH_FILES
     let roles: Vec<Role> = [Role { id: GUILD, permissions: VIEW.union(SEND).union(files).union(REACT) }]
-    assert channel_permissions(alice([]), roles, [overwrite(.Role, GUILD, NONE, VIEW)], false) == NONE
-    assert channel_permissions(alice([]), roles, [overwrite(.Role, GUILD, NONE, SEND)], false) == VIEW.union(REACT)
+    assert channel_permissions(alice([]), roles, [overwrite(.Role, GUILD, NONE, VIEW)], .Text) == NONE
+    assert channel_permissions(alice([]), roles, [overwrite(.Role, GUILD, NONE, SEND)], .Text) == VIEW.union(REACT)
 }
 
 test "a thread goes by its own permission for sending" {
     let in_threads = discord.Permissions.SEND_MESSAGES_IN_THREADS
     let files = discord.Permissions.ATTACH_FILES
     let roles: Vec<Role> = [Role { id: GUILD, permissions: VIEW.union(SEND).union(files) }, Role { id: RED, permissions: in_threads }]
-    assert channel_permissions(alice([]), roles, [], true) == VIEW
-    assert channel_permissions(alice([RED]), roles, [], true) == VIEW.union(in_threads).union(files)
+    assert channel_permissions(alice([]), roles, [], .Thread) == VIEW
+    assert channel_permissions(alice([RED]), roles, [], .Thread) == VIEW.union(in_threads).union(files)
+}
+
+test "without connecting, a voice channel can only be seen and have its status set" {
+    let status = discord.Permissions.SET_VOICE_CHANNEL_STATUS
+    let everything = VIEW.union(SEND).union(status).union(discord.Permissions.CONNECT).union(discord.Permissions.MANAGE_CHANNELS)
+    let roles: Vec<Role> = [Role { id: GUILD, permissions: everything }]
+    let no_connecting = [overwrite(.Role, GUILD, NONE, discord.Permissions.CONNECT)]
+    assert channel_permissions(alice([]), roles, [], .Voice) == everything
+    assert channel_permissions(alice([]), roles, no_connecting, .Voice) == VIEW.union(status)
+    // In a text channel CONNECT means nothing.
+    assert channel_permissions(alice([]), roles, no_connecting, .Text) == everything.without(discord.Permissions.CONNECT)
 }

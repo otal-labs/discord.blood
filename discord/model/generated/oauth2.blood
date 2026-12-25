@@ -7,42 +7,42 @@ pub struct ApplicationOAuth2InstallParams {
     @std.Json(omit_empty: true) pub permissions: Option<Permissions> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ApplicationOAuth2InstallParamsResponse {
-    pub scopes: Vec<OAuth2Scopes> = [],
-    pub permissions: Permissions = Permissions {},
+    @std.Json(default: true) pub scopes: Vec<OAuth2Scopes>,
+    @std.Json(default: true) pub permissions: Permissions,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct OAuth2GetAuthorization {
-    pub application: Application = Application {},
-    pub expires: Timestamp = Timestamp {},
-    pub scopes: Vec<OAuth2Scopes> = [],
-    pub user: Option<User> = .None,
+    pub user: Option<User>,
+    @std.Json(default: true) pub scopes: Vec<OAuth2Scopes>,
+    @std.Json(default: true) pub expires: Timestamp,
+    @std.Json(default: true) pub application: Application,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct OAuth2GetKeys {
-    pub keys: Vec<OAuth2Key> = [],
+    @std.Json(default: true) pub keys: Vec<OAuth2Key>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct OAuth2GetOpenIDConnectUserInfo {
     pub sub: str = "",
-    pub email: Option<str> = .None,
-    pub email_verified: Option<bool> = .None,
-    pub preferred_username: Option<str> = .None,
-    pub nickname: Option<str> = .None,
-    pub picture: Option<str> = .None,
-    pub locale: Option<str> = .None,
+    pub preferred_username: Option<str>,
+    pub picture: Option<str>,
+    pub nickname: Option<str>,
+    pub locale: Option<str>,
+    pub email_verified: Option<bool>,
+    pub email: Option<str>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct OAuth2Key {
-    pub kty: str = "",
     pub use: str = "",
-    pub kid: str = "",
     pub n: str = "",
+    pub kty: str = "",
+    pub kid: str = "",
     pub e: str = "",
     pub alg: str = "",
 }
@@ -213,4 +213,8 @@ impl std.Json for OAuth2Scopes {
         OAuth2Scopes.from_str(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
+}
+
+impl std.Default for OAuth2Scopes {
+    fn default() -> Self { .Unknown("") }
 }

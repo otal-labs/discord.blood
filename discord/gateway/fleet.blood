@@ -12,12 +12,19 @@ priv struct Fleet {
     waiting: std.sync.Atomic<u64>,
     stopping: std.sync.Atomic<u64>,
     /// One queue of events for each worker.
-    lanes: Vec<std.sync.Channel<Pending>>,
+    lanes: Vec<std.sync.Channel<Batch>>,
+    /// Batches that are done, for their memory.
+    spare: std.sync.Channel<Batch>,
+    /// By shard: what it waits on, until it takes it, and the way to end that wait. `.None` if the system had no more.
+    pollers: std.sync.Mutex<Vec<Option<std.sys.Poller>>>,
+    wakers: Vec<Option<std.sys.Waker>>,
 }
 
 priv struct Shared {
     limit: IdentifyLimit,
     commands: Vec<std.VecDeque<Command>>,
+    /// By shard: the presence that waits for its turn. A newer one takes its place, as nobody would see the old.
+    presences: Vec<Option<Presence>>,
     latency: Vec<Option<u64>>,
     waits: Vec<MembersWait> = [],
     next_nonce: u64 = 0,
@@ -25,8 +32,23 @@ priv struct Shared {
     refusal: Option<Refusal> = .None,
 }
 
-/// One event on its way to a worker, its data still unread.
-priv struct Pending { text: Vec<u8>, lane: u64 }
+/// Messages on their way to a worker, unread but for their frames. What one read of the socket brings goes over
+/// together, so that a flood costs one hand-over and not one for each event.
+pub struct Batch {
+    priv text: Vec<u8> = [],
+    /// Where each message ends in `text`.
+    priv ends: Vec<u64> = [],
+}
+
+pub fn Batch.new() -> Batch { Batch {} }
+
+/// Adds one whole message, as it came.
+pub fn Batch.push(mut b: Batch, message: [u8]) {
+    b.text.push_bytes(message)
+    b.ends.push(b.text.len())
+}
+
+priv fn message_of(b: Batch, i: u64) -> [u8] { b.text.view_of()[if i == 0 { 0 } else { b.ends[i - 1] }..b.ends[i]] }
 
 /// A caller of `Client.members`.
 priv struct MembersWait {
@@ -40,22 +62,32 @@ priv const RUNNING: u64 = 0
 priv const STOP: u64 = 1
 priv const STOP_AND_KEEP: u64 = 2
 
-/// Events that may wait for one worker. Past it the shard stops reading, which holds Discord back, and goes on with
-/// its heartbeats.
-priv const MAX_PENDING: u64 = 256
+/// Batches that may wait for one worker. Past it the shard stops reading, which holds Discord back, and goes on with its
+/// heartbeats.
+priv const MAX_PENDING: u64 = 4
+/// The poller's word for a wake.
+priv const WAKE: std.sys.Token = std.sys.Token { raw: 0 }
 priv const MEMBERS_TIMEOUT_MS: u64 = 30_000
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
-priv fn new_fleet(move config: Config) -> Fleet needs { std.sys.Clock, std.tasks.Tasks } {
+priv fn new_fleet(move config: Config) -> Fleet needs { std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
     let end = std.num.min(config.end_shard ?? config.shard_count, config.shard_count)
     let shards = if end > config.first_shard { end - config.first_shard } else { 0 }
-    let lanes = Vec.new_linear<std.sync.Channel<Pending>>()
+    let lanes = Vec.new_linear<std.sync.Channel<Batch>>()
     let workers = if config.workers > 0 { config.workers } else { std.tasks.Tasks.width() }
     for _ in 0..workers { lanes.push_linear(std.sync.Channel.new(MAX_PENDING)) }
+    let pollers: Vec<Option<std.sys.Poller>> = []
+    let wakers = Vec.new_linear<Option<std.sys.Waker>>()
+    for _ in 0..shards {
+        let (poller, waker) = new_poller()
+        pollers.push(poller)
+        wakers.push_linear(move waker)
+    }
     let shared = Shared {
         limit: IdentifyLimit.new(config.limits, now_ms()),
         commands: [std.VecDeque.new<Command>() for _ in 0..shards],
+        presences: Vec.filled(shards, Option<Presence>.None),
         latency: Vec.filled(shards, Option<u64>.None),
     }
     Fleet {
@@ -66,14 +98,42 @@ priv fn new_fleet(move config: Config) -> Fleet needs { std.sys.Clock, std.tasks
         waiting: std.sync.Atomic.new(0u64),
         stopping: std.sync.Atomic.new(RUNNING),
         lanes,
+        spare: std.sync.Channel.new(workers * 2),
+        pollers: std.sync.Mutex.new(move pollers),
+        wakers,
     }
 }
 
-priv fn drop_fleet(move fleet: Fleet) {
-    let Fleet { shared, lanes, .. } = move fleet
+priv fn new_poller() -> (Option<std.sys.Poller>, Option<std.sys.Waker>) needs { std.sys.Poll } {
+    let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => return (.None, .None) }
+    match (try poller.waker(WAKE)) {
+        .Ok(waker) => (.Some(poller), .Some(waker)),
+        .Err(_) => {
+            let _ = try std.sys.Poll.close(mut poller)
+            (.None, .None)
+        },
+    }
+}
+
+priv fn drop_fleet(move fleet: Fleet) needs { std.sys.Poll } {
+    let Fleet { shared, lanes, spare, pollers, wakers, .. } = move fleet
     let _ = shared.into_inner()
     lanes.drain_with { move lane => lane.release() }
+    spare.release()
+    wakers.drain_with { move waker => if move waker is .Some(waker) { waker.release() } }
+    for poller in move pollers.into_inner() { if poller is .Some(p) { let _ = try std.sys.Poll.close(mut p) } }
 }
+
+priv fn shape_of(fleet: Fleet, on_signal: Option<bool>) -> FleetShape {
+    FleetShape { shards: fleet.shards, workers: fleet.lanes.len(), can_wait: fleet.wakers.all { w => w.is_some() }, on_signal }
+}
+
+priv fn stop_fleet(fleet: Fleet, how: u64) {
+    fleet.stopping.store(how, .Release)
+    for i in 0..fleet.wakers.len() { wake(fleet, i) }
+}
+
+priv fn wake(fleet: Fleet, index: u64) { if fleet.wakers[index] is .Some(waker) { waker.wake() } }
 
 /// Where the shard with this number sits in this process.
 priv fn shard_index(fleet: Fleet, shard: u64) -> Option<u64> {
@@ -90,8 +150,8 @@ priv fn queue_command(fleet: Fleet, command: Command) fails { CommandTooLong, No
     let _ = command.encode()?
     let count = fleet.config.shard_count
     let guild = match command {
-        .UpdatePresence(_) => {
-            for index in 0..fleet.shards { push_command(fleet, index, command.clone()) }
+        .UpdatePresence(presence) => {
+            for index in 0..fleet.shards { push_presence(fleet, index, presence.clone()) }
             return
         },
         .RequestSoundboardSounds { guild_ids } => {
@@ -116,10 +176,46 @@ priv fn queue_command(fleet: Fleet, command: Command) fails { CommandTooLong, No
 priv fn push_command(fleet: Fleet, index: u64, move command: Command) {
     fleet.shared.with { mut s => s.commands[index].push_back(move command) }
     let _ = fleet.queued.fetch_add(1, .Release)
+    wake(fleet, index)
 }
 
-priv fn pop_command(fleet: Fleet, index: u64) -> Option<Command> {
-    let command = fleet.shared.with { mut s => s.commands[index].pop_front() }
+priv fn push_presence(fleet: Fleet, index: u64, move presence: Presence) {
+    let is_first = fleet.shared.with { mut s =>
+        let is_first = s.presences[index].is_none()
+        s.presences[index] = .Some(presence)
+        is_first
+    }
+    if is_first { let _ = fleet.queued.fetch_add(1, .Release) }
+    wake(fleet, index)
+}
+
+/// When the shard has a command to send, or `std.u64.MAX` if it has none.
+priv fn next_command_at(fleet: Fleet, index: u64, session: Session) -> u64 {
+    if fleet.queued.load(.Acquire) == 0 { return std.u64.MAX }
+    fleet.shared.with { mut s =>
+        if !s.commands[index].is_empty() {
+            session.command_at()
+        } else if s.presences[index].is_some() {
+            session.presence_at()
+        } else {
+            std.u64.MAX
+        }
+    }
+}
+
+/// Takes the next command that may go out at `now`.
+priv fn pop_command(fleet: Fleet, index: u64, session: Session, now: u64) -> Option<Command> {
+    let command: Option<Command> = fleet.shared.with { mut s =>
+        if session.presence_at() <= now && s.presences[index] is .Some(presence) {
+            let command = Command.UpdatePresence(presence.clone())
+            s.presences[index] = .None
+            .Some(command)
+        } else if session.command_at() <= now {
+            s.commands[index].pop_front()
+        } else {
+            .None
+        }
+    }
     if command.is_some() { let _ = fleet.queued.fetch_sub(1, .Release) }
     command
 }

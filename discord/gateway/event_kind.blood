@@ -274,3 +274,11 @@ pub fn EventKind.intents(kind: EventKind) -> Intents {
         _ => Intents.none(),
     }
 }
+
+/// The intents to ask for in order to get this event. Of several that bring it, a privileged one is left out: Discord
+/// refuses the whole bot if that isn't switched on, and it may not be needed.
+pub fn EventKind.intents_to_ask(kind: EventKind) -> Intents {
+    let any_of = kind.intents()
+    let free = any_of.without(Intents.PRIVILEGED)
+    if free.is_empty() { any_of } else { free }
+}

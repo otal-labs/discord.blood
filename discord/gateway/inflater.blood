@@ -17,9 +17,9 @@ pub fn Inflater.new() -> Inflater {
     Inflater { decoder: std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: std.u64.MAX }) }
 }
 
-pub fn Inflater.unpack(mut i: Inflater, packed: [u8]) -> Vec<u8> fails { BrokenStream } {
-    let out = Vec.with_capacity<u8>(packed.len() * 4)
+/// Replaces what's in `out` with the message.
+pub fn Inflater.unpack(mut i: Inflater, packed: [u8], mut out: Vec<u8>) fails { BrokenStream } {
+    out.clear()
     let (_, produced) = i.decoder.push_bounded(packed, MAX_MESSAGE_BYTES, mut out) catch { _ => fail BrokenStream {} }
     if produced >= MAX_MESSAGE_BYTES { fail BrokenStream {} }
-    out
 }

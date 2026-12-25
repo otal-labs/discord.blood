@@ -25,8 +25,10 @@ impl std.Json for Nonce {
     fn absent() -> Self fails { std.json.Bad } { .Number(0) }
 }
 
+impl std.Default for Nonce { fn default() -> Self { .Number(0) } }
+
 /// A flag Discord sends as `null` when it's set and leaves out when it isn't.
-@derive(std.Copy, std.Eq, std.Show)
+@derive(std.Copy, std.Default, std.Eq, std.Show)
 pub struct NullMarker { pub set: bool = false }
 
 impl std.Json for NullMarker {

@@ -13,38 +13,38 @@ pub struct CreateRoleRequest {
     @std.Json(omit_empty: true) pub unicode_emoji: Option<str> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildRole {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
-    pub permissions: Permissions = Permissions {},
+    pub unicode_emoji: Option<str>,
+    pub tags: Option<GuildRoleTags>,
     pub position: i64 = 0,
-    pub color: i64 = 0,
-    pub colors: GuildRoleColors = GuildRoleColors {},
-    pub hoist: bool = false,
-    pub managed: bool = false,
+    @std.Json(default: true) pub permissions: Permissions,
+    pub name: str = "",
     pub mentionable: bool = false,
-    pub icon: Option<str> = .None,
-    pub unicode_emoji: Option<str> = .None,
-    pub tags: Option<GuildRoleTags> = .None,
-    pub flags: RoleFlags = RoleFlags {},
+    pub managed: bool = false,
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
+    pub hoist: bool = false,
+    @std.Json(default: true) pub flags: RoleFlags,
+    @std.Json(default: true) pub colors: GuildRoleColors,
+    pub color: i64 = 0,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildRoleColors {
+    pub tertiary_color: Option<i64>,
+    pub secondary_color: Option<i64>,
     pub primary_color: i64 = 0,
-    pub secondary_color: Option<i64> = .None,
-    pub tertiary_color: Option<i64> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildRoleTags {
-    pub premium_subscriber: NullMarker = NullMarker {},
-    pub bot_id: Option<Snowflake> = .None,
-    pub integration_id: Option<Snowflake> = .None,
-    pub subscription_listing_id: Option<Snowflake> = .None,
-    pub available_for_purchase: NullMarker = NullMarker {},
-    pub guild_connections: NullMarker = NullMarker {},
+    pub subscription_listing_id: Option<Snowflake>,
+    @std.Json(default: true) pub premium_subscriber: NullMarker,
+    pub integration_id: Option<Snowflake>,
+    @std.Json(default: true) pub guild_connections: NullMarker,
+    pub bot_id: Option<Snowflake>,
+    @std.Json(default: true) pub available_for_purchase: NullMarker,
 }
 
 @derive(std.Json, std.Eq, std.Show)

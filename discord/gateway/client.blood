@@ -79,13 +79,16 @@ pub enum RunError {
     Refused(Refusal),
     /// The system allows fewer threads than there are shards and workers. Split the shards over more processes.
     TooManyShards { limit: u64 },
+    /// The system has no file descriptors left, of which each shard takes four.
+    OutOfDescriptors,
 }
 
 /// What `run` needs from the layer that holds the state. Only `run` calls it.
 pub shareable service Runner {
     fn shape() -> FleetShape
     fn run_shard(index: u64)
-    fn next_event(worker: u64) -> Option<discord.Event>
+    fn next_batch(worker: u64) -> Option<Batch>
+    fn recycle(move batch: Batch)
     fn end_events()
     fn is_stopping() -> bool
     fn finish() -> Vec<SavedSession> fails { RunError }
@@ -95,6 +98,8 @@ pub shareable service Runner {
 pub struct FleetShape {
     shards: u64,
     workers: u64,
+    /// Whether every shard got what it needs to wait for its socket.
+    can_wait: bool,
     /// Whether signals stop it, and if so, whether that keeps the sessions.
     on_signal: Option<bool>,
 }
@@ -111,14 +116,14 @@ pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Clie
         fetch_members(fleet, query)?
     }
     fn latency(shard: u64) -> Option<u64> { shard_latency(fleet, shard) }
-    fn stop(keep_sessions: bool) { fleet.stopping.store(if keep_sessions { STOP_AND_KEEP } else { STOP }, .Release) }
+    fn stop(keep_sessions: bool) { stop_fleet(fleet, if keep_sessions { STOP_AND_KEEP } else { STOP }) }
 
     fn shape() -> FleetShape {
-        let on_signal: Option<bool> = if fleet.config.stop_on_signal { .Some(fleet.config.keep_sessions) } else { .None }
-        FleetShape { shards: fleet.shards, workers: fleet.lanes.len(), on_signal }
+        shape_of(fleet, if fleet.config.stop_on_signal { .Some(fleet.config.keep_sessions) } else { .None })
     }
     fn run_shard(index: u64) { shard_loop(fleet, index) }
-    fn next_event(worker: u64) -> Option<discord.Event> { take_event(fleet.lanes[worker]) }
+    fn next_batch(worker: u64) -> Option<Batch> { (try fleet.lanes[worker].recv()).ok() }
+    fn recycle(move batch: Batch) { recycle_batch(fleet, move batch) }
     fn end_events() { for lane in fleet.lanes { lane.close() } }
     fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
     fn finish() -> Vec<SavedSession> fails { RunError } {
@@ -138,10 +143,25 @@ priv const SIGNAL_WAIT_NS: u64 = 250_000_000
 /// one holds back only the guilds that share its worker, never a heartbeat. It has to deal with its own failures.
 pub fn run(handler: (discord.Event) -> () from { handler }) -> Vec<SavedSession>
     needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
+    conduct(true, handler, { _ => () })?
+}
+
+/// As `run`, for a bot that needs few of an event's fields and wants to pay only for those: `handler` gets the event
+/// undecoded, and `env.decode()` reads it as a struct of the bot's own that derives `std.Json`. Leave the kinds it
+/// doesn't look at out of `Config.events`.
+pub fn run_envelopes(handler: (Envelope) -> () from { handler }) -> Vec<SavedSession>
+    needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
+    conduct(false, { _ => () }, handler)?
+}
+
+/// Two handlers and a switch, because a worker can't take a handler wrapped in another.
+priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_event }, on_envelope: (Envelope) -> () from { on_envelope }) -> Vec<SavedSession>
+    needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
     let shape = Runner.shape()
     let limit = std.tasks.Tasks.carrier_limit()
     // The caller has a thread too.
     if shape.shards + shape.workers >= limit { fail RunError.TooManyShards { limit } }
+    if !shape.can_wait { fail RunError.OutOfDescriptors }
     // Before any thread starts, because a thread takes over which signals are blocked.
     let watched: Vec<std.sys.Signal> = if shape.on_signal is .Some(_) { [.Int, .Term] } else { [] }
     let signals = std.sys.Signals.open(watched)?
@@ -149,7 +169,22 @@ pub fn run(handler: (discord.Event) -> () from { handler }) -> Vec<SavedSession>
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for worker in 0..shape.workers {
-            workers.push_linear(fork { while Runner.next_event(worker) is .Some(event) { handler(event) } })
+            workers.push_linear(fork {
+                while true {
+                    let .Some(batch) = Runner.next_batch(worker) else { break }
+                    for i in 0..batch.ends.len() {
+                        // The shard has read this frame before, so it can't fail.
+                        let .Ok(env) = (try Envelope.parse(message_of(batch, i))) else { continue }
+                        if !is_decoded {
+                            on_envelope(env)
+                        } else if (try discord.Event.decode(env)) is .Ok(event) {
+                            // One that isn't even JSON has nothing to show.
+                            on_event(event)
+                        }
+                    }
+                    Runner.recycle(move batch)
+                }
+            })
         }
         let shards = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for index in 0..shape.shards {

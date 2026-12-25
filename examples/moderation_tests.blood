@@ -3,8 +3,8 @@ namespace examples.moderation
 
 priv fn ban(permissions: discord.Permissions) -> discord.Event {
     let resolved = discord.ResolvedData {}
-    resolved.users.insert("5", discord.User { id: discord.Snowflake.new(5), username: "bob" })
-    resolved.members.insert("5", discord.PrivateGuildMember {})
+    resolved.users.insert("5", discord.User { id: discord.Snowflake.new(5), username: "bob", ..std.Default.default() })
+    resolved.members.insert("5", std.Default.default())
     discord.testing.command("ban", options: [("who", .Text("5"))], resolved: resolved.clone(), permissions: permissions)
 }
 

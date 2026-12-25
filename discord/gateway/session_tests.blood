@@ -125,6 +125,24 @@ test "commands stop short of the send limit and leave room for heartbeats" {
     assert commands >= 500
 }
 
+test "a sixth presence waits until 20 seconds after the first, and other commands don't" {
+    let s = ready_session(0)
+    for i in 0..5 {
+        assert s.presence_at() <= i * 1000
+        let _ = s.command(.UpdatePresence(Presence {}), i * 1000)?
+    }
+    assert s.presence_at() >= 20_000 && s.presence_at() <= 22_000
+    assert s.command_at() <= 5000
+    // Going through a new connection doesn't get around it.
+    s.closed(.None, 5000)
+    let _ = s.step(5000)
+    s.opened(5000)
+    let _ = s.receive(HELLO, 5000)
+    let _ = s.step(5000)
+    let _ = s.receive("{\"t\":\"RESUMED\",\"s\":2,\"op\":0,\"d\":{}}", 5000)
+    assert s.command_at() <= 5000 && s.presence_at() >= 20_000
+}
+
 test "an identify after a new presence carries it" {
     let s = ready_session(0)
     let _ = s.command(.UpdatePresence(Presence { status: .Dnd }), 0)?

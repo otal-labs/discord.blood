@@ -4,7 +4,7 @@ namespace discord
 pub const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000
 
 /// Discord's 64-bit ID. It travels as a JSON string and holds the time it was made.
-@derive(std.Copy, std.Eq, std.Ord, std.Hash)
+@derive(std.Copy, std.Default, std.Eq, std.Ord, std.Hash)
 pub struct Snowflake { pub value: u64 }
 
 pub fn Snowflake.new(value: u64) -> Snowflake { Snowflake { value } }

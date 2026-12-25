@@ -61,10 +61,13 @@ pub fn modal<I: discord.CustomId>(id: I, inputs: Vec<(str, str)>) -> discord.Eve
 
 /// Somebody writes a message in the guild.
 pub fn message(content: str) -> discord.Event {
-    let author = discord.User { id: USER_ID, username: "alice" }
-    .MessageCreate(discord.MessageEvent {
-        message: discord.Message { id: discord.Snowflake.new(1100000000000000000), channel_id: CHANNEL_ID, author, content: content.clone() },
+    .MessageCreate(discord.Message {
+        id: discord.Snowflake.new(1100000000000000000),
+        channel_id: CHANNEL_ID,
+        author: discord.User { id: USER_ID, username: "alice", ..std.Default.default() },
+        content: content.clone(),
         guild_id: .Some(GUILD_ID),
+        ..std.Default.default()
     })
 }
 
@@ -89,7 +92,7 @@ priv fn type_of(value: discord.InputValue) -> discord.ApplicationCommandOptionTy
 }
 
 priv fn interaction(kind: discord.InteractionTypes, move data: discord.InteractionData, permissions: discord.Permissions) -> discord.Event {
-    let user = discord.User { id: USER_ID, username: "alice" }
+    let user = discord.User { id: USER_ID, username: "alice", ..std.Default.default() }
     .InteractionCreate(discord.Interaction {
         id: discord.Snowflake.new(1100000000000000001),
         application_id: discord.Snowflake.new(1100000000000000002),
@@ -97,7 +100,7 @@ priv fn interaction(kind: discord.InteractionTypes, move data: discord.Interacti
         data: .Some(data),
         guild_id: .Some(GUILD_ID),
         channel_id: .Some(CHANNEL_ID),
-        member: .Some(discord.Boxed.new(discord.PrivateGuildMember { user, permissions: .Some(permissions) })),
+        member: .Some(discord.Boxed.new(discord.PrivateGuildMember { user, permissions: .Some(permissions), ..std.Default.default() })),
         token: discord.Secret.new("made-up-token"),
         app_permissions: discord.Permissions.ADMINISTRATOR,
     })

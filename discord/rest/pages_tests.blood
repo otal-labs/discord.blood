@@ -7,7 +7,7 @@ priv layer Pages: discord.Rest {
         let after = number_after(query, "after=")
         let limit = number_after(query, "limit=")
         let members = [
-            discord.GuildMember { user: discord.User { id: discord.Snowflake.new(id) } }
+            discord.GuildMember { user: discord.User { id: discord.Snowflake.new(id), ..std.Default.default() }, ..std.Default.default() }
             for id in after + 1..std.num.min(after + limit, 2500) + 1
         ]
         Response { status: 200, body: std.bytes.of_str(std.json.encode(members)) }
@@ -39,7 +39,7 @@ test "history stops at the maximum, and at the start of the channel" {
 }
 
 test "an animated avatar is a GIF, and someone without one gets the default of their account" {
-    let alice = discord.User { id: discord.Snowflake.new(80351110224678912), avatar: .Some("a_1f"), discriminator: "0" }
+    let alice = discord.User { id: discord.Snowflake.new(80351110224678912), avatar: .Some("a_1f"), discriminator: "0", ..std.Default.default() }
     assert discord.cdn.avatar(alice, size: .Some(256)) == "https://cdn.discordapp.com/avatars/80351110224678912/a_1f.gif?size=256"
     assert discord.cdn.avatar(alice, format: .Some(.Webp)) == "https://cdn.discordapp.com/avatars/80351110224678912/a_1f.webp"
     alice.avatar = .None

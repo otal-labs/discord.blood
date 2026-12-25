@@ -45,30 +45,34 @@ impl std.Json for ApplicationEventWebhooksStatus {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
-pub struct ApplicationIncomingWebhook {
-    pub application_id: Option<Snowflake> = .None,
-    pub avatar: Option<str> = .None,
-    pub channel_id: Option<Snowflake> = .None,
-    pub guild_id: Option<Snowflake> = .None,
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
-    pub type: WebhookTypes = .ApplicationIncoming,
-    pub user: Option<User> = .None,
+impl std.Default for ApplicationEventWebhooksStatus {
+    fn default() -> Self { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
-pub struct ChannelFollowerWebhook {
-    pub application_id: Option<Snowflake> = .None,
-    pub avatar: Option<str> = .None,
-    pub channel_id: Option<Snowflake> = .None,
-    pub guild_id: Option<Snowflake> = .None,
-    pub id: Snowflake = Snowflake { value: 0 },
+@derive(std.Json, std.Eq, std.Show, std.Default)
+pub struct ApplicationIncomingWebhook {
+    pub user: Option<User>,
+    @std.Json(default: true) pub type: WebhookTypes,
     pub name: str = "",
-    pub type: WebhookTypes = .ChannelFollower,
-    pub user: Option<User> = .None,
-    pub source_guild: Option<WebhookSourceGuild> = .None,
-    pub source_channel: Option<WebhookSourceChannel> = .None,
+    @std.Json(default: true) pub id: Snowflake,
+    pub channel_id: Option<Snowflake>,
+    pub avatar: Option<str>,
+    pub application_id: Option<Snowflake>,
+    pub guild_id: Option<Snowflake>,
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
+pub struct ChannelFollowerWebhook {
+    pub user: Option<User>,
+    @std.Json(default: true) pub type: WebhookTypes,
+    pub source_guild: Option<WebhookSourceGuild>,
+    pub source_channel: Option<WebhookSourceChannel>,
+    pub name: str = "",
+    @std.Json(default: true) pub id: Snowflake,
+    pub channel_id: Option<Snowflake>,
+    pub avatar: Option<str>,
+    pub application_id: Option<Snowflake>,
+    pub guild_id: Option<Snowflake>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -77,18 +81,18 @@ pub struct CreateWebhookRequest {
     @std.Json(omit_empty: true) pub avatar: Option<str> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildIncomingWebhook {
-    pub application_id: Option<Snowflake> = .None,
-    pub avatar: Option<str> = .None,
-    pub channel_id: Option<Snowflake> = .None,
-    pub guild_id: Option<Snowflake> = .None,
-    pub id: Snowflake = Snowflake { value: 0 },
+    pub user: Option<User>,
+    pub url: Option<Secret>,
+    @std.Json(default: true) pub type: WebhookTypes,
+    pub token: Option<Secret>,
     pub name: str = "",
-    pub type: WebhookTypes = .GuildIncoming,
-    pub user: Option<User> = .None,
-    pub token: Option<Secret> = .None,
-    pub url: Option<Secret> = .None,
+    @std.Json(default: true) pub id: Snowflake,
+    pub channel_id: Option<Snowflake>,
+    pub avatar: Option<str>,
+    pub application_id: Option<Snowflake>,
+    pub guild_id: Option<Snowflake>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -163,17 +167,21 @@ impl std.Json for Webhook {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
-pub struct WebhookSourceChannel {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
+impl std.Default for Webhook {
+    fn default() -> Self { .Unknown(RawJson {}) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
-pub struct WebhookSourceGuild {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub icon: Option<str> = .None,
+@derive(std.Json, std.Eq, std.Show, std.Default)
+pub struct WebhookSourceChannel {
     pub name: str = "",
+    @std.Json(default: true) pub id: Snowflake,
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
+pub struct WebhookSourceGuild {
+    pub name: str = "",
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -218,4 +226,8 @@ impl std.Json for WebhookTypes {
         WebhookTypes.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for WebhookTypes {
+    fn default() -> Self { .Unknown(-1) }
 }

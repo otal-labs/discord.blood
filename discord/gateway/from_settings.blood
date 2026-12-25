@@ -12,11 +12,12 @@ pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
         fetch_members(fleet, query)?
     }
     fn latency(shard: u64) -> Option<u64> { shard_latency(fleet, shard) }
-    fn stop(keep_sessions: bool) { fleet.stopping.store(if keep_sessions { STOP_AND_KEEP } else { STOP }, .Release) }
+    fn stop(keep_sessions: bool) { stop_fleet(fleet, if keep_sessions { STOP_AND_KEEP } else { STOP }) }
 
-    fn shape() -> FleetShape { FleetShape { shards: fleet.shards, workers: fleet.lanes.len(), on_signal: .Some(false) } }
+    fn shape() -> FleetShape { shape_of(fleet, .Some(false)) }
     fn run_shard(index: u64) { shard_loop(fleet, index) }
-    fn next_event(worker: u64) -> Option<discord.Event> { take_event(fleet.lanes[worker]) }
+    fn next_batch(worker: u64) -> Option<Batch> { (try fleet.lanes[worker].recv()).ok() }
+    fn recycle(move batch: Batch) { recycle_batch(fleet, move batch) }
     fn end_events() { for lane in fleet.lanes { lane.close() } }
     fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
     fn finish() -> Vec<SavedSession> fails { RunError } {
@@ -27,11 +28,11 @@ pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
 }
 
 /// A failure before `run` would otherwise end the program without a word about why.
-priv fn fleet_or_log() -> Fleet needs { std.sys.Clock, std.tasks.Tasks, std.Log, discord.Settings, discord.Rest } fails { discord.Error } {
+priv fn fleet_or_log() -> Fleet needs { std.sys.Clock, std.sys.Poll, std.tasks.Tasks, std.Log, discord.Settings, discord.Rest } fails { discord.Error } {
     fleet_from_settings() catch { error => fail discord.interactions.logged(error) }
 }
 
-priv fn fleet_from_settings() -> Fleet needs { std.sys.Clock, std.tasks.Tasks, discord.Settings, discord.Rest } fails { discord.Error } {
+priv fn fleet_from_settings() -> Fleet needs { std.sys.Clock, std.sys.Poll, std.tasks.Tasks, discord.Settings, discord.Rest } fails { discord.Error } {
     let settings = discord.Settings.read()
     discord.interactions.check_token(settings)?
     let events: Vec<EventKind> = [.InteractionCreate]

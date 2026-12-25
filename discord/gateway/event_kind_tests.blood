@@ -170,3 +170,17 @@ test "each intent brings exactly the events the docs list under it" {
         std.test.assert_eq("intents of $name", EventKind.from_name(name).intents().bits, listed.get(name) ?? 0)
     }
 }
+
+test "asking for an event asks for a privileged intent only if nothing else brings the event" {
+    assert EventKind.ThreadMembersUpdate.intents_to_ask() == Intents.GUILDS
+    assert EventKind.GuildMemberAdd.intents_to_ask() == Intents.GUILD_MEMBERS
+    // Both of these, since each brings the messages of other places.
+    assert EventKind.MessageCreate.intents_to_ask() == Intents.GUILD_MESSAGES.with(Intents.DIRECT_MESSAGES)
+    for name in EVENT_NAMES {
+        let kind = EventKind.from_name(name)
+        let asked = kind.intents_to_ask()
+        assert asked.receives(kind)
+        let is_privileged = asked.bits & Intents.PRIVILEGED.bits != 0
+        assert !is_privileged || Intents.PRIVILEGED.contains(kind.intents())
+    }
+}

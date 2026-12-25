@@ -41,61 +41,65 @@ impl std.Json for ApplicationIntegrationType {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for ApplicationIntegrationType {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct ApplicationIntegrationTypeConfiguration {
     @std.Json(omit_empty: true) pub oauth2_install_params: Option<ApplicationOAuth2InstallParams> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ApplicationIntegrationTypeConfigurationResponse {
-    pub oauth2_install_params: Option<ApplicationOAuth2InstallParamsResponse> = .None,
+    pub oauth2_install_params: Option<ApplicationOAuth2InstallParamsResponse>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ConnectedAccountIntegration {
+    @std.Json(default: true) pub type: IntegrationTypes,
     pub id: str = "",
-    pub type: IntegrationTypes = .Unknown(""),
-    pub account: Account = Account {},
-    pub guild: ConnectedAccountGuild = ConnectedAccountGuild {},
+    @std.Json(default: true) pub guild: ConnectedAccountGuild,
+    @std.Json(default: true) pub account: Account,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct DiscordIntegration {
-    pub type: IntegrationTypes = .Discord,
-    pub name: Option<str> = .None,
-    pub account: Account = Account {},
+    pub user: Option<User>,
+    @std.Json(default: true) pub type: IntegrationTypes,
+    @std.Json(default: true) pub scopes: Vec<OAuth2Scopes>,
+    pub name: Option<str>,
+    @std.Json(default: true) pub id: Snowflake,
     pub enabled: bool = false,
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub application: IntegrationApplication = IntegrationApplication {},
-    pub scopes: Vec<OAuth2Scopes> = [],
-    pub user: Option<User> = .None,
+    @std.Json(default: true) pub application: IntegrationApplication,
+    @std.Json(default: true) pub account: Account,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ExternalConnectionIntegration {
-    pub type: IntegrationTypes = .Unknown(""),
-    pub name: Option<str> = .None,
-    pub account: Account = Account {},
-    pub enabled: bool = false,
+    @std.Json(default: true) pub user: User,
+    @std.Json(default: true) pub type: IntegrationTypes,
+    pub syncing: Option<bool>,
+    pub synced_at: Option<Timestamp>,
+    pub subscriber_count: Option<i64>,
+    pub role_id: Option<Snowflake>,
+    pub revoked: Option<bool>,
+    pub name: Option<str>,
     pub id: str = "",
-    pub user: User = User {},
-    pub revoked: Option<bool> = .None,
-    pub expire_behavior: Option<IntegrationExpireBehaviorTypes> = .None,
-    pub expire_grace_period: Option<IntegrationExpireGracePeriodTypes> = .None,
-    pub subscriber_count: Option<i64> = .None,
-    pub synced_at: Option<Timestamp> = .None,
-    pub role_id: Option<Snowflake> = .None,
-    pub syncing: Option<bool> = .None,
-    pub enable_emoticons: Option<bool> = .None,
+    pub expire_grace_period: Option<IntegrationExpireGracePeriodTypes>,
+    pub expire_behavior: Option<IntegrationExpireBehaviorTypes>,
+    pub enabled: bool = false,
+    pub enable_emoticons: Option<bool>,
+    @std.Json(default: true) pub account: Account,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildSubscriptionIntegration {
-    pub type: IntegrationTypes = .GuildSubscription,
-    pub name: Option<str> = .None,
-    pub account: Account = Account {},
+    @std.Json(default: true) pub type: IntegrationTypes,
+    pub name: Option<str>,
+    @std.Json(default: true) pub id: Snowflake,
     pub enabled: bool = false,
-    pub id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub account: Account,
 }
 
 @derive(std.Eq, std.Show)
@@ -130,19 +134,23 @@ impl std.Json for Integration {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for Integration {
+    fn default() -> Self { .Unknown(RawJson {}) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct IntegrationApplication {
-    pub id: Snowflake = Snowflake { value: 0 },
+    pub type: Option<ApplicationTypes>,
+    pub primary_sku_id: Option<Snowflake>,
     pub name: str = "",
-    pub icon: Option<str> = .None,
-    pub description: str = "",
-    pub type: Option<ApplicationTypes> = .None,
-    pub cover_image: Option<str> = .None,
-    pub primary_sku_id: Option<Snowflake> = .None,
-    pub flags: ApplicationFlags = ApplicationFlags {},
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
     pub flags_new: str = "",
-    pub conjure_project_id: Option<Snowflake> = .None,
-    pub bot: Option<User> = .None,
+    @std.Json(default: true) pub flags: ApplicationFlags,
+    pub description: str = "",
+    pub cover_image: Option<str>,
+    pub conjure_project_id: Option<Snowflake>,
+    pub bot: Option<User>,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -183,6 +191,10 @@ impl std.Json for IntegrationExpireBehaviorTypes {
         IntegrationExpireBehaviorTypes.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for IntegrationExpireBehaviorTypes {
+    fn default() -> Self { .Unknown(-1) }
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -237,6 +249,10 @@ impl std.Json for IntegrationExpireGracePeriodTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for IntegrationExpireGracePeriodTypes {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Eq, std.Hash, std.Show)
 pub enum IntegrationTypes {
     Discord,
@@ -281,29 +297,33 @@ impl std.Json for IntegrationTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for IntegrationTypes {
+    fn default() -> Self { .Unknown("") }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct PartialDiscordIntegration {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: IntegrationTypes = .Discord,
-    pub name: Option<str> = .None,
-    pub account: Account = Account {},
-    pub application_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub type: IntegrationTypes,
+    pub name: Option<str>,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub application_id: Snowflake,
+    @std.Json(default: true) pub account: Account,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct PartialExternalConnectionIntegration {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: IntegrationTypes = .Unknown(""),
-    pub name: Option<str> = .None,
-    pub account: Account = Account {},
+    @std.Json(default: true) pub type: IntegrationTypes,
+    pub name: Option<str>,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub account: Account,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct PartialGuildSubscriptionIntegration {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: IntegrationTypes = .GuildSubscription,
-    pub name: Option<str> = .None,
-    pub account: Account = Account {},
+    @std.Json(default: true) pub type: IntegrationTypes,
+    pub name: Option<str>,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub account: Account,
 }
 
 @derive(std.Eq, std.Show)
@@ -336,4 +356,8 @@ impl std.Json for PartialIntegration {
         }
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
+}
+
+impl std.Default for PartialIntegration {
+    fn default() -> Self { .Unknown(RawJson {}) }
 }
