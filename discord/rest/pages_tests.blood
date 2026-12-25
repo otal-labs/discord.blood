@@ -1,0 +1,53 @@
+namespace discord.rest
+
+/// A guild of 2500 members with the IDs 1 to 2500, a page at a time.
+priv layer Pages: discord.Rest {
+    fn execute(request: Request) -> Response fails { discord.Error } {
+        let query = request.path[request.path.find("?") ?? 0..request.path.len()].clone()
+        let after = number_after(query, "after=")
+        let limit = number_after(query, "limit=")
+        let members = [
+            discord.GuildMember { user: discord.User { id: discord.Snowflake.new(id) } }
+            for id in after + 1..std.num.min(after + limit, 2500) + 1
+        ]
+        Response { status: 200, body: std.bytes.of_str(std.json.encode(members)) }
+    }
+}
+
+priv fn number_after(query: str, name: str) -> u64 {
+    let parts = query.split(name)
+    if parts.len() < 2 { return 0 }
+    std.num.parse_u64(parts[1].split("&")[0]) ?? 0
+}
+
+test "all members come once each, over several pages" {
+    provide { Pages } {
+        let members = all_members(discord.Snowflake.new(1))?
+        assert members.len() == 2500
+        for i in 0..members.len() { assert members[i].user.id.value == i + 1 }
+    }
+}
+
+test "history stops at the maximum, and at the start of the channel" {
+    provide { discord.Rest.Stub } {
+        discord.RestStub.reply("GET /channels/{channel_id}/messages", 200, "[{\"id\":\"9\"},{\"id\":\"8\"}]")
+        assert recent_messages(discord.Snowflake.new(1), 2)?.len() == 2
+        assert recent_messages(discord.Snowflake.new(1), 250)?.len() == 2
+        let paths = [request.path.clone() for request in discord.RestStub.requests()]
+        assert paths == ["/channels/1/messages?limit=2", "/channels/1/messages?limit=100"]
+    }
+}
+
+test "an animated avatar is a GIF, and someone without one gets the default of their account" {
+    let alice = discord.User { id: discord.Snowflake.new(80351110224678912), avatar: .Some("a_1f"), discriminator: "0" }
+    assert discord.cdn.avatar(alice, size: .Some(256)) == "https://cdn.discordapp.com/avatars/80351110224678912/a_1f.gif?size=256"
+    assert discord.cdn.avatar(alice, format: .Some(.Webp)) == "https://cdn.discordapp.com/avatars/80351110224678912/a_1f.webp"
+    alice.avatar = .None
+    assert discord.cdn.avatar(alice) == "https://cdn.discordapp.com/embed/avatars/${(80351110224678912u64 >> 22) % 6}.png"
+    alice.discriminator = "1337"
+    assert discord.cdn.avatar(alice) == "https://cdn.discordapp.com/embed/avatars/2.png"
+}
+
+test "image data is a data URI" {
+    assert discord.cdn.image_data("image/png", [1, 2, 3]) == "data:image/png;base64,AQID"
+}
