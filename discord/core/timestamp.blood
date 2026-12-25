@@ -9,6 +9,18 @@ pub fn Timestamp.from_unix_ms(unix_ms: i64) -> Timestamp { Timestamp { unix_ns: 
 
 pub fn Timestamp.unix_ms(t: Timestamp) -> i64 { t.unix_ns / 1_000_000 }
 
+/// The first or last moment there is, for a valid date in a year that has no nanoseconds in 64 bits.
+priv fn nearest(text: str) -> Option<Timestamp> {
+    if text.len() < 5 || !text.is_char_boundary(4) { return .None }
+    let year = std.num.parse_u64(text[0..4]) ?? 2000
+    if year > 1677 && year < 2262 { return .None }
+    // The rest of the date is checked in a year of the same length.
+    let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let same = "${if is_leap { "2000" } else { "2001" }}${text[4..]}"
+    if (try std.time.parse_rfc3339(same)).is_err() { return .None }
+    .Some(Timestamp { unix_ns: if year > 2000 { std.i64.MAX } else { std.i64.MIN } })
+}
+
 impl std.Show for Timestamp {
     fn show(x: Self, mut out: str) { out.push(std.time.format_rfc3339(std.time.Timestamp { ns: x.unix_ns })) }
 }
@@ -24,7 +36,10 @@ impl std.Json for Timestamp {
         // The spec says otherwise, but a guest's `joined_at` is `null`.
         let .Some(text) = sent else { return Timestamp {} }
         let read = std.time.parse_rfc3339(text) catch {
-            std.Malformed { .. } => fail std.json.Bad { at: start, field: .None, expected: "a timestamp", found: .Str }
+            std.Malformed { .. } => {
+                let .Some(limit) = nearest(text) else { fail std.json.Bad { at: start, field: .None, expected: "a timestamp", found: .Str } }
+                return limit
+            }
         }
         Timestamp { unix_ns: read.ns }
     }
