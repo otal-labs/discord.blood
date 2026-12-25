@@ -1,0 +1,10 @@
+namespace examples.features
+
+/// Weekdays at nine, in UTC.
+@derive(discord.Feature)
+@discord.Feature(job: "0 9 * * mon-fri")
+struct Morning {}
+
+fn Morning.run(morning: Morning, due: discord.Timestamp) needs { discord.Rest } fails { discord.Error } {
+    let _ = discord.rest.create_message(LOBBY, discord.MessageCreateRequest { content: .Some("Good morning!") })?
+}

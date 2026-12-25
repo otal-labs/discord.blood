@@ -1,0 +1,12 @@
+namespace examples.features
+
+const LOBBY: discord.Snowflake = discord.Snowflake { value: 1100000000000000002 }
+
+/// The function's name is the event's. This one needs the members intent, which the Developer Portal has a switch for.
+@derive(discord.Feature)
+@discord.Feature(kind: .Events)
+struct Welcome {}
+
+fn Welcome.guild_member_add(welcome: Welcome, joined: discord.GuildMemberAdd) needs { discord.Rest } fails { discord.Error } {
+    let _ = discord.rest.create_message(LOBBY, discord.MessageCreateRequest { content: .Some("Welcome, <@${joined.member.user.id}>!") })?
+}

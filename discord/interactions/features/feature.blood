@@ -11,8 +11,8 @@ namespace discord
 ///     @discord.Feature(min: 2) sides: u64 = 6,
 /// }
 ///
-/// fn Roll.run(roll: Roll, ctx: discord.Context) needs { std.sys.Random, discord.Rest } fails { discord.Error } {
-///     ctx.reply("${std.sys.Random.gen_range(1, roll.sides + 1)}")?
+/// fn Roll.run(roll: Roll, ctx: discord.Context) needs { std.sys.Clock, discord.Rest } fails { discord.Error } {
+///     ctx.reply("${std.sys.Clock.now() / 1000 % roll.sides + 1}")?
 /// }
 /// ```
 ///

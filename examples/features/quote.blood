@@ -1,0 +1,11 @@
+namespace examples.features
+
+/// In the menu of a message, under Apps.
+@derive(discord.Feature)
+@discord.Feature(kind: .Message, contexts: "Guild")
+struct Quote { message: discord.Message }
+
+fn Quote.run(quote: Quote, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } {
+    if quote.message.content == "" { fail .Refused { why: "There is no text in it." } }
+    ctx.reply("> ${quote.message.content.replace("\n", "\n> ")}\n${quote.message.author.username}")?
+}

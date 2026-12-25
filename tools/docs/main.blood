@@ -30,6 +30,25 @@ priv const CLICK: str = r#"
 enum Click { Tea { cups: u64 }, Page { number: u64, @discord.CustomId(max_length: 40) search: str }, Drink, Feedback }
 "#
 
+priv const FEATURES: str = r#"
+/// Rolls a die
+@derive(discord.Feature)
+struct Roll {
+    /// How many sides
+    sides: u64 = 6,
+}
+
+fn Roll.run(roll: Roll, ctx: discord.Context) needs { std.sys.Clock, discord.Rest } fails { discord.Error } {
+    ctx.reply("You rolled ${std.sys.Clock.now() % roll.sides + 1}.")?
+}
+
+@deriver(discord.features, attr_owner: discord.Feature, uses: [Roll, Roll.run])
+trait Bot {}
+
+@derive(Bot)
+fn features(call: discord.Call) {}
+"#
+
 priv const HANDLER: str = r#"
 fn matching_tags(text: str) -> Vec<discord.ChoiceDefinition> { [] }
 
@@ -49,10 +68,12 @@ priv fn complete(code: str) -> Option<str> {
     let around = ""
     if !code.contains("enum Command") { around.push(COMMAND) }
     if !code.contains("enum Click") { around.push(CLICK) }
+    if code.contains("Bot_for_features") && !code.contains("trait Bot") { around.push(FEATURES) }
     if code.starts_with("@discord.Commands(") {
         around.push("\n@derive(discord.Commands)\nenum Menus {\n$code}\n")
-    } else if code.starts_with("@") || code.starts_with("fn ") || code.starts_with("pub fn ") || code.starts_with("test ") {
-        around.push("\n$code")
+    } else if code.starts_with("@") || code.starts_with("///") || code.starts_with("fn ") || code.starts_with("pub fn ") || code.starts_with("test ") {
+        // The folder of the reader's bot.
+        around.push("\n${code.replace("\"src\"", "\"examples/features\"")}")
     } else if code.contains("\nprovide {") {
         around.push("\n${main_around(code)}")
     } else if code.starts_with(".") {

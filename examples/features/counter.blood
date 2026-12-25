@@ -1,0 +1,18 @@
+namespace examples.features
+
+/// Counts clicks
+@derive(discord.Feature)
+struct Counter {}
+
+fn Counter.run(counter: Counter, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } {
+    ctx.reply("Nobody has clicked yet.", components: [discord.ui.row([discord.ui.button(Count { to: 1 }, "Click")?])])?
+}
+
+/// The button. What it knows travels in it, so it still works after a restart.
+@derive(discord.Feature)
+@discord.Feature(kind: .Component)
+struct Count { to: u64 }
+
+fn Count.run(count: Count, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } {
+    ctx.edit("Clicked ${count.to} times.", components: [discord.ui.row([discord.ui.button(Count { to: count.to + 1 }, "Again")?])])?
+}
