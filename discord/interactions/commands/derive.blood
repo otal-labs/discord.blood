@@ -346,12 +346,24 @@ priv fn names_of(s: std.meta.Schema) -> Names fails { std.meta.Refused } {
 
 priv fn read_field(mut b: std.meta.Builder, names: Names, call: std.meta.Expr, plan: FieldPlan) -> std.meta.Expr {
     let ty = plan.ty
+/// Discord has these only for whole commands. Dropped quietly, a subcommand for moderators would be there for everybody.
+priv fn no_top_settings(top: str, v: std.meta.Variant) fails { std.meta.Refused } {
+    for attr in v.attrs {
+        match attr.key {
+            "permissions" | "contexts" | "installs" | "nsfw" | "kind" | "launch" =>
+                fail refuse(top, "Discord has no `${attr.key}` for a subcommand, so take it off `${v.name}`. On the top command it covers all of its subcommands"),
+            _ => {},
+        }
+    }
+}
+
     let name = plan.name
     if plan.optional { return quote { $(names.optional)::<$ty>($call, $name)? } }
     if plan.fallback is .Some(literal) {
         let fallback = std.meta.push_expr(mut b, .Lit { lit: literal.clone() })
         return quote { $(names.with_default)::<$ty>($call, $name, $fallback)? }
     }
+        no_top_settings(label, v)?
     quote { $(names.required)::<$ty>($call, $name)? }
 }
 

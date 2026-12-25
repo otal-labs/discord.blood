@@ -91,7 +91,8 @@ enum Tag {
 }
 ```
 
-That's `/tag show` and `/tag list`, and arrives as `.Tag(.Show { name })`.
+That's `/tag show` and `/tag list`, and arrives as `.Tag(.Show { name })`. `permissions`, `contexts`, `installs` and `nsfw` belong on the
+command and cover all of its subcommands. Discord has no such settings for a single one, so check inside the handler instead.
 
 ## In the menu of a user or message
 
