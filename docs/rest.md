@@ -24,6 +24,41 @@ ctx.reply("Here it is.", files: [plan])?
 
 An embed or component refers to it as `attachment://plan.txt`.
 
+## Paging
+
+Discord answers with one page at a time. These ask for as many as it takes:
+
+```blood
+let members = discord.rest.all_members(guild_id)?
+let bans = discord.rest.all_bans(guild_id)?
+let messages = discord.rest.recent_messages(channel_id, 500)?
+let entries = discord.rest.recent_audit_log(guild_id, 200, .Some(.MemberKick))?
+```
+
+The last two take the most you want, and give the newest first. `all_members` needs the members intent, and holds everyone in memory. For
+anything else, call the endpoint again with `before:` or `after:` and the last ID you got.
+
+## Images
+
+`discord.cdn` makes the addresses of Discord's images. It sends no request:
+
+```blood
+discord.cdn.avatar(user, size: .Some(256))
+discord.cdn.guild_icon(guild.id, hash, format: .Some(.Webp))
+discord.cdn.emoji(emoji_id)
+```
+
+`avatar` gives the default one to users without their own. An animated image is a GIF unless you ask for another format. `size` is a power
+of two from 16 to 4096. There are functions for banners, splashes, role icons, stickers, decorations and the rest too:
+`blood map --sig discord/rest/cdn.blood` lists them.
+
+Fields such as `avatar`, `icon` and `image` take an image as text:
+
+```blood
+let image = discord.cdn.image_data("image/png", bytes)
+discord.rest.create_guild_emoji(guild_id, discord.CreateGuildEmojiRequest { name: "acme", image })?
+```
+
 ## Rate limits
 
 Requests wait their turn: for the limit of their route, for the 50 a second a bot may send in all, and after a 429 for as long as Discord
