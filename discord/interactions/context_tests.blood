@@ -145,3 +145,14 @@ test "layout components take the text along, since Discord allows no content bes
     let plain = message("hi", discord.Reply { components: [discord.ui.row([discord.ui.button("ok", "OK")?])] })
     assert plain.content == .Some("hi") && plain.flags.is_none()
 }
+
+test "forever is a fine time to wait or to cool down" {
+    provide { discord.testing.Offline } {
+        let .InteractionCreate(interaction) = discord.testing.command("rare") else { fail std.NotFound {} }
+        let ctx = discord.Context.new(move interaction)
+        ctx.cooldown("once", std.u64.MAX)?
+        assert (try ctx.cooldown("once", std.u64.MAX)).is_err()
+        Queue.end()
+        assert discord.wait_for_message(seconds: std.u64.MAX) { _ => true }.is_none()
+    }
+}

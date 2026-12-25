@@ -54,7 +54,7 @@ priv fn wait_for(kind: interactions.WatchKind, options: WaitOptions, accept: (Ev
     }
     let watch = Bot.watch(filter)
     defer Bot.unwatch(watch)
-    let until = std.sys.Clock.now() + options.seconds * 1_000_000_000
+    let until = std.sys.Clock.now().saturating_add(options.seconds.saturating_mul(1_000_000_000))
     loop {
         let .Some(event) = Bot.next_for(watch, until) else { return .None }
         if accept(event) { return .Some(event) }

@@ -23,7 +23,7 @@ pub fn Cooldowns.take_turn(mut c: Cooldowns, key: str, every_ms: u64, now: u64) 
     }
     let until = c.until.lookup_str(key) ?? 0
     if until > now { return .Some(until - now) }
-    let at = now + every_ms
+    let at = now.saturating_add(every_ms)
     c.until.insert(key.clone(), at)
     c.ends.push(Ending { left_of_time: std.u64.MAX - at, key: key.clone() })
     .None
