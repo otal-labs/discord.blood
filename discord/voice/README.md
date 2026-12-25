@@ -38,8 +38,10 @@ Received audio is Opus too, one packet per `Audio` event.
 ## Encryption
 
 Discord refuses voice clients that don't support DAVE. This package implements version 1, with its own MLS
-(RFC 9420), and never sends audio in the clear while a call is encrypted: playback waits until the keys are
-there. `EncryptionChanged` carries the voice privacy code, which is the same for everybody in the call.
+(RFC 9420). Playback waits until the keys are there, and a call that Discord runs without end-to-end encryption
+ends as `Unencrypted` before any audio flows. To stay in such calls, join with
+`discord.voice.join(server, allow_unencrypted: true)`. `EncryptionChanged` always says how the call is encrypted,
+with the voice privacy code that everybody in it sees.
 
 It is tested against the MLS working group's vectors and against another DAVE implementation. Neither it nor
 Blood's cryptography underneath has been audited.

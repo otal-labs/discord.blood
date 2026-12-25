@@ -249,6 +249,11 @@ priv fn read_tree(data: [u8], mut at: u64) -> Tree fails { Error } {
 
 /// Everything RFC 9420 §12.4.3.1 asks a new member to check about the tree it is handed.
 priv fn check_tree(tree: Tree, group_id: [u8]) fails { Error } {
+    // Resolutions index the tree by these lists, so all of them have to be sound before any parent
+    // hash is looked at.
+    for x in 0..tree.nodes.len() {
+        if tree.nodes[x] is .Parent(node) { check_unmerged(tree, x, node.unmerged)? }
+    }
     let keys: Set<Vec<u8>> = Set.new()
     let signers: Set<Vec<u8>> = Set.new()
     for x in 0..tree.nodes.len() {
@@ -262,7 +267,6 @@ priv fn check_tree(tree: Tree, group_id: [u8]) fails { Error } {
             }
             .Parent(node) => {
                 if !keys.insert(node.key.bytes.to_vec()) { fail Error.BadTree }
-                check_unmerged(tree, x, node.unmerged)?
                 if !is_chained(tree, x, node, left(x), right(x)) && !is_chained(tree, x, node, right(x), left(x)) {
                     fail Error.BadTree
                 }
