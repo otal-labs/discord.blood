@@ -142,8 +142,8 @@ test "a bot identifies, resumes after a dropped connection and fetches members, 
                                 // Waits for an answer on the same connection, so the shard has to go on meanwhile.
                                 let everyone = MemberQuery { guild_id: e.guild_id ?? discord.Snowflake.new(0) }
                                 let too_soon = try { discord.gateway.Client.members(everyone)?.len() } catch {
-                                    MembersError.RateLimited { retry_after_ms } => retry_after_ms,
-                                    MembersError.TimedOut | MembersError.Stopped | CommandTooLong { .. } | NoSuchShard { .. } => 0,
+                                    discord.Error.RateLimited { retry_after_ms } => retry_after_ms,
+                                    _ => 0,
                                 }
                                 let members = discord.gateway.Client.members(everyone) ?? []
                                 discord.gateway.Client.stop(true)
@@ -293,8 +293,8 @@ test "a command for a guild of another process's shard is refused, not lost" {
                 let guild_id = discord.Snowflake.new(shard << 22)
                 for command in [Command.RequestChannelInfo { guild_id }, .RequestSoundboardSounds { guild_ids: [guild_id] }] {
                     let sent = try { discord.gateway.Client.send(command)?; true } catch {
-                        NoSuchShard { shard: named } => named != shard,
-                        CommandTooLong { .. } => true,
+                        discord.Error.Invalid { detail } => !detail.contains("on shard $shard,"),
+                        _ => true,
                     }
                     assert sent == runs_here
                 }

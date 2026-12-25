@@ -38,8 +38,8 @@ another, use `discord.gateway.run`, which keeps their order and gives you the ba
 Add `discord.gateway.Client` to a handler's `needs`:
 
 ```blood
-discord.gateway.Client.send(.UpdatePresence(presence))
-let members = discord.gateway.Client.members(discord.gateway.MemberQuery { guild_id })
+discord.gateway.Client.send(.UpdatePresence(discord.gateway.Presence { status: .Idle }))?
+let members = discord.gateway.Client.members(discord.gateway.MemberQuery { guild_id })?
 ```
 
 `Config.presence` is what the bot shows from the start.

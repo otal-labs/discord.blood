@@ -2,7 +2,7 @@ namespace discord.interactions
 
 /// Answers a request to join as Discord does: other people's news in between, and first an update without a server.
 priv layer VoiceGateway: discord.gateway.Client needs { Queue } {
-    fn send(command: discord.gateway.Command) fails { discord.gateway.CommandTooLong, discord.gateway.NoSuchShard } {
+    fn send(command: discord.gateway.Command) fails { discord.Error } {
         let .UpdateVoiceState(update) = command else { return }
         let guild_id = update.guild_id
         Queue.push(.VoiceServerUpdate(discord.VoiceServerUpdate { guild_id, token: "old" }))
@@ -10,7 +10,7 @@ priv layer VoiceGateway: discord.gateway.Client needs { Queue } {
         Queue.push(.VoiceStateUpdate(discord.VoiceState { guild_id: .Some(guild_id), user_id: discord.Snowflake.new(1), session_id: "mine" }))
         Queue.push(.VoiceServerUpdate(discord.VoiceServerUpdate { guild_id, token: "new", endpoint: .Some("voice.example.com") }))
     }
-    fn members(query: discord.gateway.MemberQuery) -> Vec<discord.GuildMember> fails { discord.gateway.CommandTooLong, discord.gateway.NoSuchShard, discord.gateway.MembersError } { [] }
+    fn members(query: discord.gateway.MemberQuery) -> Vec<discord.GuildMember> fails { discord.Error } { [] }
     fn latency(shard: u64) -> Option<u64> { .None }
     fn stop(keep_sessions: bool) {}
 }

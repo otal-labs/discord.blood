@@ -55,8 +55,8 @@ priv fn on_run_update(update: discord.Update<RunCommand>, go: std.sync.WaitFlag)
 
 /// `run` asks for it, but only a signal would use it.
 priv layer NoGateway: discord.gateway.Client {
-    fn send(command: discord.gateway.Command) fails { discord.gateway.CommandTooLong, discord.gateway.NoSuchShard } {}
-    fn members(query: discord.gateway.MemberQuery) -> Vec<discord.GuildMember> fails { discord.gateway.CommandTooLong, discord.gateway.NoSuchShard, discord.gateway.MembersError } { [] }
+    fn send(command: discord.gateway.Command) fails { discord.Error } {}
+    fn members(query: discord.gateway.MemberQuery) -> Vec<discord.GuildMember> fails { discord.Error } { [] }
     fn latency(shard: u64) -> Option<u64> { .None }
     fn stop(keep_sessions: bool) {}
 }
