@@ -1,0 +1,1 @@
+{ "name": "bench-discordjs", "private": true, "type": "module", "dependencies": { "discord.js": "14.29.0" } }

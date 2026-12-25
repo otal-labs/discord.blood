@@ -28,14 +28,15 @@ const channel = (n) => ({
   permission_overwrites: [{ id: GUILD, type: 0, allow: '0', deny: '2048' }],
 });
 
-export const message = (content = 'Has anyone tried the new build? It starts "twice" as fast here \u2728') => ({
+// Libraries that cache messages drop an ID they have seen, so each message needs its own.
+export const message = (n = 0, content = 'Has anyone tried the new build? It starts "twice" as fast here \u2728') => ({
   type: 0, tts: false, timestamp: '2025-06-01T12:34:56.789000+00:00', pinned: false,
   nonce: id(5000), mentions: [{ ...user(2), member: member(2) }], mention_roles: [], mention_everyone: false,
-  member: member(1), id: id(6000), flags: 0, embeds: [], edited_timestamp: null, content, components: [],
-  channel_type: 0, channel_id: CHANNEL, author: user(1), attachments: [], guild_id: GUILD,
+  member: member(1 + n % 900), id: id(6000 + n), flags: 0, embeds: [], edited_timestamp: null, content, components: [],
+  channel_type: 0, channel_id: CHANNEL, author: user(1 + n % 900), attachments: [], guild_id: GUILD,
 });
-export const presence = () => ({
-  user: { id: id(1001) }, status: 'online', guild_id: GUILD, client_status: { desktop: 'online' }, broadcast: null,
+export const presence = (n = 0) => ({
+  user: { id: id(1001 + n % 900) }, status: 'online', guild_id: GUILD, client_status: { desktop: 'online' }, broadcast: null,
   activities: [{
     type: 0, timestamps: { start: 1717245296000 }, state: 'In a match', details: 'Ranked', name: 'Acme Racing',
     id: 'ec0b28a579ecb4bd', created_at: 1717245296789, application_id: id(7000),
