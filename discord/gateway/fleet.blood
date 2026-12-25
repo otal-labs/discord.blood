@@ -47,8 +47,8 @@ priv const RUNNING: u64 = 0
 priv const STOP: u64 = 1
 priv const STOP_AND_KEEP: u64 = 2
 
-/// Past this many bytes of unhandled events the bot as a whole is too slow, and the shards stop reading, which holds
-/// Discord back. They go on with their heartbeats.
+/// Past this many bytes of unhandled events the hopeless guilds lose theirs. If there are none, the bot as a whole is too
+/// slow, and the shards stop reading, which holds Discord back. They go on with their heartbeats.
 priv const MAX_MAIL_BYTES: u64 = 67_108_864
 /// While somebody waits for members the shards read on for longer, because the answer may be behind all of it.
 priv const MAX_MAIL_BYTES_IN_NEED: u64 = 268_435_456
@@ -214,17 +214,27 @@ priv fn pop_command(fleet: Fleet, index: u64, session: Session, now: u64) -> Opt
 }
 
 /// Puts an event in the mailbox of its place. Returns whether that is getting full, so that the shard should pause.
-priv fn post(fleet: Fleet, shard: u64, place: u64, message: [u8]) -> bool needs { std.Log } {
+priv fn post(fleet: Fleet, place: u64, message: [u8], now: u64) -> bool {
     let pushed = fleet.mail.with { mut m =>
-        let pushed = push_mail(mut m, place, message)
+        let pushed = push_mail(mut m, place, message, now)
         fleet.mail_bytes.store(m.total, .Release)
         pushed
     }
     if pushed.is_due { let _ = fleet.due.send(place) }
-    if pushed.dropped > 0 {
-        log(.Warn, shard, "dropped ${pushed.dropped} events of guild $place, whose handler is ${HOPELESS_BYTES / 1_048_576} MB behind")
-    }
     pushed.is_crowded
+}
+
+/// Whether there's no room for more events, even without those of guilds that won't catch up.
+priv fn is_overloaded(fleet: Fleet, shard: u64, now: u64) -> bool needs { std.Log } {
+    let limit = if fleet.waiting.load(.Acquire) > 0 { MAX_MAIL_BYTES_IN_NEED } else { MAX_MAIL_BYTES }
+    if fleet.mail_bytes.load(.Acquire) <= limit { return false }
+    let (dropped, total) = fleet.mail.with { mut m =>
+        let dropped = drop_hopeless(mut m, now)
+        fleet.mail_bytes.store(m.total, .Release)
+        (dropped, m.total)
+    }
+    for d in dropped { log(.Warn, shard, "dropped ${d.events} events of guild ${d.place}, whose handler is too far behind") }
+    total > limit
 }
 
 /// What a shard holds back takes memory like all mail.

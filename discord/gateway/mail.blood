@@ -13,15 +13,19 @@ priv struct Mail {
     /// For their memory.
     spare: Vec<Batch> = [],
     is_ended: bool = false,
+    batch_bytes: u64 = BATCH_BYTES,
     hopeless_bytes: u64 = HOPELESS_BYTES,
 }
 
 priv struct Mailbox {
     /// What a worker gave back unfinished. It comes before `waiting`.
     rest: Option<Batch> = .None,
-    waiting: Batch,
-    /// A shard gave it time in vain. It isn't given more until a batch is handled.
-    is_slow: bool = false,
+    waiting: std.VecDeque<Batch> = std.VecDeque.new(),
+    waiting_bytes: u64 = 0,
+    /// The one that new events go into, after `waiting`. It's never empty while `waiting` isn't.
+    newest: Batch,
+    /// After a shard gave it time in vain: how many bytes a worker has to take before it's given time again.
+    slow_for: u64 = 0,
 }
 
 /// Whole messages from the gateway, one after another, unread but for their frames.
@@ -33,6 +37,8 @@ pub struct Batch {
     /// The first message that isn't handled.
     priv next: u64 = 0,
     priv place: u64 = 0,
+    /// When the first message came, in milliseconds.
+    priv since: u64 = 0,
 }
 
 pub fn Batch.new() -> Batch { Batch {} }
@@ -45,12 +51,16 @@ pub fn Batch.push(mut b: Batch, message: [u8]) {
 
 priv fn message_of(b: Batch, i: u64) -> [u8] { b.text.view_of()[if i == 0 { 0 } else { b.ends[i - 1] }..b.ends[i]] }
 
+/// A worker takes no more than about this at once, so that memory comes free while it works, and what a slow one still
+/// has to do can be dropped.
+priv const BATCH_BYTES: u64 = 524_288
 /// A mailbox with more than this makes its shard pause for a moment, so that a flood that's handled fast never grows
 /// large.
 priv const CROWDED_BYTES: u64 = 524_288
-/// A guild this far behind won't catch up. What waits for it is dropped, and it goes on with what's new: an old
-/// interaction is worth nothing, and a new one still is.
+/// When memory runs out, a guild with this much waiting, for this long, won't catch up. Bytes alone don't say so: a flood
+/// brings them within milliseconds, while a good handler waits for a processor.
 priv const HOPELESS_BYTES: u64 = 8_388_608
+priv const HOPELESS_MS: u64 = 10_000
 /// How many spare batches are kept, and how large.
 priv const MAX_SPARE: u64 = 64
 priv const MAX_SPARE_BYTES: u64 = 1_048_576
@@ -60,40 +70,65 @@ priv struct Pushed {
     /// Tell a worker about the mailbox.
     is_due: bool = false,
     is_crowded: bool = false,
-    /// How many events were dropped to make room.
-    dropped: u64 = 0,
 }
 
-priv fn push_mail(mut m: Mail, place: u64, message: [u8]) -> Pushed {
+priv fn push_mail(mut m: Mail, place: u64, message: [u8], now: u64) -> Pushed {
     let is_due = !m.boxes.contains(place)
-    if is_due { m.boxes.insert(place, Mailbox { waiting: spare_batch(mut m) }) }
+    if is_due { m.boxes.insert(place, Mailbox { newest: spare_batch(mut m) }) }
     let pushed = Pushed { is_due }
-    let dropped_bytes: u64 = 0
-    let hopeless_bytes = m.hopeless_bytes
+    // Only a mailbox with a full batch needs another.
+    let is_full = if m.boxes.get_view(place) is .Some(box) { box.newest.text.len() >= m.batch_bytes } else { false }
+    let fresh = if is_full { spare_batch(mut m) } else { Batch {} }
     if m.boxes.index_of_opt(place) is .Some(i) {
         m.boxes.with_value_mut(i) { mut box =>
-            let before = box.waiting.text.len()
-            if before > 0 && before + message.len() > hopeless_bytes {
-                pushed.dropped = box.waiting.ends.len()
-                dropped_bytes = before
-                box.waiting = Batch {}
-            }
-            box.waiting.push(message)
-            pushed.is_crowded = !box.is_slow && box.waiting.text.len() > CROWDED_BYTES
+            if is_full { box.waiting.push_back(std.mem.replace(mut box.newest, std.mem.take(mut fresh))) }
+            if box.newest.ends.is_empty() { box.newest.since = now }
+            box.newest.push(message)
+            box.waiting_bytes += message.len()
+            pushed.is_crowded = box.slow_for == 0 && box.waiting_bytes > CROWDED_BYTES
         }
     }
-    m.total = m.total + message.len() - dropped_bytes
+    m.total += message.len()
     pushed
 }
 
-/// What waits in a mailbox that is due.
+@derive(std.Copy, std.Eq, std.Show)
+priv struct Dropped { place: u64, events: u64 }
+
+/// Makes room by dropping what waits for the hopeless guilds. They go on with what's new: an old interaction is worth
+/// nothing, and a new one still is.
+priv fn drop_hopeless(mut m: Mail, now: u64) -> Vec<Dropped> {
+    let dropped: Vec<Dropped> = []
+    let (hopeless_bytes, freed) = (m.hopeless_bytes, 0u64)
+    for place in m.boxes.keys_view().to_vec() {
+        let .Some(i) = m.boxes.index_of_opt(place) else { continue }
+        m.boxes.with_value_mut(i) { mut box =>
+            let since = if box.waiting.front() is .Some(oldest) { oldest.since } else { box.newest.since }
+            if box.waiting_bytes > hopeless_bytes && now >= since + HOPELESS_MS {
+                let events = box.newest.ends.len()
+                while box.waiting.pop_front() is .Some(batch) { events += batch.ends.len() }
+                box.newest = Batch {}
+                freed += box.waiting_bytes
+                box.waiting_bytes = 0
+                dropped.push(Dropped { place, events })
+            }
+        }
+    }
+    m.total -= freed
+    dropped
+}
+
+/// The oldest events in a mailbox that is due.
 priv fn take_mail(mut m: Mail, place: u64) -> Batch {
-    let batch = spare_batch(mut m)
+    let batch = Batch {}
     if m.boxes.index_of_opt(place) is .Some(i) {
         m.boxes.with_value_mut(i) { mut box =>
-            batch = match std.mem.take(mut box.rest) {
-                .Some(rest) => rest,
-                .None => std.mem.replace(mut box.waiting, std.mem.take(mut batch)),
+            if std.mem.take(mut box.rest) is .Some(rest) {
+                batch = rest
+            } else {
+                batch = box.waiting.pop_front() ?? std.mem.take(mut box.newest)
+                box.waiting_bytes -= batch.text.len()
+                box.slow_for = box.slow_for.saturating_sub(batch.text.len())
             }
         }
     }
@@ -121,12 +156,12 @@ priv fn give_back(mut m: Mail, move batch: Batch) -> GivenBack {
     let is_empty = true
     if m.boxes.index_of_opt(place) is .Some(i) {
         m.boxes.with_value_mut(i) { mut box =>
-            if is_finished { box.is_slow = false } else { box.rest = .Some(std.mem.take(mut batch)) }
-            is_empty = is_finished && box.waiting.ends.is_empty()
+            if !is_finished { box.rest = .Some(std.mem.take(mut batch)) }
+            is_empty = is_finished && box.newest.ends.is_empty()
         }
     }
     if !is_empty { return .Due }
-    if m.boxes.remove(place) is .Some(box) { keep_spare(mut m, box.waiting) }
+    if m.boxes.remove(place) is .Some(box) { keep_spare(mut m, box.newest) }
     if m.is_ended && m.boxes.is_empty() { .AllDone } else { .Empty }
 }
 
@@ -138,12 +173,12 @@ priv fn end_mail(mut m: Mail) -> bool {
 
 /// Whether the mailbox is still more than half as full as it may be without a pause.
 priv fn is_crowded(m: Mail, place: u64) -> bool {
-    if m.boxes.get_view(place) is .Some(box) { box.waiting.text.len() > CROWDED_BYTES / 2 } else { false }
+    if m.boxes.get_view(place) is .Some(box) { box.waiting_bytes > CROWDED_BYTES / 2 } else { false }
 }
 
 /// No shard waits for this mailbox again until its worker gets on.
 priv fn mark_slow(mut m: Mail, place: u64) {
-    if m.boxes.index_of_opt(place) is .Some(i) { m.boxes.with_value_mut(i) { mut box => box.is_slow = true } }
+    if m.boxes.index_of_opt(place) is .Some(i) { m.boxes.with_value_mut(i) { mut box => box.slow_for = CROWDED_BYTES } }
 }
 
 priv fn spare_batch(mut m: Mail) -> Batch { m.spare.pop() ?? Batch {} }

@@ -58,8 +58,7 @@ priv fn shard_loop(fleet: Fleet, index: u64) needs { discord.ws.Host, std.tasks.
                     continue
                 }
                 if shard.is_held && !is_mail_at(fleet, SHARD_PLACES + index) { release(fleet, mut shard) }
-                let limit = if fleet.waiting.load(.Acquire) > 0 { MAX_MAIL_BYTES_IN_NEED } else { MAX_MAIL_BYTES }
-                if fleet.mail_bytes.load(.Acquire) > limit {
+                if is_overloaded(fleet, shard.id, now) {
                     // While nothing is read, no answer to a heartbeat is either.
                     session.not_reading()
                     std.sys.Clock.sleep(std.time.nanos(shard.stall_ns))
@@ -166,7 +165,7 @@ priv fn read_messages(fleet: Fleet, mut shard: Shard, mut session: Session, mut 
                 if somebody_waits { answer_members(fleet, env, text) }
                 if !fleet.config.events.contains(env.kind) { continue }
                 let place = if env.place() is .Some(id) { id % SHARD_PLACES } else { SHARD_PLACES + shard.index }
-                deliver(fleet, mut shard, place, env.kind == .Ready, text)
+                deliver(fleet, mut shard, place, env.kind == .Ready, text, now)
             },
             .Closed { code, reason } => {
                 log(.Info, shard.id, "was disconnected by Discord: ${code ?? 0} ${std.text.from_utf8_lossy(socket.view(reason))}")
@@ -179,7 +178,7 @@ priv fn read_messages(fleet: Fleet, mut shard: Shard, mut session: Session, mut 
 }
 
 /// Hands an event on, or holds it until the `Ready` before it is handled.
-priv fn deliver(fleet: Fleet, mut shard: Shard, place: u64, is_ready: bool, text: [u8]) needs { std.sys.Clock, std.Log } {
+priv fn deliver(fleet: Fleet, mut shard: Shard, place: u64, is_ready: bool, text: [u8], now: u64) needs { std.sys.Clock } {
     if shard.is_held {
         shard.held.push(text)
         shard.held_places.push((place, is_ready))
@@ -187,16 +186,17 @@ priv fn deliver(fleet: Fleet, mut shard: Shard, place: u64, is_ready: bool, text
         return
     }
     shard.is_held = is_ready
-    if post(fleet, shard.id, place, text) { pause(fleet, place) }
+    if post(fleet, place, text, now) { pause(fleet, place) }
 }
 
 /// Hands on what was held, up to the next `Ready` if there is one.
-priv fn release(fleet: Fleet, mut shard: Shard) needs { std.sys.Clock, std.Log } {
+priv fn release(fleet: Fleet, mut shard: Shard) needs { std.sys.Clock } {
+    let now = now_ms()
     shard.is_held = false
     let held = std.mem.take(mut shard.held)
     let places = std.mem.take(mut shard.held_places)
     count_held(fleet, held.text.len(), 0)
-    for i in 0..places.len() { deliver(fleet, mut shard, places[i].0, places[i].1, message_of(held, i)) }
+    for i in 0..places.len() { deliver(fleet, mut shard, places[i].0, places[i].1, message_of(held, i), now) }
 }
 
 /// Gives the handler of a crowded mailbox a moment to catch up.

@@ -142,9 +142,9 @@ priv const SIGNAL_WAIT_NS: u64 = 250_000_000
 /// Returns the sessions if it was told to keep them.
 ///
 /// `handler` runs on several tasks at once, but the events of one guild come one after another and in order. A slow
-/// one holds back its own guild and one of `Config.workers`, and never a heartbeat. If a guild gets 8 MB of events
-/// behind, those are dropped with a warning in the log, and it goes on with the newest. A shard's `Ready` is handled
-/// before anything that comes after it. A handler has to deal with its own failures.
+/// one holds back its own guild and one of `Config.workers`, and never a heartbeat. Once 64 MB of events wait in all, a
+/// guild with 8 MB of them that is 10 seconds behind loses them, with a warning in the log, and goes on with the newest.
+/// A shard's `Ready` is handled before anything that comes after it. A handler has to deal with its own failures.
 ///
 /// If the scope around it is cancelled, it leaves Discord and returns, without handling what still waits.
 pub fn run(handler: (discord.Event) -> () from { handler }) -> Vec<SavedSession>

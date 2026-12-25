@@ -6,7 +6,7 @@ priv struct Told { pushed: u64 = 0, seen: u64 = 0 }
 
 priv const PLACES: u64 = 4
 
-/// A message with its number in front. The largest are a third of what a mailbox holds.
+/// A message with its number in front.
 priv fn numbered(n: u64, size: u64) -> Vec<u8> {
     let out: Vec<u8> = []
     out.push_u64_le(n)
@@ -29,16 +29,17 @@ priv fn handle_some(mut told: Vec<Told>, mut batch: Batch, count: u64) -> bool {
 
 test "whatever shards and workers do, a guild's events come once, in order, and to one worker at a time" {
     verify.property(seed: 7, trials: 1500) { mut t =>
-        let m = Mail { hopeless_bytes: 3000 }
+        let m = Mail { batch_bytes: 500, hopeless_bytes: 2000 }
         // `due` is what the workers have been told of and not yet taken.
         let (due, working): (Vec<u64>, Vec<Batch>) = ([], [])
         let told: Vec<Told> = Vec.filled(PLACES, Told {})
         let (dropped, handled, done): (u64, u64, u64) = (0, 0, 0)
         let is_right = true
         let (steps, is_ended) = (40 + t.pick(160), false)
-        let step: u64 = 0
+        let (step, now): (u64, u64) = (0, 0)
         while is_right && (step < steps || !m.boxes.is_empty()) {
             step += 1
+            now += t.pick(3) * 1000
             // After the end the workers only finish, in turns that let any sequence come to an end.
             if step >= steps && !is_ended {
                 is_ended = true
@@ -48,10 +49,10 @@ test "whatever shards and workers do, a guild's events come once, in order, and 
                 0 | 1 => {
                     let place = t.pick(PLACES)
                     let size = if t.pick(12) == 1 { 1000 } else { t.pick(200) }
-                    let pushed = push_mail(mut m, place, numbered(told[place].pushed, size))
+                    let pushed = push_mail(mut m, place, numbered(told[place].pushed, size), now)
                     told[place].pushed += 1
-                    dropped += pushed.dropped
                     if pushed.is_due { due.push(place) }
+                    if t.pick(8) == 1 { for d in drop_hopeless(mut m, now) { dropped += d.events } }
                 },
                 2 | 3 => if !due.is_empty() {
                     let place = due.swap_remove(t.pick(due.len())) ?? 0
@@ -77,43 +78,68 @@ test "whatever shards and workers do, a guild's events come once, in order, and 
         let pushed: u64 = 0
         for place in told { pushed += place.pushed }
         t.show("handled", handled)
+        t.show("dropped", dropped)
         is_right && handled + dropped == pushed && m.total == 0 && done == 1
     }
 }
 
-test "a mailbox that's hopelessly full makes room for what's new, and no other mailbox notices" {
+test "only a guild with much that has waited long loses it, and goes on with the newest" {
     let m = Mail {}
-    let _ = push_mail(mut m, 1, numbered(0, 10))
-    let _ = push_mail(mut m, 2, numbered(0, 10))
-    // Its worker is stuck with the first event.
-    let stuck = take_mail(mut m, 2)
-    let (dropped, largest): (u64, u64) = (0, 0)
-    for n in 1..100 {
-        dropped += push_mail(mut m, 2, numbered(n, 1_000_000)).dropped
-        largest = std.num.max(largest, m.total)
-    }
-    assert largest <= HOPELESS_BYTES + 100
+    let much = numbered(0, HOPELESS_BYTES)
+    // Much and long, much but not long, and long but not much.
+    let _ = push_mail(mut m, 1, much, 0)
+    let stuck = take_mail(mut m, 1)
+    let _ = push_mail(mut m, 1, much, 1000)
+    let _ = push_mail(mut m, 2, much, 1001)
+    let _ = push_mail(mut m, 3, numbered(0, 10), 0)
+    assert drop_hopeless(mut m, 1000 + HOPELESS_MS - 1) == []
+    assert drop_hopeless(mut m, 1000 + HOPELESS_MS) == [Dropped { place: 1, events: 1 }]
+    assert m.total == much.len() * 2 + 18
+
+    let _ = push_mail(mut m, 1, numbered(7, 10), 12_000)
     stuck.next = 1
     assert give_back(mut m, move stuck) == .Due
-    let rest = take_mail(mut m, 2)
-    assert rest.ends.len() + dropped == 99
-    assert std.bytes.load_u64_le(message_of(rest, rest.ends.len() - 1), 0) == 99
-    assert take_mail(mut m, 1).ends.len() == 1
+    let rest = take_mail(mut m, 1)
+    assert rest.ends.len() == 1 && std.bytes.load_u64_le(message_of(rest, 0), 0) == 7
+    assert take_mail(mut m, 2).ends.len() == 1 && take_mail(mut m, 3).ends.len() == 1
 }
 
-test "a shard waits once for a crowded mailbox, and again only when its handler got on" {
+test "a shard waits once for a crowded mailbox, and again only when its worker gets on" {
     let m = Mail {}
     let crowd = numbered(0, CROWDED_BYTES)
-    assert push_mail(mut m, 1, crowd).is_crowded
+    assert push_mail(mut m, 1, crowd, 0).is_crowded
     mark_slow(mut m, 1)
-    assert !push_mail(mut m, 1, crowd).is_crowded
-    let batch = take_mail(mut m, 1)
-    assert !push_mail(mut m, 1, crowd).is_crowded
-    batch.next = 1
-    let _ = give_back(mut m, move batch)
-    assert !push_mail(mut m, 1, crowd).is_crowded
-    let batch = take_mail(mut m, 1)
-    batch.next = batch.ends.len()
-    let _ = give_back(mut m, move batch)
-    assert push_mail(mut m, 1, crowd).is_crowded
+    assert !push_mail(mut m, 1, crowd, 0).is_crowded
+    let _ = take_mail(mut m, 1)
+    assert push_mail(mut m, 1, crowd, 0).is_crowded
+}
+
+test "what a worker takes at once stays small, however much waits" {
+    let m = Mail {}
+    for n in 0..5000 { let _ = push_mail(mut m, 1, numbered(n, 1000), 0) }
+    let next: u64 = 0
+    while !m.boxes.is_empty() {
+        let batch = take_mail(mut m, 1)
+        assert batch.text.len() < BATCH_BYTES + 1008
+        for i in 0..batch.ends.len() {
+            assert std.bytes.load_u64_le(message_of(batch, i), 0) == next
+            next += 1
+        }
+        batch.next = batch.ends.len()
+        let _ = give_back(mut m, move batch)
+    }
+    assert next == 5000 && m.total == 0
+}
+
+test "when memory runs out, a guild that won't catch up makes room, and only without one the shards stop reading" {
+    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.tasks.PoolTasks, std.Log.Null } {
+        let fleet = new_fleet(test_config(1))
+        defer drop_fleet(move fleet)
+        let megabyte: Vec<u8> = Vec.filled(1_048_576, 0u8)
+        for _ in 0..60 { let _ = post(fleet, 1, megabyte, 0) }
+        for _ in 0..5 { let _ = post(fleet, 2, megabyte, 1) }
+        assert is_overloaded(fleet, 0, HOPELESS_MS - 1)
+        assert !is_overloaded(fleet, 0, HOPELESS_MS)
+        assert fleet.mail_bytes.load(.Acquire) == megabyte.len() * 5
+    }
 }

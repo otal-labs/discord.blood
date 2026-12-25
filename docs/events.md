@@ -34,14 +34,13 @@ Handlers run at the same time, so two messages from one channel may be handled t
 another, use `discord.gateway.run`, which keeps their order and gives you the bare events.
 
 There, a handler that takes long holds back its own server and one of `Config.workers`, and nobody else: other servers go to the other
-workers, and heartbeats and the answers to `Client.members` always get through. While all workers are stuck, events wait. Two limits keep
-that from filling the memory:
+workers, and heartbeats and the answers to `Client.members` always get through. While all workers are stuck, events wait.
 
-- One server may have 8 MB of events waiting. When more come, those 8 MB are dropped with a warning in the log, and the server goes on with
-  the newest, because a click from an hour ago is worth nothing any more. `discord.cache` misses what was dropped until Discord sends that
-  server again.
-- All servers together may have 64 MB waiting, or 256 MB while a handler waits for `Client.members`. Then the shards stop reading until
-  there is room, and nothing is lost.
+At most 64 MB of events wait for all servers together, or 256 MB while a handler waits for `Client.members`. When that is full:
+
+- A server with more than 8 MB waiting for more than 10 seconds loses them, with a warning in the log, and goes on with the newest,
+  because an old click is worth nothing any more. `discord.cache` misses what was dropped until Discord sends that server again.
+- If there is no such server, the shards stop reading until there is room, and nothing is lost.
 
 A shard's `Ready` is always handled before anything that came after it.
 
