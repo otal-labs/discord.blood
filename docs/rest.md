@@ -1,3 +1,8 @@
+---
+title: REST
+description: Every endpoint, files, paging, images and rate limits.
+---
+
 # REST
 
 `discord.rest` has a function for each endpoint of Discord's API. Most come from Discord's OpenAPI file and have its names. The

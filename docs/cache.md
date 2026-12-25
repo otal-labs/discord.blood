@@ -1,3 +1,8 @@
+---
+title: Cache
+description: Keeping guilds, channels, roles and members in memory, and asking what a member may do.
+---
+
 # Cache
 
 There is none unless you ask for it. To have one, say what it keeps, provide `discord.cache.Cache.Memory`, and call `run_with_cache`:

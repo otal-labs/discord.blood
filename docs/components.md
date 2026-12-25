@@ -1,3 +1,8 @@
+---
+title: Components
+description: Buttons, menus, forms and layouts, and waiting for a click.
+---
+
 # Components
 
 `discord.ui` has a short function for each component. Pass them to `reply`, `edit` or `follow_up`.

@@ -1,0 +1,79 @@
+---
+import { getCollection, render } from 'astro:content';
+import { codeToHtml, type DecorationItem } from 'shiki';
+import bloodGrammar from '../grammars/blood.tmLanguage.json';
+import SiteLayout from '../layouts/SiteLayout.astro';
+import { codeTheme } from '../lib/code-theme';
+import { firstCommand } from '../lib/first-command';
+import { href, siteName } from '../lib/site';
+
+const parts = new Map((await getCollection('home')).map((entry) => [entry.id, entry]));
+const { Content: Has } = await render(parts.get('has')!);
+const { Content: Does } = await render(parts.get('does')!);
+const { Content: Program } = await render(parts.get('program')!);
+const { Content: Before } = await render(parts.get('before')!);
+const { Content: Speed } = await render(parts.get('speed')!);
+
+// Each piece of the code and what it becomes for a user light up together, one pair after another.
+const command = firstCommand(parts.get('program')!.body!);
+const pairs = [command.description, command.code.match(/^ {4}(\w+) \{$/m)![1], command.optionDescription, `min: ${command.min}`];
+const decorations: DecorationItem[] = pairs.map((text, pair) => {
+	const start = command.code.search(new RegExp(`(?<!\\w)${text.replace(/[^\w ]/g, '\\$&')}(?!\\w)`));
+	return { start, end: start + text.length, properties: { class: `pair pair-${pair}` } };
+});
+const code = await codeToHtml(command.code, { lang: { ...bloodGrammar, name: 'blood' } as never, theme: codeTheme, decorations });
+const description = 'A Discord bot library written in Blood: slash commands, components, every documented endpoint and event, sharding and voice.';
+---
+
+<SiteLayout title={`${siteName}: Discord bots in Blood`} description={description}>
+	<section class="wrap hero">
+		<div class="hero-copy">
+			<h1 class="type-display">Discord bots, written in Blood</h1>
+			<p class="lede">Describe a command once, as a variant of an enum. The compiler checks it, and Discord shows it.</p>
+			<p class="actions">
+				<a class="button button-primary" href={href('docs/getting-started/')}>Get started</a>
+				<a class="button" href={href('docs/reference/running/')}>Reference</a>
+			</p>
+		</div>
+		<div class="demo">
+			<div class="demo-code not-fumadocs-codeblock" set:html={code} />
+			<div class="demo-chat" role="img" aria-label={`What a user sees: the command /${command.name}, "${command.description}", with the option ${command.option}, "${command.optionDescription}", at least ${command.min}`}>
+				<div class="demo-menu">
+					<p><b class="pair pair-1">/{command.name}</b> <span class="pair pair-0">{command.description}</span></p>
+					<p><b>{command.option}</b> <span class="pair pair-2">{command.optionDescription}</span></p>
+				</div>
+				<p class="demo-error"><span class="pair pair-3">Must be {command.min} or more</span></p>
+				<p class="demo-input"><b>/{command.name}</b> <span class="demo-option"><span>{command.option}</span> 1</span></p>
+			</div>
+		</div>
+	</section>
+
+	<div class="wrap row lists">
+		<section aria-labelledby="has">
+			<h2 id="has" class="type-display">What it has</h2>
+			<div class="prose"><Has /></div>
+		</section>
+		<section aria-labelledby="does">
+			<h2 id="does" class="type-display">What it does for you</h2>
+			<div class="prose"><Does /></div>
+		</section>
+	</div>
+
+	<section class="wrap row" aria-labelledby="first-bot">
+		<div>
+			<h2 id="first-bot" class="type-display">Your first bot</h2>
+			<p class="row-note">This is all of its code. <a href={href('docs/getting-started/')}>Getting started</a> has the package file beside it and says how to run it.</p>
+		</div>
+		<div class="prose"><Program /></div>
+	</section>
+
+	<section class="wrap row" aria-labelledby="speed">
+		<h2 id="speed" class="type-display">Speed</h2>
+		<div class="prose speed"><Speed /></div>
+	</section>
+
+	<section class="wrap row" aria-labelledby="before">
+		<h2 id="before" class="type-display">Before you use it</h2>
+		<div class="prose"><Before /></div>
+	</section>
+</SiteLayout>

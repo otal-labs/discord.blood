@@ -1,3 +1,8 @@
+---
+title: Commands
+description: Slash commands with options, choices, subcommands, menus, autocomplete and checks.
+---
+
 # Commands
 
 Derive `discord.Commands` on an enum. Each variant is a command, its doc comment is the description, and its fields are the options.
