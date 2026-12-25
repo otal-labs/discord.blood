@@ -129,6 +129,7 @@ priv fn Context.send_update(ctx: Context, text: str, options: Reply) needs { Res
     let data = IncomingWebhookUpdateForInteractionCallbackRequestPartial {
         content: .Some(interactions.or_null(made.content)),
         embeds: .Some(.Value(options.embeds.clone())),
+        attachments: .Some(.Value(interactions.only_these(options.files))),
         components: .Some(.Value(made.components.clone() ?? [])),
         allowed_mentions: interactions.if_set(options.allowed_mentions),
         flags: interactions.if_set(made.flags),
@@ -141,6 +142,7 @@ priv fn Context.send_edit(ctx: Context, text: str, options: Reply) needs { Rest 
     let body = IncomingWebhookUpdateRequestPartial {
         content: .Some(interactions.or_null(made.content)),
         embeds: .Some(.Value(options.embeds.clone())),
+        attachments: .Some(.Value(interactions.only_these(options.files))),
         components: .Some(.Value(made.components.clone() ?? [])),
         allowed_mentions: interactions.if_set(options.allowed_mentions),
         flags: interactions.if_set(made.flags),

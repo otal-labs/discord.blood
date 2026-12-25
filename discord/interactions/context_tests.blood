@@ -156,3 +156,19 @@ test "forever is a fine time to wait or to cool down" {
         assert discord.wait_for_message(seconds: std.u64.MAX) { _ => true }.is_none()
     }
 }
+
+test "an edit replaces the files, also with none" {
+    let chart = discord.rest.File { name: "chart.png", data: [1] }
+    for is_answered in [false, true] {
+        for (files, wanted) in [(Vec.new<discord.rest.File>(), "\"attachments\":[]"), ([chart.clone()], "\"attachments\":[{\"id\":\"0\",\"filename\":\"chart.png\"}]")] {
+            provide { discord.testing.Offline } {
+                let ctx = discord.Context.new(discord.Interaction { token: discord.Secret.new("made-up-token") })
+                if is_answered { ctx.reply("first", files: [chart.clone()])? }
+                ctx.edit("second", files: files.clone())?
+                let requests = discord.RestStub.requests()
+                let sent: discord.RawJson = requests[requests.len() - 1].json()?
+                assert sent.text.contains(wanted)
+            }
+        }
+    }
+}
