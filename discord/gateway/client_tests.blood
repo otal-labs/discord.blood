@@ -551,7 +551,7 @@ priv fn play_new_session(listener: std.os.Fd, guild_is_read: std.sync.WaitFlag) 
 }
 
 @timeout(ms: 20000)
-test "nothing of a new session is handled before its Ready" {
+test "nothing of a new session is handled before its Ready, and what waited for it still is if the bot stops" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer std.sys.Net.close_quiet(move listener)
@@ -566,11 +566,9 @@ test "nothing of a new session is handled before its Ready" {
                         .Ready(_) => {
                             let _ = guild_is_read.wait_timeout(10_000_000_000)
                             overtook.store(if guild_came.is_set() { 1 } else { 0 }, .Release)
-                        },
-                        .GuildCreate(_) => {
-                            guild_came.notify_all()
                             discord.gateway.Client.stop(false)
                         },
+                        .GuildCreate(_) => guild_came.notify_all(),
                         _ => (),
                     }
                 } ?? []

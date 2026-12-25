@@ -207,9 +207,9 @@ test "a cooldown that has ended is forgotten" {
     // One that started again runs on, while what is left of its first time goes.
     let again = Cooldowns {}
     for key in ["a", "b", "c", "d"] { let _ = again.take_turn(key, 10, 0) }
-    assert again.take_turn("d", 100, 20).is_none()
+    assert again.take_turn("a", 100, 20).is_none()
     for key in ["e", "f", "g"] { let _ = again.take_turn(key, 1000, 30) }
-    assert again.take_turn("d", 100, 40) == .Some(80)
+    assert again.take_turn("a", 100, 40) == .Some(80)
 }
 
 /// Tells the scripted gateway when Discord was asked something.

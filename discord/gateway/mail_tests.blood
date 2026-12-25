@@ -208,3 +208,50 @@ test "a guild whose handler is stuck makes its shard pause once, not at every ev
         drop_shard(move shard)
     }
 }
+
+/// Three events of guild 1, and then one of guild 2.
+priv fn busy_fleet() -> Fleet needs { std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    let fleet = new_fleet(test_config(1))
+    for n in 0..3u64 { let _ = post(fleet, 1, typing_in(1, n, n, ""), 0) }
+    let _ = post(fleet, 2, typing_in(2, 0, 3, ""), 0)
+    fleet
+}
+
+/// A gateway with one worker, whose events have all come already.
+priv layer AllThere: Runner needs { std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    let fleet: Fleet = busy_fleet()
+    defer drop_fleet(move fleet)
+
+    fn shape() -> FleetShape { FleetShape { shards: 1, workers: 1, can_wait: true, on_signal: .None } }
+    fn run_shard(index: u64) {}
+    fn next_batch(_worker: u64) -> Option<Batch> { next_mail(fleet) }
+    fn recycle(move batch: Batch) { return_mail(fleet, move batch) }
+    fn others_wait() -> bool { fleet.due.len() > 0 }
+    fn end_events() { end_events(fleet) }
+    fn is_stopping() -> bool { false }
+    fn finish() -> Vec<SavedSession> fails { RunError } { [] }
+}
+
+/// `run` asks for it, but only a signal would use it.
+priv layer NoClient: discord.gateway.Client {
+    fn send(command: Command) fails { discord.Error } {}
+    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { discord.Error } { [] }
+    fn latency(shard: u64) -> Option<u64> { .None }
+    fn stop(keep_sessions: bool) {}
+}
+
+@timeout(ms: 20000)
+test "a guild with many events shares its worker with one that has a single event" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let order: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new(Vec.new<u64>())
+        provide { AllThere, NoClient } {
+            let _ = run() { event =>
+                let .TypingStart(typing) = event else { return }
+                // The first event alone takes longer than a turn.
+                if typing.timestamp == 0 { std.sys.Clock.sleep(std.time.nanos(TURN_NS * 2)) }
+                order.with { mut o => o.push(if typing.guild_id is .Some(id) { id.value } else { 0 }) }
+            } ?? []
+        }
+        assert order.into_inner() == [1, 2, 1, 1]
+    }
+}
