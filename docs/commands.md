@@ -19,7 +19,7 @@ enum Command {
 snake_case, so `BanMember` is `/ban_member`.
 
 An option is optional if its type is an `Option` or if it has a default. Discord wants the optional ones last. A default has to be a
-plain number, text or bool.
+plain number, text or bool, and one the user could have given: inside `min` and `max`, for example.
 
 ## Types
 
