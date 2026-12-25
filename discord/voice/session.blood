@@ -31,8 +31,29 @@ pub enum Encryption {
     On { code: str },
 }
 
+/// What went wrong with a connection, the last time it did.
+@derive(std.Eq, std.Show)
+pub enum LostCause {
+    /// The endpoint's name gave no IPv4 address.
+    Unresolved,
+    /// No address accepted a connection.
+    Unreachable,
+    /// TLS could not be set up, for example because of the certificate.
+    TlsFailed { error: tls.Error },
+    /// The server didn't open a WebSocket.
+    HandshakeFailed,
+    /// An open connection broke, or the server closed it with this code.
+    Dropped { code: Option<u16> },
+    /// The connection looked open, but a heartbeat went unanswered.
+    NoHeartbeatAck,
+    /// The voice server didn't answer over UDP, which a firewall may block.
+    NoUdp,
+    /// The operating system refused a socket or gave no random bytes.
+    System,
+}
+
 /// Why a call ended.
-@derive(std.Copy, std.Eq, std.Show)
+@derive(std.Eq, std.Show)
 pub enum CloseReason {
     /// The bot left.
     Left,
@@ -44,7 +65,7 @@ pub enum CloseReason {
     /// Discord refused the token or the session ID.
     AuthenticationFailed,
     /// The connection kept failing.
-    Lost,
+    Lost { cause: LostCause },
     /// The server offered no encryption mode this package knows.
     NoCommonMode,
     /// The group behind the end-to-end encryption could not be set up.
@@ -164,9 +185,10 @@ priv fn socket_opened(mut session: Session, mut out: Vec<Action>) {
     }
 }
 
-/// The WebSocket closed, with the gateway's close code if it sent one, or could not be opened.
-priv fn socket_lost(mut session: Session, code: Option<u16>, now: u64, mut out: Vec<Action>) {
+/// The WebSocket is gone or could not be opened.
+priv fn socket_lost(mut session: Session, move cause: LostCause, now: u64, mut out: Vec<Action>) {
     if session.link is .Closed { return }
+    let code: Option<u16> = if cause is .Dropped { code } { code } else { .None }
     let reason: Option<CloseReason> = match code {
         .Some(4004) => .Some(.AuthenticationFailed),
         .Some(4006) | .Some(4009) | .Some(4011) => .Some(.SessionExpired),
@@ -174,7 +196,7 @@ priv fn socket_lost(mut session: Session, code: Option<u16>, now: u64, mut out: 
         // 4015 is a crash of the server, which a resume gets over. Any other code of Discord's
         // names a mistake in what this client sent, and sending it again won't help.
         .Some(other) if other >= 4000 && other < 5000 && other != 4015 => .Some(.Refused { code: other }),
-        _ => if session.attempts >= MAX_ATTEMPTS { .Some(.Lost) } else { .None },
+        _ => if session.attempts >= MAX_ATTEMPTS { .Some(.Lost { cause }) } else { .None },
     }
     if reason is .Some(reason) { return close_session(mut session, reason, mut out) }
     if session.link is .Up { out.push(.Emit(.Reconnecting)) }
@@ -186,7 +208,7 @@ priv fn socket_lost(mut session: Session, code: Option<u16>, now: u64, mut out: 
     out.push(.Reconnect { at: now + wait })
 }
 
-priv fn close_session(mut session: Session, reason: CloseReason, mut out: Vec<Action>) {
+priv fn close_session(mut session: Session, move reason: CloseReason, mut out: Vec<Action>) {
     if session.link is .Closed { return }
     session.link = .Closed
     session.transport = .None
@@ -204,7 +226,7 @@ priv fn receive_text(mut session: Session, message: str, now: u64, mut out: Vec<
         std.json.Bad { .. } => out.push(.Emit(.MessageRefused { op })),
         error => refuse(mut session, op, error, mut out),
     }
-    if session.dave.failure is .Some(reason) { close_session(mut session, reason, mut out) }
+    if session.dave.failure is .Some(reason) { close_session(mut session, reason.clone(), mut out) }
 }
 
 /// Handles a binary message, all of which belong to DAVE.
@@ -215,7 +237,7 @@ priv fn receive_binary(mut session: Session, message: [u8], now: u64, mut out: V
     try { receive_dave(mut session.dave, op, message[3..message.len], now, mut out)? } catch {
         error => refuse(mut session, op, error, mut out),
     }
-    if session.dave.failure is .Some(reason) { close_session(mut session, reason, mut out) }
+    if session.dave.failure is .Some(reason) { close_session(mut session, reason.clone(), mut out) }
 }
 
 priv fn refuse(mut session: Session, op: u8, error: mls.Error, mut out: Vec<Action>) {
@@ -339,7 +361,7 @@ priv fn tick(mut session: Session, now: u64, mut out: Vec<Action>) {
     if now < session.heartbeat_at { return }
     if !session.is_acknowledged {
         // The last heartbeat went unanswered, so the connection is dead even if it looks open.
-        return socket_lost(mut session, .None, now, mut out)
+        return socket_lost(mut session, .NoHeartbeatAck, now, mut out)
     }
     session.is_acknowledged = false
     // Between changes of the group, only this clears out the keys that ran out.

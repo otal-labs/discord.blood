@@ -210,57 +210,60 @@ priv fn replace_socket(mut call: Connection, move next: Option<WebSocket>) needs
 // task of its own once that is audible.
 priv fn open_socket(mut call: Connection, now: u64) needs { Host } {
     match move dial(gateway_url(call.session)) {
-        .Some(socket) => {
+        .Ok(socket) => {
             let fd = socket.fd
             replace_socket(mut call, .Some(socket))
             let watched = try std.sys.Poll.register(mut call.poll, fd, .{ raw: WEBSOCKET }, std.sys.Interest.of(.Readable))
             if watched.is_ok() { socket_opened(mut call.session, mut call.actions) }
-            else { socket_lost(mut call.session, .None, now, mut call.actions) }
+            else { socket_lost(mut call.session, .System, now, mut call.actions) }
         }
-        .None => socket_lost(mut call.session, .None, now, mut call.actions),
+        .Err(cause) => socket_lost(mut call.session, cause, now, mut call.actions),
     }
     perform(mut call, now)
 }
 
 /// Opens the WebSocket. `http.WsConn.connect` would do it all, but hides the descriptor that `wait`
 /// has to watch.
-priv fn dial(url: str) -> Option<WebSocket> needs { Host } {
+priv fn dial(url: str) -> Result<WebSocket, LostCause> needs { Host } {
     let deadline = std.sys.Clock.now() + CONNECT_TIMEOUT_NS
-    let .Ok(target) = try http.ws_parse_url(url) else { return .None }
+    let .Ok(target) = try http.ws_parse_url(url) else { return .Err(.Unresolved) }
     let port = if target.port == 0 { 443 } else { target.port }
     let nonce: [u8; 16] = [0; 16]
     let seed: [u8; 32] = [0; 32]
-    let .Ok(random) = try std.sys.Random.bytes(48) else { return .None }
+    let .Ok(random) = try std.sys.Random.bytes(48) else { return .Err(.System) }
     let _ = std.slice.copy_bytes(mut nonce, random.view_of()[0..16])
     let _ = std.slice.copy_bytes(mut seed, random.view_of()[16..48])
     random.zeroize()
     defer std.mem.volatile_zero(mut seed)
-    let .Ok(client) = try http.WsClient.connect("${target.host}:$port", target.target, nonce, [], .None, .{}) else { return .None }
-    let .Ok(server_name) = try tls.ServerName.parse(target.host) else { return .None }
-    let .Ok(roots) = try tls.TrustStore.system() else { return .None }
-    let .Ok(addresses) = try http.HostLookup.resolve(target.host) else { return .None }
+    let .Ok(client) = try http.WsClient.connect("${target.host}:$port", target.target, nonce, [], .None, .{})
+        else { return .Err(.HandshakeFailed) }
+    let .Ok(server_name) = try tls.ServerName.parse(target.host) else { return .Err(.Unresolved) }
+    let roots = tls.TrustStore.system() catch { error => return .Err(.TlsFailed { error }) }
+    let .Ok(addresses) = try http.HostLookup.resolve(target.host) else { return .Err(.Unresolved) }
+    let cause = LostCause.Unresolved
     for address in addresses {
         // Discord's voice servers have only IPv4 addresses.
         let ip = std.sys.Ipv4Addr.parse(address) catch { std.Malformed { .. } => continue }
+        cause = .Unreachable
         let timeout = std.os.Timespec { sec: 5, nsec: 0 }
         let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(ip, port), .Some(timeout)) catch { std.sys.IoError { .. } => continue }
         let raw = fd.borrow().raw_fd()
         std.sys.Net.set_nonblocking(fd, true) catch {
             std.sys.IoError { .. } => {
                 std.sys.Net.close_quiet(move fd)
-                return .None
+                return .Err(.System)
             }
         }
         let config = tls.ClientConfig { server_name, roots, alpn: ["http/1.1"] }
         let handshake = tls.io.Handshake.client_manual(config, move fd, seed, std.sys.Clock.wall())
         let socket = http.Socket.handshake(move handshake, deadline) catch {
-            std.sys.IoError { .. } | tls.Error.Cert { .. } | tls.Error.Alert { .. } | tls.Error.Protocol { .. }
-                | tls.Error.Truncated { .. } | tls.Error.Io { .. } => return .None
+            std.sys.IoError { path, kind } => return .Err(.TlsFailed { error: .Io { fault: std.sys.IoError { path, kind } } }),
+            error => return .Err(.TlsFailed { error }),
         }
-        let .Ok(conn) = try http.WsConn.from_socket(move socket, client, deadline) else { return .None }
-        return .Some(WebSocket { conn, fd: raw })
+        let .Ok(conn) = try http.WsConn.from_socket(move socket, client, deadline) else { return .Err(.HandshakeFailed) }
+        return .Ok(WebSocket { conn, fd: raw })
     }
-    .None
+    .Err(cause)
 }
 
 priv fn send(mut call: Connection, message: http.WsMessage, now: u64) needs { Host } {
@@ -280,7 +283,7 @@ priv fn send(mut call: Connection, message: http.WsMessage, now: u64) needs { Ho
             true
         }
     }
-    if !is_sent { socket_lost(mut call.session, .None, now, mut call.actions) }
+    if !is_sent { socket_lost(mut call.session, .Dropped { code: .None }, now, mut call.actions) }
 }
 
 /// Reads every WebSocket message that has arrived.
@@ -306,8 +309,8 @@ priv fn read_socket(mut call: Connection, now: u64) needs { Host } {
         match move event {
             .Some(.Message(.Text(message))) => receive_text(mut call.session, message, now, mut call.actions),
             .Some(.Message(.Binary(message))) => receive_binary(mut call.session, message, now, mut call.actions),
-            .Some(.Closed(.Clean(.Status { code, .. }))) => socket_lost(mut call.session, .Some(code), now, mut call.actions),
-            .Some(.Closed(_)) | .None => socket_lost(mut call.session, .None, now, mut call.actions),
+            .Some(.Closed(.Clean(.Status { code, .. }))) => socket_lost(mut call.session, .Dropped { code: .Some(code) }, now, mut call.actions),
+            .Some(.Closed(_)) | .None => socket_lost(mut call.session, .Dropped { code: .None }, now, mut call.actions),
             .Some(.Opened { .. }) | .Some(.Ping(_)) | .Some(.Pong(_)) => (),
         }
         perform(mut call, now)
@@ -336,11 +339,11 @@ priv fn open_udp(mut call: Connection, ip: str, port: u16, ssrc: u32, now: u64) 
             call.udp = .Some(fd)
             call.discovery = .Some(Discovery { ssrc, attempts: 0, retry_at: now })
             // A blocking socket would stop the whole call.
-            if unblocked.is_err() || watched.is_err() { close_session(mut call.session, .Lost, mut call.actions) }
+            if unblocked.is_err() || watched.is_err() { close_session(mut call.session, .Lost { cause: .System }, mut call.actions) }
         }
         .None => {
             call.udp = .None
-            close_session(mut call.session, .Lost, mut call.actions)
+            close_session(mut call.session, .Lost { cause: .NoUdp }, mut call.actions)
         }
     }
 }
@@ -351,7 +354,7 @@ priv fn ask_for_address(mut call: Connection, now: u64) needs { Host } {
     let attempts = discovery.attempts + 1
     if attempts > DISCOVERY_ATTEMPTS {
         call.discovery = .None
-        return close_session(mut call.session, .Lost, mut call.actions)
+        return close_session(mut call.session, .Lost { cause: .NoUdp }, mut call.actions)
     }
     call.discovery = .Some(Discovery { ssrc, attempts, retry_at: now + DISCOVERY_RETRY_MS })
     send_datagram(call, discovery_request(ssrc))

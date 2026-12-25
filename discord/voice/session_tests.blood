@@ -76,7 +76,7 @@ test "a dropped connection resumes and never selects the protocol twice" {
     provide { SeededRandom } {
         let session = selected()?
         let out: Vec<Action> = []
-        socket_lost(mut session, .Some(4015), 100, mut out)
+        socket_lost(mut session, .Dropped { code: .Some(4015) }, 100, mut out)
         out.clear()
         socket_opened(mut session, mut out)
         assert visible(out) == [
@@ -93,7 +93,7 @@ test "an address found while the connection is down is sent once it is back" {
         let out: Vec<Action> = []
         socket_opened(mut session, mut out)
         receive_text(mut session, READY, 0, mut out)
-        socket_lost(mut session, .None, 0, mut out)
+        socket_lost(mut session, .Dropped { code: .None }, 0, mut out)
         out.clear()
         discovered(mut session, "203.0.113.9", 6000, mut out)
         assert out.is_empty()
@@ -108,13 +108,13 @@ test "close codes end the call or lead to a new try, as Discord documents them" 
             (4004, .AuthenticationFailed), (4006, .SessionExpired), (4009, .SessionExpired), (4011, .SessionExpired),
             (4014, .Disconnected), (4021, .Disconnected), (4022, .Disconnected), (4017, .Refused { code: 4017 }),
         ]
-        for (code, reason) in ends {
+        for (code, reason) in move ends {
             let session = selected()?
             let out: Vec<Action> = []
-            socket_lost(mut session, .Some(code), 0, mut out)
+            socket_lost(mut session, .Dropped { code: .Some(code) }, 0, mut out)
             assert out == [Action.Close(reason)]
             assert next_tick(session) == std.u64.MAX
-            socket_lost(mut session, .None, 0, mut out)
+            socket_lost(mut session, .Dropped { code: .None }, 0, mut out)
             assert out.len() == 1
         }
         // Tries come after 0, 1, 2, 4 and 8 seconds, and then the call is lost.
@@ -123,12 +123,13 @@ test "close codes end the call or lead to a new try, as Discord documents them" 
         let reason: Option<CloseReason> = .None
         while reason is .None {
             let out: Vec<Action> = []
-            socket_lost(mut session, .None, 0, mut out)
+            // The last failure is the one to report.
+            socket_lost(mut session, if waits.len() < 5 { .Dropped { code: .None } } else { .Unreachable }, 0, mut out)
             for action in out {
-                match action { .Reconnect { at } => waits.push(at), .Close(why) => reason = .Some(why), _ => () }
+                match action { .Reconnect { at } => waits.push(at), .Close(why) => reason = .Some(why.clone()), _ => () }
             }
         }
-        assert waits == [0, 1_000, 2_000, 4_000, 8_000] && reason == .Some(.Lost)
+        assert waits == [0, 1_000, 2_000, 4_000, 8_000] && reason == .Some(.Lost { cause: .Unreachable })
     }
 }
 
@@ -346,7 +347,7 @@ test "what a client says about talking reaches the gateway across a reconnect" {
     provide { SeededRandom } {
         let call = in_call()?
         let out: Vec<Action> = []
-        socket_lost(mut call.session, .None, 0, mut out)
+        socket_lost(mut call.session, .Dropped { code: .None }, 0, mut out)
         // Audio from a client that never said it talks would end the session, so the first has to wait.
         assert !can_send(call.session)
         out.clear()
@@ -356,7 +357,7 @@ test "what a client says about talking reaches the gateway across a reconnect" {
         assert visible(told(mut call.session, r#"{"op":9,"d":null}"#, 10)) == [speaking]
         assert can_send(call.session)
         // Once it said so, audio goes on while the connection is down, and so does its end.
-        socket_lost(mut call.session, .None, 20, mut out)
+        socket_lost(mut call.session, .Dropped { code: .None }, 20, mut out)
         assert can_send(call.session)
         set_speaking(mut call.session, false, mut out)
         let resumed = visible(told(mut call.session, r#"{"op":9,"d":null}"#, 30))
