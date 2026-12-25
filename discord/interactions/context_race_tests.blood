@@ -43,6 +43,7 @@ priv fn show(mut s: Screen, request: discord.rest.Request) -> bool {
         return true
     }
     if !s.acknowledged { return false }
+    if request.route.starts_with("GET") { return s.original != "" }
     if request.route.starts_with("DELETE") {
         s.thinking = false
         s.original = ""

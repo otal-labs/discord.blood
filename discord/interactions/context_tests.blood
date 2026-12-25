@@ -172,3 +172,12 @@ test "an edit replaces the files, also with none" {
         }
     }
 }
+
+test "a follow-up without an answer before it is the answer, and returns the message" {
+    provide { discord.testing.Offline } {
+        discord.RestStub.reply("POST /interactions/{interaction_id}/{interaction_token}/callback", 200, r#"{"interaction":{"id":"1"},"resource":{"type":4,"message":{"id":"42"}}}"#)
+        let ctx = discord.Context.new(discord.Interaction { token: discord.Secret.new("made-up-token") })
+        assert ctx.follow_up("hi")?.id.value == 42
+        assert discord.RestStub.requests()[0].path.ends_with("?with_response=true") && discord.RestStub.requests().len() == 1
+    }
+}

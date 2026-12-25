@@ -110,18 +110,23 @@ pub fn Context.edit(ctx: Context, text: str, options: Reply = Reply {}) needs { 
 
 /// Sends one more message, and returns it. Without an answer yet, this is the answer.
 pub fn Context.follow_up(ctx: Context, text: str, options: Reply = Reply {}) -> Message needs { Rest } fails { Error } {
-    let sent: Option<Message> = ctx.in_turn() { stage =>
-        if stage == UNANSWERED {
-            let data = interactions.message(text, options)
-            ctx.send_callback(.CreateMessage(CreateMessageInteractionCallbackRequest { type: .ChannelMessageWithSource, data: .Some(move data) }), options.files)?
-            (Option<Message>.None, ANSWERED)
-        } else { (.Some(ctx.send_follow_up(text, options)?), ANSWERED) }
+    ctx.in_turn() { stage =>
+        (if stage == UNANSWERED { ctx.send_first(text, options)? } else { ctx.send_follow_up(text, options)? }, ANSWERED)
     }
-    match move sent { .Some(message) => message, .None => ctx.answer_message()? }
 }
 
 priv fn Context.send_callback(ctx: Context, callback: InteractionCallbackRequest, files: Vec<rest.File>) needs { Rest } fails { Error } {
     let _ = rest.create_interaction_response(ctx.interaction.id, ctx.interaction.token.expose(), callback, files: files.clone())?
+}
+
+/// Sends the first answer, and has Discord return the message with it. A second request for it could find it changed.
+priv fn Context.send_first(ctx: Context, text: str, options: Reply) -> Message needs { Rest } fails { Error } {
+    let callback = InteractionCallbackRequest.CreateMessage(CreateMessageInteractionCallbackRequest {
+        type: .ChannelMessageWithSource, data: .Some(interactions.message(text, options)),
+    })
+    let sent = rest.create_interaction_response(ctx.interaction.id, ctx.interaction.token.expose(), callback, with_response: .Some(true), files: options.files.clone())?
+    if sent is .Some(answer) { if answer.resource is .Some(what) { if what.view() is .CreateMessage(made) { return made.message.clone() } } }
+    std.Default.default()
 }
 
 priv fn Context.send_update(ctx: Context, text: str, options: Reply) needs { Rest } fails { Error } {
