@@ -1,0 +1,57 @@
+namespace discord
+
+priv fn event_of(name: str, data: str) -> Event fails { std.json.Bad } {
+    Event.decode(gateway.Envelope.parse("{\"t\":\"$name\",\"s\":1,\"op\":0,\"d\":$data}")?)?
+}
+
+test "every event name leads to its own variant" {
+    for name in gateway.EVENT_NAMES {
+        if name == "UNKNOWN" { continue }
+        // MESSAGE_CREATE is Event.MessageCreate.
+        let want = "Event."
+        for word in name.split("_") {
+            want.push(word[..1])
+            want.push(word[1..].lower())
+        }
+        let shown = "${event_of(name, "{}")?}"
+        std.test.assert_eq("variant of $name", shown.split(" ")[0], want)
+    }
+}
+
+test "events that share one object with a guild ID keep both parts" {
+    let .MessageCreate(e) = event_of("MESSAGE_CREATE", r#"{"id":"7","channel_id":"5","guild_id":"9","content":"hi","author":{"id":"3","username":"alice"},"member":{"nick":"Al","roles":["4"]},"type":0}"#)? else { fail std.NotFound {} }
+    assert e.message.id.value == 7 && e.message.content == "hi" && e.message.author.username == "alice"
+    assert e.guild_id == .Some(Snowflake.new(9)) && e.member is .Some(member) && member.nick == .Some("Al")
+
+    let .GuildCreate(g) = event_of("GUILD_CREATE", r#"{"id":"9","name":"Acme","large":true,"member_count":2,"members":[{"user":{"id":"3"},"roles":[]}],"channels":[{"id":"5","type":0,"name":"general"}],"voice_states":[{"user_id":"3","channel_id":"6"}]}"#)? else { fail std.NotFound {} }
+    assert g.guild.name == "Acme" && g.large && g.members.len() == 1 && g.voice_states[0].user_id.value == 3
+    assert g.channels[0] is .GuildChannel(channel) && channel.name == "general"
+
+    let .IntegrationCreate(i) = event_of("INTEGRATION_CREATE", r#"{"id":"1","guild_id":"9","type":"discord","name":"Acme bot"}"#)? else { fail std.NotFound {} }
+    assert i.guild_id.value == 9 && i.integration is .Discord(bot) && bot.name == .Some("Acme bot")
+}
+
+test "a guild that's down is told from one the bot has left" {
+    assert event_of("GUILD_DELETE", "{\"id\":\"9\",\"unavailable\":true}")? is .GuildDelete(gone) && gone.unavailable
+    assert event_of("GUILD_DELETE", "{\"id\":\"9\"}")? is .GuildDelete(gone) && !gone.unavailable
+    assert event_of("GUILD_CREATE", "{\"id\":\"9\",\"unavailable\":true}")? is .GuildCreate(g) && g.unavailable && g.guild.id.value == 9
+}
+
+test "nulls the docs allow are read as missing" {
+    assert event_of("GUILD_MEMBER_UPDATE", r#"{"guild_id":"9","user":{"id":"3"},"roles":[],"nick":null,"joined_at":null,"premium_since":null}"#)? is .GuildMemberUpdate(_)
+    assert event_of("CHANNEL_PINS_UPDATE", r#"{"channel_id":"5","last_pin_timestamp":null}"#)? is .ChannelPinsUpdate(_)
+    assert event_of("VOICE_SERVER_UPDATE", r#"{"token":"x","guild_id":"9","endpoint":null}"#)? is .VoiceServerUpdate(_)
+    assert event_of("VOICE_CHANNEL_EFFECT_SEND", r#"{"channel_id":"5","guild_id":"9","user_id":"3","emoji":null,"animation_type":null,"sound_id":42}"#)? is .VoiceChannelEffectSend(effect) && effect.sound_id == .Some(Snowflake.new(42))
+}
+
+test "an unknown event, or one with data that doesn't fit, arrives as raw JSON" {
+    assert event_of("BRAND_NEW", "{\"a\":[1]}")? == .Unknown { name: "BRAND_NEW", data: RawJson { text: "{\"a\":[1]}" } }
+    assert event_of("TYPING_START", "{\"user_id\":{}}")? == .Unknown { name: "TYPING_START", data: RawJson { text: "{\"user_id\":{}}" } }
+    let broken: Result<Event, std.json.Bad> = try event_of("BRAND_NEW", "{\"a\":")
+    assert broken.is_err()
+}
+
+test "a voice token doesn't show in a printed event" {
+    let shown = "${event_of("VOICE_SERVER_UPDATE", "{\"token\":\"made-up-secret\",\"guild_id\":\"9\"}")?}"
+    assert !shown.contains("made-up-secret") && shown.contains("guild_id: 9")
+}

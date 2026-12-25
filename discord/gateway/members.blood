@@ -1,0 +1,61 @@
+namespace discord.gateway
+
+/// Sends the request and gathers its chunks. They're decoded here, on the caller's task, not on the shard's.
+priv fn fetch_members(fleet: Fleet, query: MemberQuery) -> Vec<discord.GuildMember>
+    needs { std.sys.Clock } fails { CommandTooLong, NoSuchShard, MembersError } {
+    let nonce = fleet.shared.with { mut s =>
+        s.next_nonce += 1
+        "m${s.next_nonce}"
+    }
+    fleet.shared.with { mut s => s.waits.push(MembersWait { nonce: nonce.clone() }) }
+    let _ = fleet.waiting.fetch_add(1, .Release)
+    defer stop_waiting(fleet, nonce)
+    queue_command(fleet, .RequestMembers(MemberQuery { nonce: nonce.clone(), ..query.clone() }))?
+
+    let members: Vec<discord.GuildMember> = []
+    let chunks: u64 = 0
+    let quiet_since = now_ms()
+    loop {
+        let (fresh, rate_limited): (Vec<Vec<u8>>, Option<u64>) = fleet.shared.with { mut s =>
+            match (s.waits.find_index { w => w.nonce == nonce }) {
+                .Some(i) => (std.mem.take(mut s.waits[i].fresh), s.waits[i].rate_limited_ms),
+                .None => (Vec.new<Vec<u8>>(), Option<u64>.None),
+            }
+        }
+        if rate_limited is .Some(retry_after_ms) { fail MembersError.RateLimited { retry_after_ms } }
+        for text in fresh {
+            quiet_since = now_ms()
+            chunks += 1
+            let chunk: Result<discord.GuildMembersChunk, std.json.Bad> = try { Envelope.parse(text)?.decode()? }
+            // A chunk that can't be read still counts, or the caller would wait for it forever.
+            let .Ok(chunk) = move chunk else { continue }
+            members.append_move(move chunk.members)
+            if chunks >= chunk.chunk_count { return members }
+        }
+        if fleet.stopping.load(.Acquire) != RUNNING { fail MembersError.Stopped }
+        if now_ms() - quiet_since > MEMBERS_TIMEOUT_MS { fail MembersError.TimedOut }
+        // The answer takes a round trip to Discord, so a few milliseconds more don't matter.
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+priv fn stop_waiting(fleet: Fleet, nonce: str) {
+    fleet.shared.with { mut s => s.waits.retain { w => w.nonce != nonce } }
+    let _ = fleet.waiting.fetch_sub(1, .Release)
+}
+
+@derive(std.Json)
+priv struct NonceOnly { nonce: str = "" }
+
+/// Gives a copy of an answer to the caller that asked for it.
+priv fn answer_members(fleet: Fleet, env: Envelope, text: [u8]) {
+    if env.kind == .RateLimited {
+        let limited: discord.RateLimited = env.decode() catch { std.json.Bad { .. } => return }
+        let retry_ms = (std.num.clamp(limited.retry_after, 0.0, 86_400.0) * 1000.0).to_u64()
+        let .Some(nonce) = limited.meta.nonce else { return }
+        fleet.shared.with { mut s => for w in mut s.waits { if w.nonce == nonce { w.rate_limited_ms = .Some(retry_ms) } } }
+    } else if env.kind == .GuildMembersChunk {
+        let got: NonceOnly = env.decode() catch { std.json.Bad { .. } => return }
+        fleet.shared.with { mut s => for w in mut s.waits { if w.nonce == got.nonce { w.fresh.push(text.to_vec()) } } }
+    }
+}

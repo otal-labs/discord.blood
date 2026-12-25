@@ -1,0 +1,52 @@
+namespace discord
+
+/// Sends requests to Discord. The functions in `discord.rest` use it, such as `discord.rest.create_message`.
+/// `Rest.Live` is the real one, and `Rest.Stub` is for a bot's own tests.
+pub shareable service Rest {
+    /// Waits for the rate limits, sends the request, and answers if it worked.
+    fn execute(request: discord.rest.Request) -> discord.rest.Response fails { Error }
+}
+
+/// Talks to Discord over `http.Client`, which keeps its connections open. Requests can run at the same time: those
+/// that would go over a limit wait their turn. It retries after a 429 or, where doing it twice does no harm, after
+/// a lost connection or an error on Discord's side.
+pub layer Rest.Live(move config: discord.rest.Config): Rest needs { http.Client, std.sys.Clock } {
+    let line: std.sync.Mutex<discord.rest.Line> = discord.rest.open_line(config)
+    defer discord.rest.close_line(move line)
+
+    fn execute(request: discord.rest.Request) -> discord.rest.Response fails { Error } {
+        discord.rest.send(line, config, request)?
+    }
+}
+
+/// Steers `Rest.Stub` in a test.
+pub service RestStub {
+    /// Answers this route from now on, such as `"GET /guilds/{guild_id}"`. A status of 400 or more is an error.
+    fn reply(route: str, status: u16, body: str)
+    /// Every request so far, the oldest first.
+    fn requests() -> Vec<discord.rest.Request>
+}
+
+/// Answers without a network and keeps the requests. A route without a `reply` gets `{}`, which every object can
+/// be read from.
+pub layer Rest.Stub: Rest, RestStub {
+    let seen: std.sync.Mutex<StubState> = std.sync.Mutex.new(StubState {})
+    defer drop_stub(move seen)
+
+    fn execute(request: discord.rest.Request) -> discord.rest.Response fails { Error } {
+        let (status, body) = seen.with { mut state =>
+            state.requests.push(request.clone())
+            state.replies.lookup_str(request.route) ?? (200u16, "{}")
+        }
+        if status >= 400 { fail Error.Api(ApiError.from_body(status, request.route, body)) }
+        discord.rest.Response { status, body: std.bytes.of_str(body) }
+    }
+    fn reply(route: str, status: u16, body: str) {
+        seen.with { mut state => state.replies.insert(route.clone(), (status, body.clone())) }
+    }
+    fn requests() -> Vec<discord.rest.Request> { seen.with { mut state => state.requests.clone() } }
+}
+
+priv struct StubState { requests: Vec<discord.rest.Request> = [], replies: Map<str, (u16, str)> = Map.new() }
+
+priv fn drop_stub(move seen: std.sync.Mutex<StubState>) { let _ = seen.into_inner() }

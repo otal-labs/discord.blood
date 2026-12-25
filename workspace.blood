@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.23",
-    members: ["discord"],
+    members: ["discord", "tools/gen"],
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] },
         Grant { via: ["http", "tls"], caps: [.Fs] },

@@ -1,0 +1,25 @@
+namespace discord.gateway
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Compression { None, Zstd }
+
+/// The largest message a shard accepts, compressed or not. A guild with 75k members' worth of data stays far below.
+pub const MAX_MESSAGE_BYTES: u64 = 67_108_864
+
+/// Undoes `compress=zstd-stream`: one stream per connection, with each WebSocket message holding one gateway message.
+pub struct Inflater { priv decoder: std.compress.zstd.Decoder }
+
+/// The message can't be unpacked, and neither can any after it on the same connection.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct BrokenStream {}
+
+pub fn Inflater.new() -> Inflater {
+    Inflater { decoder: std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: std.u64.MAX }) }
+}
+
+pub fn Inflater.unpack(mut i: Inflater, packed: [u8]) -> Vec<u8> fails { BrokenStream } {
+    let out = Vec.with_capacity<u8>(packed.len() * 4)
+    let (_, produced) = i.decoder.push_bounded(packed, MAX_MESSAGE_BYTES, mut out) catch { _ => fail BrokenStream {} }
+    if produced >= MAX_MESSAGE_BYTES { fail BrokenStream {} }
+    out
+}

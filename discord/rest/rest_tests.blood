@@ -1,0 +1,78 @@
+namespace discord.rest
+
+priv const ALICE: discord.Snowflake = discord.Snowflake { value: 80351110224678912 }
+priv const CHANNEL: discord.Snowflake = discord.Snowflake { value: 290926798999357250 }
+
+test "a message goes out as JSON, and the answer is read" {
+    provide { discord.Rest.Stub } {
+        discord.RestStub.reply("POST /channels/{channel_id}/messages", 200, "{\"id\":\"1\",\"content\":\"hi\"}")
+        let message = create_message(CHANNEL, discord.MessageCreateRequest { content: .Some("hi") })?
+        assert message.content == "hi"
+        let sent = discord.RestStub.requests()
+        assert sent.len() == 1 && sent[0].path == "/channels/290926798999357250/messages"
+        assert sent[0].body == .Json("{\"content\":\"hi\"}")
+    }
+}
+
+test "a message with files is a form with the JSON in it" {
+    provide { discord.Rest.Stub } {
+        let plan = File { name: "plan.txt", data: std.bytes.of_str("one") }
+        let _ = create_message(CHANNEL, discord.MessageCreateRequest { content: .Some("see") }, files: [move plan])?
+        let sent = discord.RestStub.requests()
+        let body: discord.MessageCreateRequest = sent[0].json()?
+        assert body.content == .Some("see")
+        let .Form(parts) = sent[0].body else { fail std.NotFound {} }
+        let .File { name, file } = parts[1] else { fail std.NotFound {} }
+        assert name == "files[0]" && file.name == "plan.txt"
+    }
+}
+
+test "a query has only what is set, with lists the way each endpoint takes them" {
+    provide { discord.Rest.Stub } {
+        let _ = list_messages(CHANNEL, before: .Some(ALICE), limit: .Some(50)) ?? []
+        let _ = guild_search(ALICE, content: .Some("a b&c"), author_id: [ALICE, CHANNEL], sort_by: .Some(.Timestamp))?
+        let _ = get_entitlements(ALICE, sku_ids: [ALICE, CHANNEL]) ?? []
+        let paths = [request.path.clone() for request in discord.RestStub.requests()]
+        assert paths[0] == "/channels/$CHANNEL/messages?before=$ALICE&limit=50"
+        assert paths[1] == "/guilds/$ALICE/messages/search?sort_by=timestamp&content=a%20b%26c&author_id=$ALICE&author_id=$CHANNEL"
+        assert paths[2] == "/applications/$ALICE/entitlements?sku_ids=$ALICE%2C$CHANNEL"
+    }
+}
+
+test "text in a path is escaped, so it can't lead to another endpoint" {
+    provide { discord.Rest.Stub } {
+        add_my_message_reaction(CHANNEL, ALICE, "👍")?
+        let _ = invite_resolve("../users/@me?x")?
+        let paths = [request.path.clone() for request in discord.RestStub.requests()]
+        assert paths[0] == "/channels/$CHANNEL/messages/$ALICE/reactions/%F0%9F%91%8D/@me"
+        assert paths[1] == "/invites/..%2Fusers%2F%40me%3Fx"
+    }
+}
+
+test "a refusal says what is wrong with which field" {
+    provide { discord.Rest.Stub } {
+        let body = r#"{"code":50035,"message":"Invalid Form Body","errors":{"embeds":{"0":{"title":{"_errors":[{"code":"BASE_TYPE_MAX_LENGTH","message":"Too long."}]}}},"_errors":[{"code":"X","message":"All of it."}]}}"#
+        discord.RestStub.reply("POST /channels/{channel_id}/messages", 400, body)
+        let result = try create_message(CHANNEL, discord.MessageCreateRequest {})
+        let .Err(.Api(error)) = result else { fail std.NotFound {} }
+        assert error.status == 400 && error.code == 50035 && error.route == "POST /channels/{channel_id}/messages"
+        assert error.fields == [
+            discord.FieldError { path: "embeds[0].title", code: "BASE_TYPE_MAX_LENGTH", message: "Too long." },
+            discord.FieldError { path: "", code: "X", message: "All of it." },
+        ]
+    }
+}
+
+test "a search tells results from an index that isn't ready" {
+    provide { discord.Rest.Stub } {
+        discord.RestStub.reply("GET /guilds/{guild_id}/messages/search", 202, "{\"retry_after\":2}")
+        assert guild_search(ALICE)? is .NotReady
+    }
+}
+
+test "a form ends each part with a boundary that isn't in any of them, and a file name can't add a header" {
+    let file = File { name: "a\"\r\nX: y.txt", data: std.bytes.of_str("--discord.blood.boundary--") }
+    let (body, content_type) = encode_form([.Text { name: "name", value: "hi" }, .File { name: "file", file }])
+    assert content_type == "multipart/form-data; boundary=discord.blood.boundary.0"
+    assert body.to_str()? == "--discord.blood.boundary.0\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nhi\r\n--discord.blood.boundary.0\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a%22%0D%0AX: y.txt\"\r\nContent-Type: application/octet-stream\r\n\r\n--discord.blood.boundary--\r\n--discord.blood.boundary.0--\r\n"
+}
