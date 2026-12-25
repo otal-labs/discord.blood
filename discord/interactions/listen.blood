@@ -27,6 +27,12 @@ priv fn count_handlers(others: u64) -> u64 needs { discord.Settings, std.tasks.T
     handlers
 }
 
+/// Has to come before the handlers' threads start: a thread takes over which signals are blocked, and one that doesn't
+/// block them lets Ctrl-C end the process at once.
+pub fn watch_signals() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { discord.Error } {
+    std.sys.Signals.open([.Int, .Term]) catch { std.sys.IoError { kind, .. } => fail no_signals(kind) }
+}
+
 pub fn listen() needs { Queue, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
     let _ = discord.gateway.run({ event => Queue.push(event.clone()) }) catch {
         discord.gateway.RunError.Refused(why) => fail refused(why),

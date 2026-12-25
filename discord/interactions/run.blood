@@ -9,6 +9,7 @@ pub fn run<C: Commands>(handler: (Update<C>) -> Result<(), Error> from { handler
     needs { Rest, Settings, interactions.Queue, gateway.Client, gateway.Runner, std.Log, std.sys.Signals, std.tasks.Tasks } fails { Error } {
     let shape = gateway.Runner.shape()
     let handlers = interactions.prepare<C>(shape.shards + shape.workers)?
+    let signals = interactions.watch_signals()?
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..handlers {
@@ -16,6 +17,8 @@ pub fn run<C: Commands>(handler: (Update<C>) -> Result<(), Error> from { handler
         }
         let outcome: Result<(), Error> = try interactions.listen()
         interactions.Queue.end()
+        // From here on a second Ctrl-C ends the process, should a handler never finish.
+        signals.close() ?? ()
         running.drain_with { move task => task.join_ok() }
         outcome
     }
@@ -29,6 +32,7 @@ pub fn run_with_cache<C: Commands>(handler: (Update<C>) -> Result<(), Error> fro
     // The same as `run`, because `std.sys.Signals` can't go through a closure.
     let shape = gateway.Runner.shape()
     let handlers = interactions.prepare<C>(shape.shards + shape.workers)?
+    let signals = interactions.watch_signals()?
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..handlers {
@@ -36,6 +40,8 @@ pub fn run_with_cache<C: Commands>(handler: (Update<C>) -> Result<(), Error> fro
         }
         let outcome: Result<(), Error> = try interactions.listen_with_cache()
         interactions.Queue.end()
+        // From here on a second Ctrl-C ends the process, should a handler never finish.
+        signals.close() ?? ()
         running.drain_with { move task => task.join_ok() }
         outcome
     }
@@ -50,13 +56,16 @@ pub fn run_with_cache<C: Commands>(handler: (Update<C>) -> Result<(), Error> fro
 pub fn serve<C: Commands>(port: u16, handler: (Update<C>) -> Result<(), Error> from { handler })
     needs { Rest, Settings, interactions.Queue, http.App, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { Error } {
     let handlers = interactions.prepare<C>(1)?
+    let signals = interactions.watch_signals()?
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..handlers {
             running.push_linear(fork { while interactions.Queue.next() is .Some(event) { handle<C>(move event, handler) } })
         }
-        let outcome: Result<(), Error> = try interactions.listen_http(port, Settings.read().public)
+        let outcome: Result<(), Error> = try interactions.listen_http(port, Settings.read().public, signals)
         interactions.Queue.end()
+        // From here on a second Ctrl-C ends the process, should a handler never finish.
+        signals.close() ?? ()
         running.drain_with { move task => task.join_ok() }
         outcome
     }
