@@ -285,6 +285,21 @@ test "a silent user's old keys are gone soon after the epoch, and all keys once 
     }
 }
 
+test "somebody who left before the commit arrives is not let into the group" {
+    provide { SeededRandom } {
+        let call = in_call()?
+        propose_user(mut call, 3000, 1, 0)?
+        let _ = told(mut call.session, r#"{"op":13,"d":{"user_id":"3000"}}"#, 0)
+        // No new commit goes out for them either.
+        let commits = call.session.dave.commits.len()
+        propose_user(mut call, 3001, 1, 0)?
+        assert call.session.dave.commits.len() == commits
+        assert visible(announce_commit(mut call, 6, 0))[0] == r#"{"op":31,"d":{"transition_id":6}}"#
+        assert !is_established(call.session.dave)
+        assert call.session.dave.openers.find_index({ keys => keys.user == 3000 }) is .None
+    }
+}
+
 /// A session, and the voice gateway's key for its group.
 struct Call { session: Session, gateway: mls.KeyPair }
 

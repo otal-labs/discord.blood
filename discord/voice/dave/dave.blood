@@ -225,7 +225,8 @@ priv fn receive_proposals(mut dave: Dave, payload: [u8], mut out: Vec<Action>) n
         }
         for id in revoked { dave.proposals.retain { queued => !std.bytes.eq(queued.id, id) } }
     }
-    if dave.proposals.is_empty() { return }
+    // Until the gateway revokes the proposal for somebody who has left, there is nothing to commit to.
+    if dave.proposals.is_empty() || !is_queue_welcome(dave)? { return }
     let .Some(base) = dave.group else { return }
     let commit = base.commit(dave.proposals, dave.signer)?
     let message = commit.message.clone()
@@ -243,11 +244,20 @@ priv fn user_of(identity: [u8]) -> u64 fails { mls.Error } {
     std.bytes.load_u64_be(identity, 0)
 }
 
+/// Whether everyone the queued proposals add is still in the call. They were when they were proposed.
+priv fn is_queue_welcome(dave: Dave) -> bool fails { mls.Error } {
+    for queued in dave.proposals {
+        if queued.change is .Add(package) { if !dave.users.contains(user_of(package.leaf.identity)?) { return false } }
+    }
+    true
+}
+
 /// Moves to the epoch a commit starts. Returns false for a commit that isn't meant for this
 /// client, such as one that crosses its reset.
 priv fn receive_commit(mut dave: Dave, message: [u8]) -> bool fails { mls.Error } {
     let .Some(group) = dave.group else { return false }
     if dave.proposals.is_empty() && group.epoch() == 0 { return false }
+    if !is_queue_welcome(dave)? { fail mls.Error.NotMember }
     let next = match dave.commits.find_index({ own => std.bytes.eq(own.message, message) }) {
         .Some(i) => {
             let own = dave.commits.swap_remove(i) catch { std.NotFound {} => return false }
