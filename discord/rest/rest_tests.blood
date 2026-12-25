@@ -127,5 +127,6 @@ test "OAuth2 sends the application's secret in a form, and never the bot's token
         discord.RestStub.reply("POST /oauth2/token", 400, "{\"error\":\"authorization_pending\"}")
         let .Err(.Api(waiting)) = (try exchange_device_code(client, discord.Secret.new("d"))) else { fail std.NotFound {} }
         assert waiting.message == "authorization_pending"
+        assert discord.ApiError.from_body(400, "", "{\"message\":\"Invalid code\",\"error\":\"x\"}").message == "Invalid code"
     }
 }

@@ -152,13 +152,20 @@ test "a cancelled request lets the next one go" {
     assert l.wake.contains(second.id) && l.poll(mut second, 0) == .Send
 }
 
-test "a request without a reply doesn't block its bucket" {
+test "a request without a reply doesn't block its bucket, but counts" {
     let l = Limiter.new(50)
     let first = l.enter("GET /a", Major {}, true, 0)
     assert l.poll(mut first, 0) == .Send
     l.finish(first, Reply {}, 100)
     let second = l.enter("GET /a", Major {}, true, 100)
     assert l.poll(mut second, 100) == .Send
+    l.finish(second, Reply { status: 200, bucket: "a", limit: 2, remaining: 1, reset_after_ms: 1000 }, 110)
+    let third = l.enter("GET /a", Major {}, true, 110)
+    assert l.poll(mut third, 110) == .Send
+    // Discord may have counted it before the connection broke.
+    l.finish(third, Reply {}, 120)
+    let fourth = l.enter("GET /a", Major {}, true, 120)
+    assert l.poll(mut fourth, 120) == .Wait(.Some(1110))
 }
 
 test "interactions, each with a lane of its own, don't pile up" {

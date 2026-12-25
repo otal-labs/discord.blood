@@ -8,12 +8,15 @@ priv struct Seen { path: str, body: str, authorization: str, agent: str, reason:
 priv shareable service FakeLog {
     fn refused() -> u64
     fn seen() -> Vec<Seen>
+    /// Waits for the first request to an endpoint that is closed for ten minutes.
+    fn wait_for_closed()
     fn stop()
     fn is_stopped() -> bool
 }
 
 priv layer FakeDiscord: http.App, FakeLog needs { std.sys.Clock } {
     let state: std.sync.Mutex<Fake> = std.sync.Mutex.new(Fake {})
+    let closed: std.sync.WaitFlag = std.sync.WaitFlag.new()
     defer drop_fake(move state)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -31,10 +34,12 @@ priv layer FakeDiscord: http.App, FakeLog needs { std.sys.Clock } {
     }
     fn handle(mut req: http.Request) -> http.Response {
         let now = now_ms()
+        if req.route_id == 8 { closed.notify_all() }
         state.with { mut fake => fake.answer(req, now) }
     }
     fn refused() -> u64 { state.with { mut fake => fake.refused } }
     fn seen() -> Vec<Seen> { state.with { mut fake => fake.seen.clone() } }
+    fn wait_for_closed() { let _ = closed.wait_timeout(10_000_000_000) }
     fn stop() { state.with { mut fake => fake.stopped = true } }
     fn is_stopped() -> bool { state.with { mut fake => fake.stopped } }
 }
@@ -148,11 +153,14 @@ test "the client retries what is safe, waits after a 429, and stops when the tok
                 assert FakeLog.seen().any({ seen => seen.reason == "spam%20%26%20m%C3%A1s" })
 
                 // The task doesn't have to wait the ten minutes this route is closed for.
-                let ended = try {
-                    with_timeout(std.time.millis(100)) { let _ = list_voice_regions() ?? [] }
-                    false
-                } catch { std.tasks.Timeout { .. } => true }
-                assert ended && times_seen("/voice/regions") == 1
+                scope {
+                    let token = std.tasks.scope_token()
+                    let asking = fork { try list_voice_regions() }
+                    FakeLog.wait_for_closed()
+                    token.cancel()
+                    assert asking.join_ok() is .Err(.Cancelled)
+                }
+                assert times_seen("/voice/regions") == 1
 
                 revoke_oauth2_token(OAuth2Client { id: one }, discord.Secret.new("a b&c"))?
                 assert FakeLog.seen().any({ seen => seen.body == "token=a%20b%26c&client_id=1" && seen.authorization == "" })
@@ -178,12 +186,15 @@ test "the client retries what is safe, waits after a 429, and stops when the tok
 
 priv fn times_seen(path: str) -> u64 needs { FakeLog } { FakeLog.seen().count({ seen => seen.path == path }) }
 
-test "a message goes again only if Discord can't have seen it" {
-    for (kind, tries) in [(http.RequestError.Timeout { phase: .Connect }, 4u64), (.Timeout { phase: .Header }, 1u64)] {
+test "a message goes again only if Discord can't have seen it, and 4 times at most" {
+    for (kind, tries) in [(http.RequestError.Timeout { phase: .Connect }, 4u64), (.Timeout { phase: .Header }, 1u64), (.Cancelled, 1u64)] {
         provide { std.sys.Clock.Live, http.Client.Stub(http.ClientStubConfig.empty()) } {
             http.ClientStubCtrl.set_default_reply(.Some(.Err { kind: kind.clone() }))
             let config = Config { auth: .Bot("made-up-token"), api: "https://example.com" }
-            provide { discord.Rest.Live(move config) } { assert !send_message(1) }
+            provide { discord.Rest.Live(move config) } {
+                let sent = try create_message(discord.Snowflake.new(1), discord.MessageCreateRequest {})
+                assert if kind is .Cancelled { sent is .Err(.Cancelled) } else { sent is .Err(.Transport { .. }) }
+            }
             assert http.ClientStubCtrl.request_count() == tries
         }
     }
@@ -201,4 +212,32 @@ test "each kind of token is judged only by the endpoints that take it" {
         assert judges_token(.Bot("a"), asked(path)) == by_bot && judges_token(.Bearer("a"), asked(path)) == by_user
     }
     assert !judges_token(.Bot("a"), Request { authorized: false, ..asked("/channels/1") })
+    let call = client_request(Config { auth: .Bearer("made-up-token") }, asked("/users/@me"), true)?
+    assert call.headers.get("Authorization") == .Some("Bearer made-up-token")
+}
+
+test "each guild, channel, webhook and interaction has limits of its own" {
+    let of = ["/guilds/1/roles", "/guilds/2/roles", "/channels/3/messages?limit=5", "/webhooks/4/abc", "/webhooks/4/def", "/interactions/4/ghi/callback", "/users/1"]
+    let majors: Set<Major> = Set.new()
+    for path in of { assert majors.insert(Major.of_path(path)) }
+    for (path, other) in [("/guilds/1/bans", "/guilds/1/roles"), ("/channels/3/pins", "/channels/3/messages"), ("/webhooks/4/abc/messages/9", "/webhooks/4/abc"), ("/users/1", "/users/2")] {
+        assert Major.of_path(path) == Major.of_path(other)
+    }
+}
+
+test "a 429 says in its body or its headers how long it lasts and for whom, and one without JSON is a ban" {
+    for (body, header, scope, wait_ms, is_global, is_ban) in [
+        // Rounded up, as a moment too early is another 429.
+        ("{\"retry_after\":0.0641}", "1", "user", 65u64, false, false),
+        ("{\"retry_after\":2,\"global\":true}", "2", "", 2000, true, false),
+        ("{}", "7", "global", 7000, true, false),
+        ("error code: 1015", "60", "", 60_000, false, true),
+        ("", "", "", 1000, false, true),
+    ] {
+        let response = http.ClientResponse { status: 429, headers: http.ClientHeaders.new(), body: std.bytes.of_str(body) }
+        if header != "" { response.headers.set("Retry-After", header)? }
+        if scope != "" { response.headers.set("X-RateLimit-Scope", scope)? }
+        let reply = read_limits(response)
+        assert (reply.retry_after_ms, reply.global, reply.banned) == (wait_ms, is_global, is_ban)
+    }
 }
