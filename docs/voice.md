@@ -1,3 +1,8 @@
+---
+title: Voice
+description: Playing and receiving audio.
+---
+
 # Voice
 
 Voice is a package of its own, `discord.voice`. Add it beside `discord`:
