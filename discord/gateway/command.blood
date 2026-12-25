@@ -22,9 +22,45 @@ pub struct Presence {
     pub afk: bool = false,
 }
 
-@derive(std.Copy, std.Default, std.Eq, std.Show, std.Json)
-@std.Json(rename_all: "lowercase")
-pub enum Status { Online, Dnd, Idle, Invisible, @std.Default(default) Offline }
+@derive(std.Default, std.Eq, std.Show)
+pub enum Status {
+    Online,
+    Dnd,
+    Idle,
+    /// Only for the bot itself. Others see it as offline.
+    Invisible,
+    @std.Default(default) Offline,
+    /// A value this version has no name for.
+    Unknown(str),
+}
+
+impl std.Json for Status {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put_str(mut out, mut at, match x {
+            .Online => "online",
+            .Dnd => "dnd",
+            .Idle => "idle",
+            .Invisible => "invisible",
+            .Offline => "offline",
+            .Unknown(text) => text,
+        })
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        match text {
+            "online" => .Online,
+            "dnd" => .Dnd,
+            "idle" => .Idle,
+            "invisible" => .Invisible,
+            "offline" => .Offline,
+            _ => .Unknown(text),
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Offline }
+}
 
 /// Joins, moves between or leaves (`channel_id: .None`) voice channels.
 @derive(std.Copy, std.Eq, std.Show, std.Json)

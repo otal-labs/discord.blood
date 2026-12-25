@@ -390,7 +390,7 @@ pub struct PresenceUpdate {
 }
 
 /// Where a user is online. A device that isn't is `.None`.
-@derive(std.Json, std.Default, std.Copy, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 pub struct ClientStatus {
     pub desktop: Option<gateway.Status>,
     pub mobile: Option<gateway.Status>,

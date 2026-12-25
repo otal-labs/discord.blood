@@ -55,3 +55,9 @@ test "a voice token doesn't show in a printed event" {
     let shown = "${event_of("VOICE_SERVER_UPDATE", "{\"token\":\"made-up-secret\",\"guild_id\":\"9\"}")?}"
     assert !shown.contains("made-up-secret") && shown.contains("guild_id: 9")
 }
+
+test "a status or activity this version doesn't know leaves the rest of the guild readable" {
+    let .GuildCreate(g) = event_of("GUILD_CREATE", r#"{"id":"9","name":"Acme","presences":[{"user":{"id":"3"},"status":"streaming","client_status":{"desktop":"away","watch":"online"},"activities":[{"name":"x","type":-7}]}]}"#)? else { fail std.NotFound {} }
+    assert g.guild.name == "Acme" && g.presences[0].status == .Unknown("streaming")
+    assert g.presences[0].client_status.desktop == .Some(.Unknown("away")) && g.presences[0].activities[0].kind == .Unknown(-7)
+}

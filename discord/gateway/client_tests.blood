@@ -320,7 +320,7 @@ test "a presence that waits gives way to a newer one, and holds up no other comm
         defer drop_fleet(move fleet)
         let s = ready_session(0)
         for _ in 0..5 { let _ = s.command(.UpdatePresence(Presence {}), 0)? }
-        for status in [Status.Idle, .Dnd] { queue_command(fleet, .UpdatePresence(Presence { status }))? }
+        for status in [Status.Idle, .Dnd] { queue_command(fleet, .UpdatePresence(Presence { status: status.clone() }))? }
         let ask = Command.RequestChannelInfo { guild_id: discord.Snowflake.new(9) }
         queue_command(fleet, ask)?
         assert pop_command(fleet, 0, s, 1) == .Some(ask) && pop_command(fleet, 0, s, 1).is_none()
@@ -328,5 +328,55 @@ test "a presence that waits gives way to a newer one, and holds up no other comm
         assert at >= 20_000 && at < std.u64.MAX
         assert pop_command(fleet, 0, s, at) == .Some(.UpdatePresence(Presence { status: .Dnd }))
         assert next_command_at(fleet, 0, s) == std.u64.MAX
+    }
+}
+
+/// Answers every heartbeat. Shard 0 gets ready, and after a few heartbeats an event. Shard 1 never gets ready. Returns
+/// how the bot left.
+priv fn play_one_of_two(listener: std.os.Fd) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    let peer = welcome(listener, .None, "{\"op\":10,\"d\":{\"heartbeat_interval\":100}}")?
+    defer peer.leave()
+    let is_first = peer.hear()?.contains("\"shard\":[0,2]")
+    if is_first { peer.say("{\"t\":\"READY\",\"s\":1,\"op\":0,\"d\":{\"session_id\":\"abc\",\"resume_gateway_url\":\"ws://127.0.0.1\"}}")? }
+    let beats: u64 = 0
+    loop {
+        let text = peer.hear_any()?
+        if !text.starts_with("{\"op\":1,") { return text }
+        peer.say(ACK)?
+        beats += 1
+        if is_first && beats == 5 { peer.say("{\"t\":\"TYPING_START\",\"s\":2,\"op\":0,\"d\":{\"guild_id\":\"0\"}}")? }
+    }
+}
+
+@timeout(ms: 20000)
+test "a command that waits for one shard doesn't stop another from reading" {
+    provide {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
+        std.sys.SystemProcess, std.sys.Signals.Live, std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let config = Config {
+            token: "made-up-token", intents: Intents.none(), url: "ws://127.0.0.1:$port", allow_insecure: true, compression: .None, workers: 1,
+            shard_count: 2, limits: SessionLimits { max_concurrency: 2 }, stop_on_signal: false,
+        }
+        scope {
+            let one = fork { play_one_of_two(listener) ?? "the gateway failed" }
+            let other = fork { play_one_of_two(listener) ?? "the gateway failed" }
+            provide { discord.gateway.Client.Live(move config) } {
+                let _ = run() { event =>
+                    match event {
+                        .Ready(_) => discord.gateway.Client.send(.RequestChannelInfo { guild_id: discord.Snowflake.new(1 << 22) }) ?? (),
+                        .TypingStart(_) => discord.gateway.Client.stop(false),
+                        _ => (),
+                    }
+                } ?? []
+            }
+            // A shard that has stopped reading would close with 4000, for want of an answer to its heartbeats.
+            let goodbyes = [one.join_ok(), other.join_ok()]
+            assert goodbyes == ["close 1000", "close 1000"]
+        }
     }
 }
