@@ -137,7 +137,7 @@ pub fn send(line: std.sync.Mutex<Line>, config: Config, request: Request) -> Res
                 if error is .Request { kind, .. } {
                     if kind is .Cancelled { fail .Cancelled }
                     // Discord never saw this one, so it can go again whatever it does.
-                    let unsent = kind is .Connect | .Dns
+                    let unsent = kind is .Connect | .Dns | .Timeout { phase: .Connect }
                     if unsent && tries < MAX_TRIES { again = true }
                 }
                 if !again { fail .Transport { detail: "${request.route}: $kind" } }

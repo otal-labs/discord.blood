@@ -173,3 +173,14 @@ test "the client retries what is safe, waits after a 429, and stops when the tok
 }
 
 priv fn times_seen(path: str) -> u64 needs { FakeLog } { FakeLog.seen().count({ seen => seen.path == path }) }
+
+test "a message goes again only if Discord can't have seen it" {
+    for (kind, tries) in [(http.RequestError.Timeout { phase: .Connect }, 4u64), (.Timeout { phase: .Header }, 1u64)] {
+        provide { std.sys.Clock.Live, http.Client.Stub(http.ClientStubConfig.empty()) } {
+            http.ClientStubCtrl.set_default_reply(.Some(.Err { kind: kind.clone() }))
+            let config = Config { auth: .Bot("made-up-token"), api: "https://example.com" }
+            provide { discord.Rest.Live(move config) } { assert !send_message(1) }
+            assert http.ClientStubCtrl.request_count() == tries
+        }
+    }
+}
