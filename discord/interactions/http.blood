@@ -1,0 +1,98 @@
+/// Interactions and webhook events over HTTP instead of the gateway.
+namespace discord.interactions
+
+/// How old a request may be. Without a limit, whoever has recorded one could send it again.
+pub const MAX_AGE_SECONDS: u64 = 300
+
+priv const INTERACTIONS: u32 = 1
+priv const EVENTS: u32 = 2
+
+/// Takes `POST /interactions` and `POST /events` from Discord, checks that they're from Discord, and leaves them to
+/// the handlers of `discord.serve`. `public_key` is on the app's page in the Developer Portal.
+///
+/// It answers at once, and the bot's answer goes over `Rest`, as it does for an interaction from the gateway.
+pub layer Endpoint(public_key: str): http.App needs { Queue, std.sys.Clock } fails { discord.Error } {
+    let key: [u8; 32] = read_key(public_key)?
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/interactions", INTERACTIONS)?
+        b.add(.Post, "/events", EVENTS)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        let signature = req.header("X-Signature-Ed25519") ?? ""
+        let timestamp = req.header("X-Signature-Timestamp") ?? ""
+        if !is_from_discord(key, signature, timestamp, req.body_bytes(), std.sys.Clock.wall().ns) { return http.Response.status(401) }
+        match read_request(req.route_id == EVENTS, req.body_bytes()) {
+            .Pong => http.Response.json(200, discord.PongInteractionCallbackRequest {}),
+            .Nothing => http.Response.status(204),
+            .Bad => http.Response.status(400),
+            .Handle { event, status } => http.Response.status(if Queue.push_now(move event) { status } else { 503 }),
+        }
+    }
+}
+
+priv fn read_key(public_key: str) -> [u8; 32] fails { discord.Error } {
+    let key = [0u8; 32]
+    if public_key.len() != 64 || (std.enc.hex_decode(public_key, mut key) ?? 0) != 32 {
+        fail .CannotRun { detail: "the public key has to be the 64 hexadecimal digits from the Developer Portal" }
+    }
+    key
+}
+
+/// Whether Discord signed this body at that time, and not long ago.
+pub fn is_from_discord(key: [u8; 32], signature: str, timestamp: str, body: [u8], now_ns: i64) -> bool {
+    let raw = [0u8; 64]
+    if signature.len() != 128 || (std.enc.hex_decode(signature, mut raw) ?? 0) != 64 { return false }
+    let sent: Option<u64> = try std.num.parse_u64(timestamp)
+    let .Some(sent) = sent else { return false }
+    let now = std.num.max(now_ns / 1_000_000_000, 0).to_u64()
+    if std.num.max(sent, now) - std.num.min(sent, now) > MAX_AGE_SECONDS { return false }
+    let signed = std.bytes.of_str(timestamp)
+    for byte in body { signed.push(byte) }
+    std.crypto.ed25519_verify_bytes(key, signed, raw) is .Valid
+}
+
+/// What a request asks for.
+priv enum HttpAsk {
+    /// Discord checks that the address works.
+    Pong,
+    Nothing,
+    Bad,
+    /// Hand `event` to a handler, and answer with `status`.
+    Handle { event: discord.Event, status: u16 },
+}
+
+@derive(std.Json)
+priv struct WebhookBody { type: i64 = 0, event: Option<WebhookEvent> = .None }
+
+@derive(std.Json)
+priv struct WebhookEvent { type: str = "", data: discord.RawJson = discord.RawJson {} }
+
+priv fn read_request(is_event: bool, body: [u8]) -> HttpAsk {
+    if is_event {
+        let .Ok(hook) = (try std.json.decode_bytes<WebhookBody>(body)) else { return .Bad }
+        let .Some(sent) = hook.event else { return .Nothing }
+        // Names and data are the gateway's, as far as it has the event.
+        let text = "{\"op\":0,\"t\":${std.json.encode(sent.type)},\"d\":${sent.data.text}}"
+        return match (try { discord.Event.decode(discord.gateway.Envelope.parse(text)?)? }) { .Ok(event) => .Handle { event, status: 204 }, .Err(_) => .Bad }
+    }
+    let .Ok(interaction) = (try std.json.decode_bytes<discord.Interaction>(body)) else { return .Bad }
+    if interaction.type == .Ping { .Pong } else { .Handle { event: .InteractionCreate(interaction), status: 202 } }
+}
+
+pub fn listen_http(port: u16, public: bool) needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { discord.Error } {
+    serve_until_signal(port, public) catch {
+        std.sys.IoError { kind, .. } => fail discord.Error.CannotRun { detail: "port $port: $kind" },
+        _ => fail discord.Error.CannotRun { detail: "two routes of the app are the same" },
+    }
+}
+
+priv fn serve_until_signal(port: u16, public: bool) needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close()?
+    let listener = http.listen_on(if public { http.ANY_ADDR } else { http.LOOPBACK }, port)?
+    defer std.sys.Net.close_quiet(move listener)
+    http.serve_on_signals(listener, signals, http.ServeOptions {}, { _now => .Continue })?
+}

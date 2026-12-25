@@ -17,6 +17,8 @@ pub enum WatchKind { Click, Modal, Message, Reaction }
 /// What `discord.run` needs besides `Bot`: the events on their way to the handlers.
 pub shareable service Queue {
     fn push(move event: discord.Event)
+    /// False if there is no room.
+    fn push_now(move event: discord.Event) -> bool
     /// The next one that nobody waits for. `.None` once `end` was called and all are handled.
     fn next() -> Option<discord.Event>
     fn end()
@@ -92,9 +94,9 @@ pub fn enqueue(desk: Desk, move event: discord.Event, after: u64) {
     let _ = desk.waiting.send(Queued { event, after })
 }
 
-/// Never waits, because the caller is a handler itself: if all of them waited here, nobody would make room.
-pub fn hand_back(desk: Desk, move event: discord.Event, after: u64) {
-    let _ = desk.waiting.try_send(Queued { event, after })
+/// Returns false instead of waiting for room. A handler that waited here could wait for itself.
+pub fn enqueue_now(desk: Desk, move event: discord.Event, after: u64) -> bool {
+    desk.waiting.try_send(Queued { event, after }).is_ok()
 }
 
 /// Also ends every wait, so that a stopping bot doesn't take as long as its handlers' patience.
