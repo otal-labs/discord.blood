@@ -136,6 +136,13 @@ impl std.Default for EntitlementTenantFulfillmentStatus {
 pub enum EntitlementTypes {
     ApplicationSubscription,
     QuestReward,
+    Purchase,
+    PremiumSubscription,
+    DeveloperGift,
+    TestModePurchase,
+    FreePurchase,
+    UserGift,
+    PremiumPurchase,
     /// A value this version has no name for.
     Unknown(i64),
 }
@@ -144,6 +151,13 @@ pub fn EntitlementTypes.to_i64(x: EntitlementTypes) -> i64 {
     match x {
         .ApplicationSubscription => 8,
         .QuestReward => 10,
+        .Purchase => 1,
+        .PremiumSubscription => 2,
+        .DeveloperGift => 3,
+        .TestModePurchase => 4,
+        .FreePurchase => 5,
+        .UserGift => 6,
+        .PremiumPurchase => 7,
         .Unknown(value) => value,
     }
 }
@@ -152,6 +166,13 @@ pub fn EntitlementTypes.from_i64(value: i64) -> EntitlementTypes {
     match value {
         8 => .ApplicationSubscription,
         10 => .QuestReward,
+        1 => .Purchase,
+        2 => .PremiumSubscription,
+        3 => .DeveloperGift,
+        4 => .TestModePurchase,
+        5 => .FreePurchase,
+        6 => .UserGift,
+        7 => .PremiumPurchase,
         _ => .Unknown(value),
     }
 }

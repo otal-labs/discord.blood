@@ -629,6 +629,7 @@ pub enum MessageType {
     GuildIncidentReportFalseAlarm,
     PollResult,
     HdStreamingUpgraded,
+    PurchaseNotification,
     /// A value this version has no name for.
     Unknown(i64),
 }
@@ -672,6 +673,7 @@ pub fn MessageType.to_i64(x: MessageType) -> i64 {
         .GuildIncidentReportFalseAlarm => 39,
         .PollResult => 46,
         .HdStreamingUpgraded => 55,
+        .PurchaseNotification => 44,
         .Unknown(value) => value,
     }
 }
@@ -715,6 +717,7 @@ pub fn MessageType.from_i64(value: i64) -> MessageType {
         39 => .GuildIncidentReportFalseAlarm,
         46 => .PollResult,
         55 => .HdStreamingUpgraded,
+        44 => .PurchaseNotification,
         _ => .Unknown(value),
     }
 }

@@ -1,0 +1,23 @@
+namespace drift
+
+/// Members of the documentation that a type lacks on purpose.
+priv fn is_left_out(type: str, member: str) -> bool {
+    match member {
+        // Files go beside the JSON, as a parameter of the function.
+        "filesn" | "payload_json" | "file" | "target_users_file" => return true,
+        // Deprecated.
+        "default_permission" => return true,
+        _ => {},
+    }
+    match (type, member) {
+        // Deprecated: it's the header now.
+        ("PruneGuildRequest", "reason") => true,
+        // The deprecated answer that asks for a premium subscription.
+        ("InteractionCallbackTypes", "10") => true,
+        // Only in templates and invites, which have types of their own.
+        ("Guild|GuildWithCounts|MyGuild", "icon_hash" | "welcome_screen") => true,
+        // The gateway's `ThreadCreate` and interactions have these.
+        ("GuildChannel|PrivateChannel|PrivateGroupChannel|Thread", "app_permissions") => true,
+        _ => false,
+    }
+}

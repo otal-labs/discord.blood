@@ -20,6 +20,7 @@ blood check && blood lint && blood test
 | `discord/voice` | `discord.voice` | Voice connections, a separate package |
 | `tools/gen` | `gen` | Writes the generated code from `tools/gen/openapi.json` |
 | `tools/docs` | `docs` | Copies the code of the README and the guides to where `blood check` sees it |
+| `tools/drift` | `drift` | Compares the field and enum tables of Discord's documentation with our types |
 | `bench` | | Benchmarks, also of other libraries |
 
 After a change to a guide, run `blood run tools/docs && blood check`. CI does the same. Delete

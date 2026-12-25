@@ -396,6 +396,8 @@ pub struct MessageInteraction {
     @std.Json(default: true) pub type: InteractionTypes,
     pub name_localized: Option<str>,
     pub name: str = "",
+    /// Who used the command, in a guild. Without `user`
+    pub member: Option<Boxed<GuildMember>>,
     @std.Json(default: true) pub id: Snowflake,
 }
 

@@ -1,0 +1,63 @@
+namespace drift
+
+/// What the library's types have, by the type's name: the JSON names of a struct's fields, the values of an enum, and the
+/// bits of flags as `1<<3`. `inlined` are the structs whose fields stand in another's JSON.
+priv struct Types { members: Map<str, Vec<str>> = Map.new(), inlined: Map<str, Vec<str>> = Map.new() }
+
+priv fn add(mut to: Map<str, Vec<str>>, owner: str, member: str) {
+    let all = to.remove(owner) ?? []
+    all.push(member.clone())
+    to.insert(owner.clone(), move all)
+}
+
+/// All members of a type, with those of the structs inside it. `names` may be several types, as `Thread|GuildChannel`.
+priv fn members_of(types: Types, names: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for name in names.split("|") {
+        all.append_move(types.members.lookup_str(name) ?? [])
+        for inner in types.inlined.lookup_str(name) ?? [] { all.append_move(types.members.lookup_str(inner) ?? []) }
+    }
+    all
+}
+
+priv fn read_types(dir: str, mut types: Types) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for entry in std.sys.Fs.list(dir)? {
+        let path = "$dir/${entry.name}"
+        if !entry.name.contains(".") { read_types(path, mut types)? }
+        if entry.name.ends_with(".blood") && !entry.name.ends_with("_tests.blood") && entry.name != "package.blood" {
+            read_file(std.sys.Fs.read_text(path)?, mut types)
+        }
+    }
+}
+
+/// Goes by how the code of this repository is laid out, line by line.
+priv fn read_file(source: str, mut types: Types) {
+    let owner = ""
+    let is_struct = false
+    for line in source.lines() {
+        if line == "}" { owner = "" }
+        else if line.starts_with("pub struct ") && line.ends_with("{") {
+            owner = between(line, "pub struct ", " {").split("<")[0].clone()
+            is_struct = true
+        } else if line.starts_with("pub fn ") && (line.contains(".to_i64(x: ") || line.contains(".as_str(x: ")) {
+            owner = between(line, "pub fn ", ".")
+            is_struct = false
+        } else if line.starts_with("pub const ") && line.contains("bits: 1 << ") {
+            add(mut types.members, between(line, "pub const ", "."), "1<<${between(line, "1 << ", " ")}")
+        } else if owner != "" && is_struct && line.contains("pub ") && line.contains(": ") && !line.trim().starts_with("//") {
+            let type = between(line.split("pub ")[1], ": ", ",").split(" ")[0].split(">")[0].split("<")
+            let name = between(line, "pub ", ": ").replace("r#", "")
+            if line.contains("flatten: true") { add(mut types.inlined, owner, type[type.len() - 1].replace("discord.", "")) }
+            else { add(mut types.members, owner, if line.contains("rename: \"") { between(line, "rename: \"", "\"") } else { name }) }
+        } else if owner != "" && !is_struct && line.contains(" => ") {
+            add(mut types.members, owner, between(line, " => ", ",").replace("\"", ""))
+        }
+    }
+}
+
+/// The text after `from` and before the next `to`, or up to the end. `""` if there's no `from`.
+priv fn between(text: str, from: str, to: str) -> str {
+    let start = (text.find(from) catch { _ => return "" }) + from.len()
+    let end = text.find_from(to, start) ?? text.len()
+    text[start..end].clone()
+}

@@ -274,7 +274,7 @@ priv fn add_enum(mut g: Gen, name: str, schema_name: str, schema: std.json.Value
         rows.push((text(item, "title"), text(item, "description"), value.encode()))
     }
     for extra in EXTRA_VALUES {
-        if extra.schema == schema_name { rows.push((extra.title.clone(), "", "${extra.value}")) }
+        if extra.schema == schema_name { rows.push((extra.title.clone(), "", extra.value.clone())) }
     }
     for row in rows {
         let variant = camel(row.0)
