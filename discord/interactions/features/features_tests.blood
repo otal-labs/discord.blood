@@ -1,0 +1,134 @@
+/// A small bot with one feature of each kind.
+namespace discord.features_tests
+
+@derive(std.Eq, std.Show, discord.Choice)
+enum Fruit { Apple, SourCherry }
+
+@derive(discord.Commands)
+enum TagCommand {
+    /// Shows a tag
+    Show {
+        /// Which one
+        name: str,
+    },
+}
+
+/// Rolls a die
+@derive(discord.Feature)
+@discord.Feature(cooldown: 10)
+struct Roll {
+    /// How many sides
+    @discord.Feature(min: 2) sides: u64 = 6,
+}
+fn Roll.run(roll: Roll, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("1 of ${roll.sides}")? }
+
+/// Eats something
+@derive(discord.Feature)
+struct Eat {
+    /// What
+    fruit: Fruit,
+    /// How
+    @discord.Feature(autocomplete: true) how: Option<str>,
+}
+fn Eat.run(eat: Eat, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("${eat.fruit} ${eat.how ?? "raw"}")? }
+fn Eat.suggest(typing: discord.Typing, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } {
+    ctx.suggest([discord.ChoiceDefinition { name: "${typing.text}ed", value: .Text("${typing.text}ed") }])?
+}
+
+/// Keeps texts
+@derive(discord.Feature)
+struct Tag { @discord.Feature(subcommands: true) command: TagCommand }
+fn Tag.run(tag: Tag, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } {
+    match tag.command { .Show { name } => ctx.reply("tag $name")? }
+}
+
+@derive(discord.Feature)
+@discord.Feature(kind: .User)
+struct WaveAt { user: discord.User }
+fn WaveAt.run(wave: WaveAt, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("hi ${wave.user.username}")? }
+
+@derive(discord.Feature)
+@discord.Feature(kind: .Component, name: "count")
+struct Count { by: discord.Snowflake, to: u64, @discord.Feature(max_length: 10) note: str }
+fn Count.run(count: Count, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.edit("${count.to} ${count.note}")? }
+
+@derive(discord.Feature)
+@discord.Feature(form: "Feedback")
+struct Feedback {
+    /// Your name
+    name: Option<str>,
+    /// What you think
+    @discord.Feature(long: true, max_length: 500) text: str,
+    /// Your favourite
+    fruit: Fruit,
+    /// Again?
+    again: bool,
+}
+fn Feedback.run(form: Feedback, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } {
+    ctx.reply("${form.name ?? "nobody"}: ${form.text}, ${form.fruit}, ${form.again}")?
+}
+
+@derive(discord.Feature)
+@discord.Feature(job: "0 9 * * *")
+struct Daily {}
+fn Daily.run(daily: Daily, due: discord.Timestamp) needs { discord.Rest } fails { discord.Error } { say("daily $due")? }
+
+@derive(discord.Feature)
+@discord.Feature(text: "!ping", contexts: "Guild")
+struct Ping {}
+fn Ping.run(ping: Ping, message: discord.Message) needs { discord.Rest } fails { discord.Error } { let _ = message.reply("Pong!")? }
+
+@derive(discord.Feature)
+@discord.Feature(kind: .Trigger)
+struct Shout {}
+fn Shout.matches(shout: Shout, message: discord.Message) -> bool { message.content.ends_with("!!!") }
+fn Shout.run(shout: Shout, message: discord.Message) needs { discord.Rest } fails { discord.Error } { fail .Refused { why: "Not so loud." } }
+
+@derive(discord.Feature)
+@discord.Feature(reaction: "⭐")
+struct Star {}
+fn Star.added(star: Star, reaction: discord.MessageReactionAdd) needs { discord.Rest } fails { discord.Error } { say("starred by ${reaction.user_id}")? }
+fn Star.removed(star: Star, reaction: discord.MessageReactionRemove) needs { discord.Rest } fails { discord.Error } { say("star gone")? }
+
+@derive(discord.Feature)
+@discord.Feature(kind: .Events)
+struct Watch {}
+fn Watch.guild_member_add(watch: Watch, joined: discord.GuildMemberAdd) needs { discord.Rest } fails { discord.Error } { say("welcome")? }
+fn Watch.message_create(watch: Watch, message: discord.Message) fails { discord.Error } { fail .Invalid { detail: "made-up trouble" } }
+
+/// Is off
+@derive(discord.Feature)
+@discord.Feature(disabled: true)
+struct Old {}
+fn Old.run(old: Old, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("old")? }
+
+fn say(text: str) needs { discord.Rest } fails { discord.Error } {
+    let _ = discord.rest.create_message(discord.testing.CHANNEL_ID, discord.MessageCreateRequest { content: .Some(text.clone()) })?
+}
+
+@deriver(discord.features, attr_owner: discord.Feature, uses: [
+    Roll, Roll.run,
+    Eat, Eat.run, Eat.suggest,
+    Tag, Tag.run,
+    WaveAt, WaveAt.run,
+    Count, Count.run,
+    Feedback, Feedback.run,
+    Daily, Daily.run,
+    Ping, Ping.run,
+    Shout, Shout.matches, Shout.run,
+    Star, Star.added, Star.removed,
+    Watch, Watch.guild_member_add, Watch.message_create,
+    Old, Old.run,
+])
+trait Bot {}
+@derive(Bot)
+fn features(call: discord.Call) {}
+
+test "a command" {
+    provide { discord.testing.Offline } {
+        let known = discord.interactions.learn(.None) { call => Bot_for_features(call) }
+        std.test.assert_eq("n", known.features.len(), 12)
+        discord.interactions.dispatch(discord.testing.command("roll"), known) { call => Bot_for_features(call) }
+        std.test.assert_eq("replies", discord.testing.replies(), ["1 of 6"])
+    }
+}

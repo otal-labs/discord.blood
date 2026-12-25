@@ -1,0 +1,295 @@
+/// `@derive(discord.Feature)`, and the list of a bot's features.
+namespace discord.interactions
+
+/// What a feature is, where no other word in `@discord.Feature(...)` says it.
+pub enum FeatureKind {
+    /// After typing `/`. The fields are its options.
+    Slash,
+    /// In the menu of a user. It has one field: a `User` or `PrivateGuildMember`.
+    User,
+    /// In the menu of a message. It has one field: a `Message`.
+    Message,
+    /// The button that starts the app's Activity.
+    EntryPoint,
+    /// A button or select menu. The fields travel in its custom ID.
+    Component,
+    /// Messages that its function `matches` picks.
+    Trigger,
+    /// Any events. Its functions have their names, such as `guild_member_add`.
+    Events,
+}
+
+/// What `@discord.Feature(...)` can say about a struct or a field.
+pub struct FeatureAttrs {
+    pub kind: FeatureKind = .Slash,
+    /// Makes it a form with this title. The fields are its inputs, each with its doc comment above it.
+    pub form: str = "",
+    /// Makes it a job that runs by this cron line, in UTC: "0 9 * * mon-fri".
+    pub job: str = "",
+    /// Makes it an answer to messages with exactly this text.
+    pub text: str = "",
+    /// Makes it an answer to reactions with this emoji: "⭐", or "name:id" for a server's own.
+    pub reaction: str = "",
+    /// On a command, component or form: how many seconds each user waits between two uses.
+    pub cooldown: i64 = 0,
+    /// Switches it off. Nobody sees the command any more, and whoever still clicks its button is told.
+    pub disabled: bool = false,
+    /// Instead of the struct's or field's own name. Of a component or form, it's the start of the custom ID.
+    pub name: str = "",
+    /// The name in other languages, as `"de=wurf|fr=lancer"`.
+    pub names: str = "",
+    /// The description in other languages, written the same way.
+    pub descriptions: str = "",
+    /// On a command: what a member needs to see it, as `"BAN_MEMBERS KICK_MEMBERS"`. `"NONE"` is only admins.
+    pub permissions: str = "",
+    /// On a command: where it works, from `"Guild BotDm PrivateChannel"`. On `text` and `.Trigger`: `"Guild"` or `"BotDm"`.
+    pub contexts: str = "",
+    /// On a command: for which kinds of installation, from `"GuildInstall UserInstall"`.
+    pub installs: str = "",
+    /// On a command: only in channels with an age limit.
+    pub nsfw: bool = false,
+    /// On an entry point: Discord starts the Activity itself, without asking the bot.
+    pub launch: bool = false,
+    /// On a number.
+    pub min: i64 = 0,
+    pub max: i64 = 0,
+    /// On text.
+    pub min_length: i64 = 0,
+    pub max_length: i64 = 0,
+    /// On a channel: which kinds, from the variants of `discord.ChannelTypes`, as `"GuildText GuildVoice"`.
+    pub channels: str = "",
+    /// On text or a number: the function `suggest` offers values while the user types.
+    pub autocomplete: bool = false,
+    /// On a command's only field: its type is an enum with `@derive(discord.Commands)`, which has the subcommands.
+    pub subcommands: bool = false,
+    /// On a text of a form: several lines instead of one.
+    pub long: bool = false,
+    /// On a text of a form: what's there in gray until somebody types.
+    pub placeholder: str = "",
+}
+
+@derive(std.Copy, std.Eq)
+priv enum Way { Command, Component, Form, Job, Trigger, Reaction, Events }
+
+/// The keys that only make sense for some features. Ignored quietly, a cooldown on a job would look as if it worked.
+priv fn way_of(name: str, attrs: Vec<std.meta.AttrArg>) -> Way fails { std.meta.Refused } {
+    let ways: Vec<Way> = []
+    for (key, way) in [("form", Way.Form), ("job", Way.Job), ("text", Way.Trigger), ("reaction", Way.Reaction)] {
+        if !std.meta.has_attr(attrs, key)? { continue }
+        if std.meta.attr_str(attrs, key, "")? == "" { fail refuse(name, "`$key` is empty") }
+        ways.push(way)
+    }
+    if std.meta.attr_variant(attrs, "kind")? is .Some(kind) {
+        ways.push(match kind { "Component" => .Component, "Trigger" => .Trigger, "Events" => .Events, _ => .Command })
+    }
+    if ways.len() > 1 { fail refuse(name, "a feature is one thing: take one of `kind`, `form`, `job`, `text` and `reaction`") }
+    let way = ways.get(0) ?? Way.Command
+    for attr in attrs {
+        let fits = match attr.key {
+            "kind" | "form" | "job" | "text" | "reaction" | "disabled" => true,
+            "name" => way == .Command || way == .Component || way == .Form,
+            "cooldown" => way == .Command || way == .Component || way == .Form,
+            "contexts" => way == .Command || way == .Trigger,
+            "names" | "descriptions" | "permissions" | "installs" | "nsfw" | "launch" => way == .Command,
+            _ => false,
+        }
+        if !fits { fail refuse(name, "`${attr.key}` doesn't belong on ${words_for(way)}") }
+    }
+    way
+}
+
+priv fn words_for(way: Way) -> str {
+    match way {
+        .Command => "a command, but on its options",
+        .Component => "a button or menu",
+        .Form => "a form",
+        .Job => "a job",
+        .Trigger => "an answer to messages",
+        .Reaction => "an answer to reactions",
+        .Events => "a feature for events",
+    }
+}
+
+/// The start of a component's or form's custom ID.
+priv fn id_of(name: str, attrs: Vec<std.meta.AttrArg>) -> str fails { std.meta.Refused } {
+    let id = std.meta.attr_str(attrs, "name", name)?
+    if id == "" || chars(id) > 100 || id.contains(":") { fail refuse(name, "the name `$id` needs 1 to 100 characters without a colon") }
+    id
+}
+
+/// Whether an answer to messages works in a server, and whether in a direct message.
+priv fn places_of(name: str, attrs: Vec<std.meta.AttrArg>) -> (bool, bool) fails { std.meta.Refused } {
+    let found = words(std.meta.attr_str(attrs, "contexts", "Guild BotDm")?)
+    for word in found { if word != "Guild" && word != "BotDm" { fail refuse(name, "messages come from `Guild` or `BotDm`, not from `$word`") } }
+    (found.contains("Guild"), found.contains("BotDm"))
+}
+
+priv fn cooldown_of(name: str, attrs: Vec<std.meta.AttrArg>) -> u64 fails { std.meta.Refused } {
+    let seconds = std.meta.attr_int(attrs, "cooldown", 0)?
+    if seconds < 0 { fail refuse(name, "a cooldown can't be negative") }
+    seconds.to_u64()
+}
+
+/// An emoji as a reaction to a message has it: its ID, or the emoji itself.
+priv fn emoji_of(name: str, text: str) -> str fails { std.meta.Refused } {
+    let bytes: [u8] = text
+    if bytes[0] >= 0x80 || bytes[0] == '#' || bytes[0] == '*' || (bytes[0] >= '0' && bytes[0] <= '9') { return text.clone() }
+    let at = text.find(":") catch { _ => fail refuse(name, "`$text` isn't an emoji. A server's own is written as `name:id`") }
+    let id = text[at + 1..].clone()
+    let number: Option<u64> = try std.num.parse_u64(id)
+    if number.is_none() { fail refuse(name, "`$id` isn't an emoji's ID. A server's own emoji is written as `name:id`") }
+    id
+}
+
+/// An input of a form.
+priv fn plan_input(s: std.meta.Schema, f: std.meta.Field) -> (FormInput, std.meta.Ty, bool) fails { std.meta.Refused } {
+    let optional = std.meta.instance_item(s, f.ty, "std.Option")
+    let ty = optional ?? f.ty
+    if !(f.default is .Required) { fail refuse(f.name, "an input has no default: Discord sends what's in it. Take an `Option` if it may stay empty") }
+    let kind: FormInputKind = match s.types[ty.id] {
+        .Str => .Text,
+        .Bool if optional.is_none() => .Check,
+        .Named { def, .. } => {
+            let .Enum { variants, .. } = std.meta.def_info(s, def).shape else { fail bad_input(f.name) }
+            if !is_plain(variants) { fail bad_input(f.name) }
+            .Choice
+        },
+        _ => fail bad_input(f.name),
+    }
+    for attr in f.attrs {
+        match attr.key {
+            "min_length" | "max_length" | "long" | "placeholder" => if kind != .Text { fail refuse(f.name, "`${attr.key}` is for text") },
+            _ => fail refuse(f.name, "`${attr.key}` doesn't belong on an input"),
+        }
+    }
+    let label = description_of(f.name, f.doc)?
+    if chars(label) > 45 { fail refuse(f.name, "its doc comment is the label in the form, and has ${chars(label)} characters. Discord takes at most 45") }
+    let (least, most) = (std.meta.attr_int(f.attrs, "min_length", 0)?, std.meta.attr_int(f.attrs, "max_length", 4000)?)
+    if least < 0 || most < 1 || most > 4000 || least > most { fail refuse(f.name, "`min_length` goes from 0 and `max_length` from 1, both up to 4000, and in order") }
+    let placeholder = std.meta.attr_str(f.attrs, "placeholder", "")?
+    if chars(placeholder) > 100 { fail refuse(f.name, "a placeholder has at most 100 characters") }
+    (FormInput {
+        id: f.name.clone(), label, kind, required: optional.is_none(), long: std.meta.attr_bool(f.attrs, "long")?, placeholder,
+        min_length: if least > 0 { .Some(least) } else { .None },
+        max_length: if most < 4000 { .Some(most) } else { .None },
+    }, ty, optional.is_some())
+}
+
+priv fn bad_input(field: str) -> std.meta.Refused { refuse(field, "an input is a str, an enum with @derive(discord.Choice), an Option of one, or a bool") }
+
+@budget(max_steps: 40000000)
+pub fn derive_feature(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let .Struct { linear: false, fields } = info.shape else { fail refuse("", "a feature is a struct") }
+    let attrs = std.meta.def_attrs(s, s.target)
+    let way = way_of(info.name, attrs)?
+    let b = std.meta.builder(s)
+    let call = std.meta.param(mut b, 0)
+    let target = s.target
+    let self_type = std.meta.named_ty(mut b, target)
+    let about = About { name: info.name.clone(), is_off: std.meta.attr_bool(attrs, "disabled")? }
+    let extras: Vec<Addition> = []
+    let inits: Vec<std.meta.FieldInit> = []
+    let read = Option<std.meta.Expr>.None
+    let label = info.name
+    // A deriver has to write the same impls every time, so the others get one that refuses.
+    let custom_id = (quote { discord.interactions.not_a_component($label)? }, quote { std.Option.None })
+    let _ = cooldown_of(info.name, attrs)?
+    match way {
+        .Command => {
+            let v = std.meta.Variant { name: info.name.clone(), fields: fields.clone(), attrs: [attr.clone() for attr in attrs if attr.key != "disabled" && attr.key != "cooldown"], doc: info.doc.clone() }
+            let command = define_command(v)?
+            let invocation = quote { discord.interactions.invocation($call)? }
+            let (found, additions) = command_fields(mut b, s, names_of(s)?, v, mut command, invocation)?
+            inits = found
+            extras = additions
+            let size = command_chars(command)
+            if size > MAX_COMMAND_CHARS { fail refuse("", "its names, descriptions and values have $size characters together, and Discord takes 8000") }
+            about.command = .Some(command)
+        },
+        .Component => {
+            let id = id_of(info.name, attrs)?
+            about.component = id.clone()
+            let (write, read_id) = struct_custom_id(mut b, s, id, fields)?
+            custom_id = (write, read_id)
+            read = .Some(quote { discord.interactions.read_component::<$self_type>($call)? })
+        },
+        .Form => {
+            let title = std.meta.attr_str(attrs, "form", "")?
+            if chars(title) > 45 { fail refuse("", "a form's title has at most 45 characters") }
+            if fields.is_empty() || fields.len() > 5 { fail refuse("", "a form has 1 to 5 inputs, not ${fields.len()}") }
+            let inputs: Vec<FormInput> = []
+            for f in fields {
+                let (input, ty, is_optional) = plan_input(s, f)?
+                let id = input.id
+                let value = if input.kind == .Check { quote { discord.interactions.read_check($call, $id)? } }
+                    else if is_optional { quote { discord.interactions.read_optional_input::<$ty>($call, $id)? } }
+                    else { quote { discord.interactions.read_input::<$ty>($call, $id)? } }
+                inits.push(std.meta.FieldInit { name: f.name.clone(), value })
+                if input.kind == .Choice { extras.push(.Choices { option: inputs.len(), ty }) }
+                inputs.push(move input)
+            }
+            about.form = .Some(Form { id: id_of(info.name, attrs)?, title, inputs })
+        },
+        .Job | .Trigger | .Reaction | .Events => {
+            if !fields.is_empty() { fail refuse(fields[0].name, "nobody fills in the fields of ${words_for(way)}, so it has none") }
+            if way == .Job {
+                about.cron = std.meta.attr_str(attrs, "job", "")?
+                let _ = discord.Cron.parse(about.cron) catch { discord.BadCron { why } => fail refuse("", why) }
+            }
+            if way == .Trigger { let (guild, dm) = places_of(info.name, attrs)?; about.guild_messages = guild; about.direct_messages = dm }
+            if way == .Reaction { let _ = emoji_of(info.name, std.meta.attr_str(attrs, "reaction", "")?)?; about.is_reaction = true }
+        },
+    }
+    let json = std.json.encode(about)
+    let whole = quote { discord.interactions.about_from($json) }
+    for extra in extras {
+        whole = match extra {
+            .Choices { option, ty } => quote { discord.interactions.with_choices::<$ty>($whole, $option) },
+            .Subcommands { ty } => quote { discord.interactions.with_subcommands::<$ty>($whole) },
+        }
+    }
+    let made = std.meta.push_expr(mut b, .StructInit { ty: target, type_args: [], fields: inits })
+    let (write_id, read_id) = custom_id
+    std.meta.items(b, [
+        .Impl { trait_def: s.trait_def, self_type, fns: [
+            std.meta.ImplFn { name: "about", overflow: .Default, body: whole },
+            std.meta.ImplFn { name: "read", overflow: .Default, body: read ?? made },
+        ] },
+        .Impl { trait_def: std.meta.declared_use(s, "discord.CustomId")?, self_type, fns: [
+            std.meta.ImplFn { name: "to_custom_id", overflow: .Default, body: write_id },
+            std.meta.ImplFn { name: "from_custom_id", overflow: .Default, body: read_id },
+        ] },
+    ])
+}
+
+/// Like the variants of a `discord.CustomId`, for the one struct.
+priv fn struct_custom_id(mut b: std.meta.Builder, s: std.meta.Schema, id: str, fields: Vec<std.meta.Field>) -> (std.meta.Expr, std.meta.Expr) fails { std.meta.Refused } {
+    let target = s.target
+    let input = std.meta.param(mut b, 0)
+    let count = fields.len()
+    let width = chars(id)
+    let text = quote { $id.clone() }
+    let inits: Vec<std.meta.FieldInit> = []
+    for i in 0..count {
+        let f = fields[i]
+        width += 1 + part_width(s, f, i + 1 == count)?
+        let ty = f.ty
+        let value = std.meta.field_expr(mut b, input, f.name)
+        let limit = std.meta.attr_int(f.attrs, "max_length", 0)?.to_u64()
+        text = if std.meta.is_str(s, ty) { quote { discord.interactions.with_text($text, $value, $limit)? } } else { quote { discord.interactions.with_part::<$ty>($text, $value) } }
+        inits.push(std.meta.FieldInit { name: f.name.clone(), value: std.meta.local(mut b, "r_${f.name}") })
+    }
+    if width > 100 { fail refuse("", "its custom ID can take $width characters, and Discord allows 100") }
+    let made = std.meta.push_expr(mut b, .StructInit { ty: target, type_args: [], fields: inits })
+    let read = quote { std.Option.Some { value: $made } }
+    let k = count
+    while k > 0 {
+        k -= 1
+        let ty = fields[k].ty
+        let bind = std.meta.push_pat(mut b, .Bind { name: "r_${fields[k].name}" })
+        read = quote { match discord.interactions.part::<$ty>(discord.interactions.id_parts($input, $count), $k) { std.Option.Some { value: $bind } => $read, _ => std.Option.None } }
+    }
+    let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, std.meta.str_pat(mut b, id), read)]
+    (text, quote { match discord.interactions.id_name($input) { ..$arms, _ => std.Option.None } })
+}

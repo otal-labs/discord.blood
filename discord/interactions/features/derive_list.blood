@@ -1,0 +1,212 @@
+namespace discord.interactions
+
+/// A struct in the list, and the names and definitions of its functions there.
+priv struct Listed { def: std.meta.Def, name: str, path: str, attrs: Vec<std.meta.AttrArg>, fields: Vec<std.meta.Field>, names: Vec<str> = [], functions: Vec<std.meta.Def> = [] }
+
+priv fn Listed.function(one: Listed, name: str) -> Option<std.meta.Def> {
+    for i in 0..one.names.len() { if one.names[i] == name { return .Some(one.functions[i]) } }
+    .None
+}
+
+priv fn read_list(s: std.meta.Schema) -> Vec<Listed> fails { std.meta.Refused } {
+    let list: Vec<Listed> = []
+    for u in s.uses {
+        let info = std.meta.def_info(s, u)
+        if info.shape is .Struct { fields, .. } {
+            if list.any({ one => one.path == info.path }) { fail refuse("", "`${info.path}` is in the list twice") }
+            list.push(Listed { def: u, name: info.name.clone(), path: info.path.clone(), attrs: std.meta.def_attrs(s, u), fields: fields.clone() })
+            continue
+        }
+        let dot = info.path.rfind(".") ?? 0
+        let (owner, name) = (info.path[0..dot].clone(), info.path[std.num.min(dot + 1, info.path.len())..].clone())
+        let found = false
+        for one in mut list {
+            if one.path != owner { continue }
+            if one.names.contains(name) { fail refuse("", "`${info.path}` is in the list twice") }
+            one.names.push(name.clone())
+            one.functions.push(u)
+            found = true
+        }
+        if !found { fail refuse("", "`${info.path}` has to be a function of a feature that stands before it in the list") }
+    }
+    if list.is_empty() { fail refuse("", "it has no features") }
+    list
+}
+
+/// The type behind an `Option` or a view.
+priv fn inner_def(s: std.meta.Schema, ty: std.meta.Ty) -> Option<std.meta.Def> {
+    let at = ty
+    for _ in 0..4 {
+        match s.types[at.id] {
+            .View { elem } => at = elem,
+            .Named { def, args } => if args.len() == 1 { at = args[0] } else { return .Some(def) },
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+priv fn field_of(s: std.meta.Schema, def: Option<std.meta.Def>, name: str) -> Option<std.meta.Ty> {
+    let .Some(def) = def else { return .None }
+    let .Struct { fields, .. } = std.meta.def_info(s, def).shape else { return .None }
+    let .Some(field) = fields.find({ field => field.name == name }) else { return .None }
+    .Some(field.ty)
+}
+
+/// Only the functions a feature can have, and all it needs.
+priv fn check_functions(one: Listed, way: Way, variants: Vec<std.meta.Variant>) fails { std.meta.Refused } {
+    let known: Vec<str> = match way {
+        .Command => ["run", "suggest"],
+        .Component | .Form | .Job => ["run"],
+        .Trigger => ["run", "matches"],
+        .Reaction => ["added", "removed"],
+        .Events => [event_name(v) for v in variants],
+    }
+    for name in one.names {
+        if way == .Events && name == "interaction_create" { fail refuse("", "`${one.path}.$name`: commands, buttons and forms are features of their own") }
+        if !known.contains(name) {
+            let hint = if way == .Events { "there is no such event in `discord.Event`" } else { "${words_for(way)} has ${std.text.join(["`$one`" for one in known], " and ")}" }
+            fail refuse("", "nothing would call `${one.path}.$name`: $hint")
+        }
+    }
+    let is_launched = std.meta.attr_bool(one.attrs, "launch")?
+    if (way == .Reaction || way == .Events) && one.names.is_empty() { fail refuse("", "`${one.path}` has no functions in the list, so it would do nothing") }
+    if way != .Reaction && way != .Events && !is_launched && !one.names.contains("run") { fail refuse("", "`${one.path}.run` is missing in the list") }
+    if way == .Trigger && one.names.contains("matches") == std.meta.has_attr(one.attrs, "text")? {
+        fail refuse("", "`${one.path}` needs either `text` or the function `${one.path}.matches` in the list")
+    }
+    for f in one.fields {
+        if way == .Command && std.meta.attr_bool(f.attrs, "autocomplete")? && !one.names.contains("suggest") { fail refuse("", "`${one.path}.suggest` is missing in the list, and `${f.name}` has `autocomplete`") }
+    }
+}
+
+priv fn event_name(v: std.meta.Variant) -> str { std.text.camel_case(v.name, '_') }
+
+priv fn when(mut b: std.meta.Builder, cond: std.meta.Expr, body: std.meta.Expr) -> std.meta.Expr {
+    std.meta.if_expr(mut b, cond, body, std.meta.push_expr(mut b, .Unit))
+}
+
+/// Does `work`, and tells whoever has to know if it fails.
+priv fn guarded(mut b: std.meta.Builder, call: std.meta.Expr, name: str, work: std.meta.Expr) -> std.meta.Expr {
+    let error = std.meta.local(mut b, "error")
+    let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, std.meta.bind_pat(mut b, "error"), quote { discord.interactions.settle_failure($call, $name, $error) })]
+    let body = quote { $work; discord.interactions.settle($call) }
+    std.meta.push_expr(mut b, .Try { body, arms, pass_on: false })
+}
+
+/// Does `body` with the local `message`, if the call is a message that the feature may answer.
+priv fn with_message(mut b: std.meta.Builder, call: std.meta.Expr, text: str, places: (bool, bool), body: std.meta.Expr) -> std.meta.Expr {
+    let (guild, dm) = places
+    let pattern = std.meta.bind_pat(mut b, "message")
+    quote { match discord.interactions.message_of($call, $text, $guild, $dm) { std.Option.Some { value: $pattern } => $body, _ => () } }
+}
+
+/// Calls `function` if the call is an event of the variant.
+priv fn event_step(mut b: std.meta.Builder, s: std.meta.Schema, one: Listed, function: std.meta.Def, call: std.meta.Expr, event: std.meta.Def, v: std.meta.Variant) -> std.meta.Expr {
+    let feature = one.def
+    let name = one.name
+    let pattern = std.meta.variant_bind_pat(mut b, event, v.name, "p_", v.fields)
+    let work = if v.fields.is_empty() { quote { $function($feature {})? } } else {
+        let payload = std.meta.local(mut b, "p_${v.fields[0].name}")
+        quote { $function($feature {}, $payload)? }
+    }
+    let body = guarded(mut b, call, name, work)
+    quote { match discord.interactions.event_of($call) { std.Option.Some { value: $pattern } => $body, _ => () } }
+}
+
+pub fn derive_list(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let .Fn { sig, .. } = std.meta.def_info(s, s.target).shape else { fail refuse("", "derive the list on a function: `fn features(call: discord.Call) {}`") }
+    let call_type = if sig.params.len() == 1 { inner_def(s, sig.params[0].ty) } else { Option<std.meta.Def>.None }
+    let .Some(event_type) = field_of(s, call_type, "event") else { fail refuse("", "the function takes one `discord.Call`") }
+    let .Some(known_type) = field_of(s, call_type, "known") else { fail refuse("", "the function takes one `discord.Call`") }
+    let .Some(answer_type) = field_of(s, inner_def(s, known_type), "features") else { fail refuse("", "`Known` has no features") }
+    let .Some(event) = inner_def(s, event_type) else { fail refuse("", "`Call.event` isn't an event") }
+    let .Enum { variants, .. } = std.meta.def_info(s, event).shape else { fail refuse("", "`discord.Event` isn't an enum") }
+    let b = std.meta.builder(s)
+    let call = std.meta.param(mut b, 0)
+    let abouts: Vec<std.meta.ListItem> = []
+    let steps: Vec<std.meta.Expr> = []
+    let commands: Vec<discord.CommandDefinition> = []
+    // What tells the uses of commands, components and forms apart, with the feature that has it.
+    let keys: Vec<(str, str)> = []
+    for one in read_list(s)? {
+        let way = way_of(one.path, one.attrs)?
+        check_functions(one, way, variants)?
+        let ty = std.meta.named_ty(mut b, one.def)
+        let names = std.text.join(one.names, " ")
+        abouts.push(.Value { expr: quote { discord.interactions.about_of::<$ty>($names) } })
+        let is_off = std.meta.attr_bool(one.attrs, "disabled")?
+        let name = one.name
+        let cooldown = cooldown_of(one.path, one.attrs)?
+        let key = match way {
+            .Command => "command:${command_key(kind_of(one.attrs)?, command_name(one.name, one.attrs)?)}",
+            .Component => "component:${id_of(one.name, one.attrs)?}",
+            .Form => "form:${id_of(one.name, one.attrs)?}",
+            .Job => "job:${one.path}",
+            _ => "",
+        }
+        // A command that's switched off isn't there at all. An old button of one that is may still be clicked.
+        if key != "" && !(is_off && way == .Command) {
+            for (other, path) in keys {
+                if other == key {
+                    let what = if way == .Command { "are commands with the name" } else { "have custom IDs that start with" }
+                    fail refuse("", "`$path` and `${one.path}` $what `${key[(key.find(":") ?? 0) + 1..]}`. Give one of them another `name`")
+                }
+            }
+            keys.push((key.clone(), one.path.clone()))
+            if way == .Command {
+                let type = kind_of(one.attrs)?
+                check_count(one.path, type, commands)?
+                commands.push(discord.CommandDefinition { type })
+            }
+        }
+        if is_off { continue }
+        if one.function("matches") is .Some(matches) {
+            let .Some(run) = one.function("run") else { continue }
+            let feature = one.def
+            let message = std.meta.local(mut b, "message")
+            let work = guarded(mut b, call, name, quote { $run($feature {}, $message)? })
+            let picked = when(mut b, quote { $matches($feature {}, $message) }, work)
+            steps.push(with_message(mut b, call, "", places_of(one.path, one.attrs)?, picked))
+            continue
+        }
+        for i in 0..one.functions.len() {
+            let f = one.functions[i]
+            let feature = one.def
+            match way {
+                .Command | .Component | .Form => {
+                    let is_run = one.names[i] == "run"
+                    let own_key = if is_run { key } else { key.replace("command:", "typing:") }
+                    let work = if is_run { quote { $f(discord.interactions.feature::<$ty>($call, $name, $cooldown)?, discord.interactions.context_of($call)?)? } }
+                        else { quote { $f(discord.interactions.typing_of($call)?, discord.interactions.context_of($call)?)? } }
+                    let body = guarded(mut b, call, name, work)
+                    steps.push(when(mut b, quote { discord.interactions.is_for($call, $own_key) }, body))
+                },
+                .Job => {
+                    let body = guarded(mut b, call, name, quote { $f($feature {}, discord.interactions.due_of($call))? })
+                    steps.push(when(mut b, quote { discord.interactions.is_for($call, $key) }, body))
+                },
+                .Trigger => {
+                    let message = std.meta.local(mut b, "message")
+                    let body = guarded(mut b, call, name, quote { $f($feature {}, $message)? })
+                    steps.push(with_message(mut b, call, std.meta.attr_str(one.attrs, "text", "")?, places_of(one.path, one.attrs)?, body))
+                },
+                .Reaction => {
+                    let emoji = emoji_of(one.path, std.meta.attr_str(one.attrs, "reaction", "")?)?
+                    let wanted = if one.names[i] == "added" { "MessageReactionAdd" } else { "MessageReactionRemove" }
+                    let .Some(v) = variants.find({ v => v.name == wanted }) else { continue }
+                    let step = event_step(mut b, s, one, f, call, event, v)
+                    steps.push(when(mut b, quote { discord.interactions.is_reaction($call, $emoji) }, step))
+                },
+                .Events => {
+                    let wanted = one.names[i]
+                    let .Some(v) = variants.find({ v => event_name(v) == wanted }) else { continue }
+                    steps.push(event_step(mut b, s, one, f, call, event, v))
+                },
+            }
+        }
+    }
+    let list = std.meta.push_expr(mut b, .List { items: abouts, clause: .None })
+    let body = std.meta.if_expr(mut b, quote { discord.interactions.is_asking($call) }, list, quote { ..$steps; discord.interactions.nothing() })
+    std.meta.define(b, [std.meta.ParamSig { name: "call", ty: sig.params[0].ty, convention: .Read, attrs: [], refined: .None }], answer_type, body)
+}

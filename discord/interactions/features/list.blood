@@ -1,0 +1,21 @@
+/// The deriver of a bot's list of features. It finds what no single struct can know: two commands with one name, two
+/// buttons that Discord couldn't tell apart, a function that's missing.
+namespace discord
+
+/// Makes `trait Bot {}` the list of a bot's features, for `discord.run_features`. `uses` has each struct and its
+/// functions:
+///
+/// ```blood
+/// @deriver(discord.features, attr_owner: discord.Feature, uses: [
+///     Roll, Roll.run,
+///     Welcome, Welcome.guild_member_add,
+/// ])
+/// trait Bot {}
+///
+/// @derive(Bot)
+/// fn features(call: discord.Call) {}
+/// ```
+///
+/// That writes the function `Bot_for_features`.
+@budget(max_steps: 40000000)
+pub fn features(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } { interactions.derive_list(s)? }

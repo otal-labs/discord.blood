@@ -1,0 +1,15 @@
+namespace discord
+
+/// Answers a message with one that points to it.
+pub fn Message.reply(message: Message, text: str, options: Reply = Reply {}) -> Message needs { Rest } fails { Error } {
+    let made = interactions.message(text, options)
+    rest.create_message(message.channel_id, MessageCreateRequest {
+        content: made.content.clone(),
+        embeds: made.embeds.clone(),
+        components: made.components.clone(),
+        allowed_mentions: made.allowed_mentions.clone(),
+        flags: made.flags,
+        // Somebody may have deleted the message by now.
+        message_reference: .Some(MessageReferenceRequest { message_id: message.id, fail_if_not_exists: .Some(false) }),
+    }, files: options.files.clone())?
+}

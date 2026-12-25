@@ -25,6 +25,8 @@ pub struct Config {
     pub register: bool = true,
     /// Registers them for one guild instead of everywhere.
     pub register_in: Option<Snowflake> = .None,
+    /// Where `discord.run_features` posts errors that nobody expected, besides the log. One a minute for each feature.
+    pub log_channel: Option<Snowflake> = .None,
     /// How many shards the bot has in all. `.None` asks Discord.
     pub shard_count: Option<u64> = .None,
     /// This process runs the shards from `first_shard` up to, but not including, `end_shard`.

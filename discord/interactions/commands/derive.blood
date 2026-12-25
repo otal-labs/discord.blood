@@ -301,8 +301,8 @@ priv fn plan_field(s: std.meta.Schema, f: std.meta.Field) -> (FieldPlan, discord
     (FieldPlan { ty, optional: inner.is_some(), is_choice: shape.is_choice, name, fallback }, option)
 }
 
-priv fn kind_of(v: std.meta.Variant) -> discord.ApplicationCommandType fails { std.meta.Refused } {
-    match std.meta.attr_variant(v.attrs, "kind")? ?? "Slash" {
+priv fn kind_of(attrs: Vec<std.meta.AttrArg>) -> discord.ApplicationCommandType fails { std.meta.Refused } {
+    match std.meta.attr_variant(attrs, "kind")? ?? "Slash" {
         "User" => .User,
         "Message" => .Message,
         "EntryPoint" => .PrimaryEntryPoint,
@@ -310,13 +310,18 @@ priv fn kind_of(v: std.meta.Variant) -> discord.ApplicationCommandType fails { s
     }
 }
 
+priv fn command_name(name: str, attrs: Vec<std.meta.AttrArg>) -> str fails { std.meta.Refused } {
+    let snake = std.text.camel_case(name, '_')
+    let kind = kind_of(attrs)?
+    std.meta.attr_str(attrs, "name", if kind == .User || kind == .Message { in_words(snake, '_') } else { snake })?
+}
+
 /// Everything about a variant's command but its options.
 priv fn define_command(v: std.meta.Variant) -> discord.CommandDefinition fails { std.meta.Refused } {
     only_for_fields(v)?
-    let kind = kind_of(v)?
+    let kind = kind_of(v.attrs)?
     let has_description = kind == .Chat || kind == .PrimaryEntryPoint
-    let snake = std.text.camel_case(v.name, '_')
-    let name = std.meta.attr_str(v.attrs, "name", if has_description { snake } else { in_words(snake, '_') })?
+    let name = command_name(v.name, v.attrs)?
     if has_description { check_slash_name(v.name, name)? } else { check_menu_name(v.name, name)? }
     let names = std.meta.attr_str(v.attrs, "names", "")?
     let contexts = [context_named(v.name, word)? for word in words(std.meta.attr_str(v.attrs, "contexts", "")?)]
@@ -348,7 +353,10 @@ priv fn variants_of(s: std.meta.Schema, ty: std.meta.Ty) -> Vec<std.meta.Variant
 
 /// The enum with subcommands that a variant holds.
 priv fn nested_in(s: std.meta.Schema, v: std.meta.Variant) -> Option<std.meta.Ty> {
-    if v.fields.len() == 1 && std.meta.has_impl(s, v.fields[0].ty) { .Some(v.fields[0].ty) } else { .None }
+    if v.fields.len() != 1 { return .None }
+    let field = v.fields[0]
+    let is_marked = field.attrs.any({ attr => attr.key == "subcommands" && attr.value is .Bool { value: true } })
+    if is_marked || std.meta.has_impl(s, field.ty) { .Some(field.ty) } else { .None }
 }
 
 /// Discord has these only for whole commands. Dropped quietly, a subcommand for moderators would be there for everybody.
@@ -403,6 +411,45 @@ priv fn read_field(mut b: std.meta.Builder, names: Names, call: std.meta.Expr, p
     quote { $(names.required)::<$ty>($call, $name)? }
 }
 
+/// What a command's definition gets from other types once the bot runs.
+@derive(std.Copy)
+priv enum Addition { Choices { option: u64, ty: std.meta.Ty }, Subcommands { ty: std.meta.Ty } }
+
+/// Puts the options into `command`, and returns how each field is read from the expression `call`.
+priv fn command_fields(mut b: std.meta.Builder, s: std.meta.Schema, names: Names, v: std.meta.Variant, mut command: discord.CommandDefinition, call: std.meta.Expr)
+    -> (Vec<std.meta.FieldInit>, Vec<Addition>) fails { std.meta.Refused } {
+    let inits: Vec<std.meta.FieldInit> = []
+    let additions: Vec<Addition> = []
+    if command.type == .User || command.type == .Message {
+        let wanted = if command.type == .User { "a `User` or `PrivateGuildMember`" } else { "a `Message`" }
+        if v.fields.len() != 1 { fail refuse(v.name, "it needs one field, $wanted") }
+        let field = v.fields[0]
+        let path = if s.types[field.ty.id] is .Named { def, .. } { std.meta.def_info(s, def).path } else { "" }
+        let fits = if command.type == .User { path == "discord.User" || path == "discord.PrivateGuildMember" } else { path == "discord.Message" }
+        if !fits { fail refuse(field.name, "it has to be $wanted") }
+        let ty = field.ty
+        inits.push(std.meta.FieldInit { name: field.name.clone(), value: quote { $(names.target)::<$ty>($call)? } })
+    } else if command.type == .PrimaryEntryPoint {
+        if !v.fields.is_empty() { fail refuse(v.name, "an entry point has no options") }
+    } else if nested_in(s, v) is .Some(ty) {
+        check_nested(s, v.name, ty, 1)?
+        additions.push(.Subcommands { ty })
+        inits.push(std.meta.FieldInit { name: v.fields[0].name.clone(), value: quote { discord.interactions.read_command::<$ty>($(names.inner)($call)?)? } })
+    } else {
+        if v.positional { fail refuse(v.name, "give its fields names: they're the names of the options") }
+        if v.fields.len() > MAX_OPTIONS { fail refuse(v.name, "a command has at most 25 options, not ${v.fields.len()}") }
+        for f in v.fields {
+            let (plan, option) = plan_field(s, f)?
+            if command.options.any({ o => o.name == option.name }) { fail refuse(f.name, "two options have the name `${option.name}`") }
+            if option.required && command.options.any({ o => !o.required }) { fail refuse(f.name, "it's required, so it has to stand before the optional ones") }
+            if plan.is_choice { additions.push(.Choices { option: command.options.len(), ty: plan.ty }) }
+            command.options.push(move option)
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value: read_field(mut b, names, call, plan) })
+        }
+    }
+    (inits, additions)
+}
+
 @budget(max_steps: 40000000)
 pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let names = names_of(s)?
@@ -423,37 +470,11 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
         }
         let at = known.len()
         let variant = v.name
-        let inits: Vec<std.meta.FieldInit> = []
-        if command.type == .User || command.type == .Message {
-            let wanted = if command.type == .User { "a `User` or `PrivateGuildMember`" } else { "a `Message`" }
-            if v.fields.len() != 1 { fail refuse(v.name, "it needs one field, $wanted") }
-            let field = v.fields[0]
-            let path = if s.types[field.ty.id] is .Named { def, .. } { std.meta.def_info(s, def).path } else { "" }
-            let fits = if command.type == .User { path == "discord.User" || path == "discord.PrivateGuildMember" } else { path == "discord.Message" }
-            if !fits { fail refuse(field.name, "it has to be $wanted") }
-            let ty = field.ty
-            inits.push(std.meta.FieldInit { name: field.name.clone(), value: quote { $(names.target)::<$ty>($call)? } })
-        } else if command.type == .PrimaryEntryPoint {
-            if !v.fields.is_empty() { fail refuse(v.name, "an entry point has no options") }
-        } else if nested_in(s, v) is .Some(ty) {
-            check_nested(s, v.name, ty, 1)?
-            let trait_def = s.trait_def
-            additions.push(quote { $(names.add_options)(mut $all, $at, $trait_def.definitions::<$ty>()) })
-            inits.push(std.meta.FieldInit { name: v.fields[0].name.clone(), value: quote { $trait_def.read::<$ty>($(names.inner)($call)?)? } })
-        } else {
-            if v.positional { fail refuse(v.name, "give its fields names: they're the names of the options") }
-            if v.fields.len() > MAX_OPTIONS { fail refuse(v.name, "a command has at most 25 options, not ${v.fields.len()}") }
-            for f in v.fields {
-                let (plan, option) = plan_field(s, f)?
-                if command.options.any({ o => o.name == option.name }) { fail refuse(f.name, "two options have the name `${option.name}`") }
-                if option.required && command.options.any({ o => !o.required }) { fail refuse(f.name, "it's required, so it has to stand before the optional ones") }
-                if plan.is_choice {
-                    let ty = plan.ty
-                    let i = command.options.len()
-                    additions.push(quote { $(names.add_choices)(mut $all, $at, $i, $(names.value).choices::<$ty>()) })
-                }
-                command.options.push(move option)
-                inits.push(std.meta.FieldInit { name: f.name.clone(), value: read_field(mut b, names, call, plan) })
+        let (inits, additions_here) = command_fields(mut b, s, names, v, mut command, call)?
+        for addition in additions_here {
+            match addition {
+                .Choices { option, ty } => additions.push(quote { $(names.add_choices)(mut $all, $at, $option, $(names.value).choices::<$ty>()) }),
+                .Subcommands { ty } => additions.push(quote { $(names.add_options)(mut $all, $at, discord.interactions.definitions_of::<$ty>()) }),
             }
         }
         // Those of subcommands and choices are in other enums, so the registration counts again.

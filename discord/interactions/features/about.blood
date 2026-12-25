@@ -1,0 +1,108 @@
+/// What the code of the features' derives calls. It isn't meant for a bot.
+namespace discord.interactions
+
+/// What a feature is, for the start of the bot.
+@derive(std.Json, std.Eq, std.Show)
+pub struct About {
+    /// The struct's name, for the log.
+    pub name: str = "",
+    pub is_off: bool = false,
+    pub command: Option<discord.CommandDefinition> = .None,
+    pub form: Option<Form> = .None,
+    /// The start of its custom ID, if it's a button or menu.
+    pub component: str = "",
+    pub cron: str = "",
+    pub guild_messages: bool = false,
+    pub direct_messages: bool = false,
+    pub is_reaction: bool = false,
+    /// Its functions in the bot's list, such as "run".
+    pub functions: Vec<str> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Form { pub id: str, pub title: str, pub inputs: Vec<FormInput> }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct FormInput {
+    pub id: str,
+    pub label: str,
+    pub kind: FormInputKind,
+    pub required: bool = true,
+    pub long: bool = false,
+    pub placeholder: str = "",
+    pub min_length: Option<i64> = .None,
+    pub max_length: Option<i64> = .None,
+    pub choices: Vec<discord.ChoiceDefinition> = [],
+}
+
+@derive(std.Json, std.Copy, std.Eq, std.Show)
+pub enum FormInputKind { Text, Check, Choice }
+
+/// What the bot knows of all its features while it runs.
+pub struct Known {
+    pub features: Vec<About>,
+    /// The start of each interaction's key, and whether its feature is switched off.
+    pub keys: Map<str, bool> = Map.new(),
+    pub log_channel: Option<discord.Snowflake> = .None,
+}
+
+pub fn about_from(json: str) -> About { std.json.decode(json) ?? About {} }
+
+pub fn with_choices<T: discord.OptionValue>(move about: About, i: u64) -> About {
+    match move std.mem.take(mut about.command) {
+        .Some(command) => { command.options[i].choices = T.choices(); about.command = .Some(move command) },
+        .None => {},
+    }
+    match move std.mem.take(mut about.form) {
+        .Some(form) => { form.inputs[i].choices = T.choices(); about.form = .Some(move form) },
+        .None => {},
+    }
+    about
+}
+
+pub fn with_subcommands<C: discord.Commands>(move about: About) -> About {
+    match move std.mem.take(mut about.command) {
+        .Some(command) => { command.options = [subcommand(one) for one in C.definitions()]; about.command = .Some(move command) },
+        .None => {},
+    }
+    about
+}
+
+pub fn invocation(call: discord.Call) -> view Invocation from { call } fails { discord.CommandError } {
+    let .Some(invocation) = call.invocation else { fail .NotACommand }
+    invocation
+}
+
+priv fn custom_id_of(call: discord.Call) -> str {
+    let .Some(ctx) = call.ctx else { return "" }
+    match ctx.interaction.data { .Some(.Component(data)) => data.custom_id.clone(), .Some(.Modal(data)) => data.custom_id.clone(), _ => "" }
+}
+
+pub fn read_component<I: discord.CustomId>(call: discord.Call) -> I fails { discord.CommandError } {
+    let id = custom_id_of(call)
+    I.from_custom_id(id) ?? { fail .UnknownCommand { name: id } }
+}
+
+priv fn input_text(call: discord.Call, id: str) -> str { if call.ctx is .Some(ctx) { ctx.input_text(id) } else { "" } }
+
+pub fn read_check(call: discord.Call, id: str) -> bool fails { discord.CommandError } { input_text(call, id) == "true" }
+
+pub fn read_optional_input<T: discord.OptionValue>(call: discord.Call, id: str) -> Option<T> fails { discord.CommandError } {
+    let text = input_text(call, id)
+    if text == "" { return .None }
+    let read = T.from_value(.Text(text), discord.CommandData {})
+    if read.is_none() { fail .WrongOption { option: id.clone(), expected: T.expected() } }
+    read
+}
+
+pub fn read_input<T: discord.OptionValue>(call: discord.Call, id: str) -> T fails { discord.CommandError } {
+    match read_optional_input<T>(call, id)? { .Some(value) => value, .None => fail .MissingOption { option: id.clone() } }
+}
+
+pub fn with_part<T: IdPart>(move id: str, value: T) -> str { push_part(mut id, value); id }
+
+pub fn with_text(move id: str, value: str, max_length: u64) -> str fails { discord.Error } { push_text(mut id, value, max_length)?; id }
+
+pub fn not_a_component(name: str) -> str fails { discord.Error } {
+    fail .Invalid { detail: "no button or menu can carry `$name`, because it isn't `kind: .Component`" }
+}
