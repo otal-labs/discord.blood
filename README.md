@@ -1,7 +1,13 @@
 # discord.blood
 
-A Discord bot library written in [Blood](https://github.com/anomalyco/blood). It covers the whole bot API: every HTTP endpoint, every
-gateway event, slash commands, components, modals, interactions over HTTP, sharding and voice.
+A Discord bot library written in [Blood](https://github.com/anomalyco/blood). It has:
+
+- every HTTP endpoint in Discord's documentation, except the deprecated ones
+- every documented gateway event, with sharding
+- slash commands, components, forms, and interactions over HTTP
+- voice: it plays and receives Opus audio. It has no video and doesn't convert other formats
+
+What it does for you:
 
 - A command is a variant of an enum. The compiler refuses one that Discord would refuse.
 - Rate limits, reconnects and resumes are handled for you.

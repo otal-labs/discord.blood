@@ -50,28 +50,17 @@ pub fn Config.with_info(move config: Config, info: discord.GatewayBot) -> Config
 /// Talks to the gateway from anywhere in the bot. It's safe to use from several tasks.
 pub shareable service discord.gateway.Client {
     /// Queues `command` for the shard of its guild. A presence goes to every shard. It's sent once the shard is
-    /// ready and Discord's send limit allows it.
-    fn send(command: Command) fails { CommandTooLong, NoSuchShard }
+    /// ready and Discord's send limit allows it. It fails if the command is too long, or if another process runs the
+    /// guild's shard.
+    fn send(command: Command) fails { discord.Error }
     /// Asks for members and waits for all of them. For a very large guild, `send` a `Command.RequestMembers` and
     /// handle each `GuildMembersChunk` instead, which doesn't hold everybody in memory.
-    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { CommandTooLong, NoSuchShard, MembersError }
+    /// Discord allows a request for all members of a guild every 30 seconds, and it fails with `RateLimited` before.
+    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { discord.Error }
     /// How long the shard's last heartbeat took to be answered, in milliseconds.
     fn latency(shard: u64) -> Option<u64>
     /// Ends `run`. With `keep_sessions`, Discord holds the sessions for a few minutes, and `run` returns them.
     fn stop(keep_sessions: bool)
-}
-
-/// This process doesn't run the guild's shard.
-@derive(std.Copy, std.Eq, std.Show)
-pub struct NoSuchShard { pub shard: u64 }
-
-@derive(std.Copy, std.Eq, std.Show)
-pub enum MembersError {
-    /// Asked for all members of the same guild too soon.
-    RateLimited { retry_after_ms: u64 },
-    /// Nothing came for 30 seconds.
-    TimedOut,
-    Stopped,
 }
 
 @derive(std.Copy, std.Eq, std.Show)
@@ -111,8 +100,8 @@ pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Clie
     let fleet: Fleet = new_fleet(move config)
     defer drop_fleet(move fleet)
 
-    fn send(command: Command) fails { CommandTooLong, NoSuchShard } { queue_command(fleet, command)? }
-    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { CommandTooLong, NoSuchShard, MembersError } {
+    fn send(command: Command) fails { discord.Error } { queue_command(fleet, command)? }
+    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { discord.Error } {
         fetch_members(fleet, query)?
     }
     fn latency(shard: u64) -> Option<u64> { shard_latency(fleet, shard) }

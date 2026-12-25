@@ -26,8 +26,8 @@ Users, roles and channels in options are IDs, and the objects come beside them, 
 
 ```blood
 let resolved = discord.ResolvedData {}
-resolved.users.insert("5", discord.User { id: discord.Snowflake.new(5), username: "bob" })
-discord.testing.command("since", options: [("who", .Text("5"))], resolved: resolved)
+resolved.users.insert("5", discord.User { id: discord.Snowflake.new(5), username: "bob", ..std.Default.default() })
+let event = discord.testing.command("since", options: [("who", .Text("5"))], resolved: resolved)
 ```
 
 `discord.RestStub.requests()` has every request with its route, path and body. A request gets `{}` as its answer, from which any object can

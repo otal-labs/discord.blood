@@ -24,9 +24,7 @@ pub fn enter_voice(guild_id: Snowflake, channel_id: Snowflake) -> Option<VoiceSe
     // Before the bot asks, or the answers could come first.
     let watch = Bot.watch(interactions.Filter { kind: .Voice, guild_id: .Some(guild_id) }, inbox.sink())
     defer Bot.unwatch(watch)
-    gateway.Client.send(.UpdateVoiceState(gateway.VoiceStateUpdate { guild_id, channel_id: .Some(channel_id) })) catch {
-        _ => fail Error.Invalid { detail: "this process doesn't run the shard of guild $guild_id" },
-    }
+    gateway.Client.send(.UpdateVoiceState(gateway.VoiceStateUpdate { guild_id, channel_id: .Some(channel_id) }))?
     let until = std.sys.Clock.now() + 10_000_000_000
     let server = VoiceServer { guild_id, channel_id, user_id, session_id: Secret {}, token: Secret {}, endpoint: "" }
     let (in_channel, has_server) = (false, false)

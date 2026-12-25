@@ -21,7 +21,8 @@ fn on_update(update: discord.Update<Command>) needs { Voice } fails { discord.Er
     ctx.reply("Playing.")?
     let played = try play(server)
     // The bot stays in the channel until it says otherwise.
-    let _: Option<()> = try discord.gateway.Client.send(.UpdateVoiceState(discord.gateway.VoiceStateUpdate { guild_id: guild, channel_id: .None }))
+    let left = try discord.gateway.Client.send(.UpdateVoiceState(discord.gateway.VoiceStateUpdate { guild_id: guild, channel_id: .None }))
+    if left is .Err(error) { fail error.clone() }
     if played is .Err(_) { fail .Refused { why: "I couldn't join the call." } }
 }
 

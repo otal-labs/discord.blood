@@ -14,8 +14,8 @@ pub struct WaitOptions {
 /// Waits for a click or a choice in a select menu that `accept` says yes to. It has to be answered like any other
 /// interaction, and doesn't reach the bot's handler. `.None` if none came in time.
 ///
-/// The handler keeps its thread while it waits. For something that may take hours, give the component an ID of its own
-/// and handle it in `Update.Component` instead.
+/// While it waits, another handler can run, up to `Config.waiting_handlers`. For something that may take hours, give the
+/// component an ID of its own and handle it in `Update.Component` instead.
 pub fn wait_for_click(options: WaitOptions, accept: (Interaction) -> bool from { accept }) -> Option<Context> needs { Bot, std.sys.Clock } {
     match wait_for(.Click, options, { event => if event is .InteractionCreate(i) { accept(i) } else { false } }) {
         .Some(.InteractionCreate(interaction)) => .Some(Context.new(move interaction)),

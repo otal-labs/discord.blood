@@ -12,7 +12,7 @@ They arrive as `Update.Event`:
 .Event(.MessageCreate(message)) => if message.content == "!ping" {
     let _ = discord.rest.create_message(message.channel_id, discord.MessageCreateRequest { content: .Some("Pong!") })?
 },
-.Event(.GuildMemberAdd(event)) => ...,
+.Event(.GuildMemberAdd(event)) => std.sys.Stdio.eprintln("${event.member.user.username} joined server ${event.guild_id}"),
 ```
 
 The list also chooses the bot's intents, so Discord doesn't send what you didn't ask for. Some intents bring other events along. Those are
@@ -33,13 +33,45 @@ An event this version doesn't know, or can't read, is `Event.Unknown { name, dat
 Handlers run at the same time, so two messages from one channel may be handled together. If you need each server's events one after
 another, use `discord.gateway.run`, which keeps their order and gives you the bare events.
 
+## Only a few fields of very many events
+
+`run` decodes every event it hands you, with all of its fields. A bot that looks at a word or two in millions of messages can skip that:
+`discord.gateway.run_envelopes` hands over each event undecoded, and you read it as a struct with just the fields you need.
+
+```blood
+@derive(std.Json)
+struct Written { content: str = "", channel_id: discord.Snowflake }
+
+pub fn main() needs { std.sys.Env } fails { discord.Error, discord.gateway.RunError, std.sys.IoError } {
+    let config = discord.Config {
+        events: [.MessageCreate],
+        more_intents: discord.gateway.Intents.MESSAGE_CONTENT,
+        ..discord.Config.from_env()
+    }
+    provide { http.Client.Host, discord.Settings.Of(move config), discord.Live } {
+        let _ = discord.gateway.run_envelopes() { event =>
+            if event.kind != .MessageCreate { return }
+            let .Ok(written) = (try event.decode<Written>()) else { return }
+            if written.content == "!ping" {
+                let sent = try discord.rest.create_message(written.channel_id, discord.MessageCreateRequest { content: .Some("Pong!") })
+                if sent is .Err(error) { std.Log.error("$error") }
+            }
+        }?
+    }
+}
+```
+
+`event.kind` says what happened, and `event.raw()` is its whole JSON. This is only the gateway: it doesn't register commands, `ctx` and
+`wait_for_click` don't exist here, and what the handler fails with is yours to deal with. Like `gateway.run`, it keeps each server's
+events in order, so a slow handler holds back other servers that share its thread.
+
 ## Talking to the gateway
 
 Add `discord.gateway.Client` to a handler's `needs`:
 
 ```blood
-discord.gateway.Client.send(.UpdatePresence(presence))
-let members = discord.gateway.Client.members(discord.gateway.MemberQuery { guild_id })
+discord.gateway.Client.send(.UpdatePresence(discord.gateway.Presence { status: .Idle }))?
+let members = discord.gateway.Client.members(discord.gateway.MemberQuery { guild_id })?
 ```
 
 `Config.presence` is what the bot shows from the start.

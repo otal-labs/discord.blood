@@ -25,9 +25,10 @@ pub layer Endpoint(public_key: str): http.App needs { Queue, std.sys.Clock } fai
         if !is_from_discord(key, signature, timestamp, req.body_bytes(), std.sys.Clock.wall().ns) { return http.Response.status(401) }
         match read_request(req.route_id == EVENTS, req.body_bytes()) {
             .Pong => http.Response.json(200, discord.PongInteractionCallbackRequest {}),
-            .Nothing => http.Response.status(204),
+            .Nothing => http.Response.empty(204),
             .Bad => http.Response.status(400),
-            .Handle { event, status } => http.Response.status(if Queue.push_now(move event) { status } else { 503 }),
+            // Discord wants these without a body.
+            .Handle { event, status } => http.Response.empty(if Queue.push_now(move event) { status } else { 503 }),
         }
     }
 }

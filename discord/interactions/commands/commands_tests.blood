@@ -49,6 +49,25 @@ priv enum TestCommand {
     Play,
 }
 
+/// Discord allows the same name once for each kind of command.
+@derive(discord.Commands, std.Eq, std.Show)
+priv enum SameName {
+    @discord.Commands(kind: .Message, name: "report")
+    OnMessage { message: discord.Message },
+    @discord.Commands(kind: .User, name: "report")
+    OnUser { who: discord.User },
+    /// Reports something
+    Report,
+}
+
+test "commands of different kinds may share a name" {
+    let resolved = r#""target_id":"7","resolved":{"messages":{"7":{"id":"7"}},"users":{"7":{"id":"7"}}}"#
+    for (kind, wanted) in [(1u64, "Report"), (2, "OnUser"), (3, "OnMessage")] {
+        let interaction: discord.Interaction = std.json.decode("{\"type\":2,\"data\":{\"name\":\"report\",\"type\":$kind,$resolved}}")?
+        assert "${interaction.command<SameName>()?}".starts_with("SameName.$wanted")
+    }
+}
+
 priv fn read(data: str) -> Result<TestCommand, discord.CommandError> {
     let interaction: discord.Interaction = std.json.decode("{\"type\":2,\"data\":$data}") ?? discord.Interaction {}
     try interaction.command<TestCommand>()

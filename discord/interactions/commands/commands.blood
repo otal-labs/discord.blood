@@ -26,6 +26,7 @@ namespace discord
         discord.interactions.definitions, discord.interactions.add_choices, discord.interactions.add_options,
         discord.interactions.required, discord.interactions.optional, discord.interactions.with_default,
         discord.interactions.target, discord.interactions.unknown_command, discord.interactions.subcommand_of,
+        discord.interactions.key_of,
         discord.OptionValue,
     ],
 )
@@ -48,5 +49,5 @@ pub enum CommandError {
 /// Reads the command somebody ran.
 pub fn Interaction.command<C: Commands>(interaction: Interaction) -> C fails { CommandError } {
     let .Some(.Command(data)) = interaction.data else { fail .NotACommand }
-    C.read(interactions.Invocation { name: data.name, options: data.options, data })?
+    C.read(interactions.Invocation { name: data.name, type: data.type, options: data.options, data })?
 }

@@ -4,6 +4,8 @@ namespace discord.interactions
 /// One command, or a subcommand or group inside `data`.
 pub struct Invocation {
     pub name: view str,
+    /// `.Chat` for a subcommand or group.
+    pub type: discord.ApplicationCommandType,
     pub options: [discord.CommandDataOption],
     pub data: view discord.CommandData,
 }
@@ -36,11 +38,23 @@ priv fn subcommand(command: discord.CommandDefinition) -> discord.OptionDefiniti
 pub fn subcommand_of(call: Invocation) -> Invocation from { call } fails { discord.CommandError } {
     for option in call.options {
         if option.type == .SubCommand || option.type == .SubCommandGroup {
-            return Invocation { name: option.name, options: option.options, data: call.data }
+            return Invocation { name: option.name, type: .Chat, options: option.options, data: call.data }
         }
     }
     fail discord.CommandError.MissingOption { option: call.name.to_owned() }
 }
+
+/// What tells commands apart: each kind has names of its own. A slash command's name can't have a colon.
+pub fn command_key(type: discord.ApplicationCommandType, name: str) -> str {
+    match type {
+        .User => "user:$name",
+        .Message => "message:$name",
+        .PrimaryEntryPoint => "entry:$name",
+        _ => name.clone(),
+    }
+}
+
+pub fn key_of(call: Invocation) -> str { command_key(call.type, call.name.to_owned()) }
 
 pub fn unknown_command(call: Invocation) -> discord.CommandError { .UnknownCommand { name: call.name.to_owned() } }
 

@@ -2,7 +2,7 @@ namespace discord.gateway
 
 /// Sends the request and gathers its chunks. They're decoded here, on the caller's task, not on the shard's.
 priv fn fetch_members(fleet: Fleet, query: MemberQuery) -> Vec<discord.GuildMember>
-    needs { std.sys.Clock } fails { CommandTooLong, NoSuchShard, MembersError } {
+    needs { std.sys.Clock } fails { discord.Error } {
     let nonce = fleet.shared.with { mut s =>
         s.next_nonce += 1
         "m${s.next_nonce}"
@@ -22,7 +22,7 @@ priv fn fetch_members(fleet: Fleet, query: MemberQuery) -> Vec<discord.GuildMemb
                 .None => (Vec.new<Vec<u8>>(), Option<u64>.None),
             }
         }
-        if rate_limited is .Some(retry_after_ms) { fail MembersError.RateLimited { retry_after_ms } }
+        if rate_limited is .Some(retry_after_ms) { fail discord.Error.RateLimited { retry_after_ms } }
         for text in fresh {
             quiet_since = now_ms()
             chunks += 1
@@ -32,8 +32,8 @@ priv fn fetch_members(fleet: Fleet, query: MemberQuery) -> Vec<discord.GuildMemb
             members.append_move(move chunk.members)
             if chunks >= chunk.chunk_count { return members }
         }
-        if fleet.stopping.load(.Acquire) != RUNNING { fail MembersError.Stopped }
-        if now_ms() - quiet_since > MEMBERS_TIMEOUT_MS { fail MembersError.TimedOut }
+        if fleet.stopping.load(.Acquire) != RUNNING { fail .Cancelled }
+        if now_ms() - quiet_since > MEMBERS_TIMEOUT_MS { fail .Transport { detail: "Discord sent no members for 30 seconds" } }
         // The answer takes a round trip to Discord, so a few milliseconds more don't matter.
         std.sys.Clock.sleep(std.time.millis(5))
     }

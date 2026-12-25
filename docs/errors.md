@@ -9,6 +9,7 @@ Everything that talks to Discord fails with `discord.Error`:
 | `Transport` | No answer came. For a change, it's unknown whether Discord made it |
 | `Decode` | The answer isn't what this version expects |
 | `Invalid` | Discord would refuse this, so it wasn't sent |
+| `RateLimited { retry_after_ms }` | Asked the gateway for all members of a server too soon. REST requests wait by themselves |
 | `Refused { why }` | The bot itself says no |
 | `CannotRun` | The bot can't start or go on |
 | `Cancelled` | The task was cancelled |

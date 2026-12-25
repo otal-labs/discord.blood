@@ -25,6 +25,7 @@ pub layer Bot.Live: Bot, interactions.Queue needs { std.sys.Clock } {
 
     fn push(move event: Event) { interactions.enqueue(desk, move event, 0) }
     fn push_now(move event: Event) -> bool { interactions.enqueue_now(desk, move event, 0) }
+    fn open(handlers: u64, threads: u64) { interactions.open_staff(desk, handlers, threads) }
     fn next() -> Option<Event> { interactions.next_unclaimed(desk) }
     fn end() { interactions.end_queue(desk) }
 }

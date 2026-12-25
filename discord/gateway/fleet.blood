@@ -146,8 +146,10 @@ priv fn shard_latency(fleet: Fleet, shard: u64) -> Option<u64> {
     fleet.shared.with { mut s => s.latency[index] }
 }
 
-priv fn queue_command(fleet: Fleet, command: Command) fails { CommandTooLong, NoSuchShard } {
-    let _ = command.encode()?
+priv fn queue_command(fleet: Fleet, command: Command) fails { discord.Error } {
+    let _ = command.encode() catch {
+        CommandTooLong { bytes } => fail discord.Error.Invalid { detail: "a gateway command has $bytes bytes, and Discord takes $MAX_PAYLOAD_BYTES" },
+    }
     let count = fleet.config.shard_count
     let guild = match command {
         .UpdatePresence(presence) => {
@@ -157,7 +159,7 @@ priv fn queue_command(fleet: Fleet, command: Command) fails { CommandTooLong, No
         .RequestSoundboardSounds { guild_ids } => {
             // One request may name guilds of several shards.
             for guild in guild_ids {
-                if shard_index(fleet, guild.shard(count)).is_none() { fail NoSuchShard { shard: guild.shard(count) } }
+                if shard_index(fleet, guild.shard(count)).is_none() { fail elsewhere(guild, count) }
             }
             for index in 0..fleet.shards {
                 let mine = [id for id in guild_ids if shard_index(fleet, id.shard(count)) == .Some(index)]
@@ -169,8 +171,12 @@ priv fn queue_command(fleet: Fleet, command: Command) fails { CommandTooLong, No
         .RequestMembers(query) => query.guild_id,
         .RequestChannelInfo { guild_id } => guild_id,
     }
-    let .Some(index) = shard_index(fleet, guild.shard(count)) else { fail NoSuchShard { shard: guild.shard(count) } }
+    let .Some(index) = shard_index(fleet, guild.shard(count)) else { fail elsewhere(guild, count) }
     push_command(fleet, index, command.clone())
+}
+
+priv fn elsewhere(guild: discord.Snowflake, shard_count: u64) -> discord.Error requires shard_count > 0 {
+    .Invalid { detail: "guild $guild is on shard ${guild.shard(shard_count)}, which this process doesn't run" }
 }
 
 priv fn push_command(fleet: Fleet, index: u64, move command: Command) {

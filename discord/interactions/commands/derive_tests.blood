@@ -1,0 +1,20 @@
+namespace discord.interactions
+
+test "a subcommand can't have settings that Discord has only for whole commands" {
+    let quiet = std.meta.Variant { name: "Ban", fields: [], attrs: [std.meta.AttrArg { key: "name", value: .Str { value: "ban" } }] }
+    assert (try no_top_settings("Admin", quiet)).is_ok()
+    for key in ["permissions", "contexts", "installs", "nsfw", "kind"] {
+        let ban = std.meta.Variant { attrs: [std.meta.AttrArg { key: key.clone(), value: .Str { value: "" } }], ..quiet.clone() }
+        assert (try no_top_settings("Admin", ban)).is_err()
+    }
+}
+
+test "a default has to be something a user could have typed" {
+    let sides = discord.OptionDefinition { type: .Integer, min_value: .Some(.Integer(-5)), max_value: .Some(.Integer(10)) }
+    let allows = [(-6i64, false), (-5i64, true), (10i64, true), (11i64, false)]
+    for (value, allowed) in allows { assert (try check_default("sides", .I64 { value }, sides)).is_ok() == allowed }
+    let name = discord.OptionDefinition { min_length: .Some(2), max_length: .Some(3) }
+    for (value, allowed) in [("é", false), ("éé", true), ("four", false)] {
+        assert (try check_default("name", .Str { value: value.clone() }, name)).is_ok() == allowed
+    }
+}

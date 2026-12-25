@@ -15,6 +15,11 @@ priv enum Small {
     Ban,
     /// Not too often
     Rare,
+    /// Answers, then fails
+    Late {
+        /// Whether with a follow-up instead of an edit
+        follow_up: bool = false,
+    },
 }
 
 @derive(discord.CustomId)
@@ -33,6 +38,11 @@ priv fn on_update(update: discord.Update<Small>) needs { discord.Rest, discord.B
             .Ban => {
                 ctx.need_permissions(discord.Permissions.BAN_MEMBERS)?
                 ctx.reply("banned")?
+            },
+            .Late { follow_up } => {
+                ctx.defer()?
+                if follow_up { let _ = ctx.follow_up("the answer")? } else { ctx.edit("the answer")? }
+                fail .Transport { detail: "" }
             },
             .Rare => {
                 ctx.cooldown("rare", 5)?
@@ -65,6 +75,17 @@ test "the first answer is a callback, and later ones fill in or follow up" {
             "POST /webhooks/{webhook_id}/{webhook_token}",
         ]
         assert discord.testing.replies() == ["hi", "done", "one more"]
+    }
+}
+
+test "an error after a deferred answer doesn't overwrite it" {
+    for (follow_up, filled_in) in [(false, "PATCH /webhooks/{webhook_id}/{webhook_token}/messages/@original"), (true, "POST /webhooks/{webhook_id}/{webhook_token}")] {
+        provide { discord.testing.Offline } {
+            send(discord.testing.command("late", options: [("follow_up", .Bool(follow_up))]))
+            assert discord.testing.replies() == ["the answer", "Something went wrong. Try again later."]
+            let sent = routes()
+            assert sent[1] == filled_in && sent[2] == "POST /webhooks/{webhook_id}/{webhook_token}"
+        }
     }
 }
 

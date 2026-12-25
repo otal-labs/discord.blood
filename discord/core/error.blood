@@ -11,6 +11,8 @@ pub enum Error {
     Transport { detail: str },
     /// The answer isn't what this version expects.
     Decode { detail: str },
+    /// The gateway wants the bot to wait before it asks for this again. Requests over `Rest` wait by themselves.
+    RateLimited { retry_after_ms: u64 },
     /// Discord would refuse this, so it wasn't sent.
     Invalid { detail: str },
     /// A command that says no, such as to somebody without the permission. `discord.run` shows `why` to the user, so

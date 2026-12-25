@@ -10,8 +10,8 @@ Shards connect in the order and at the speed Discord allows. After a lost connec
 Give each process a part of the shards, and all of them the same `shard_count`:
 
 ```blood
-discord.Config { shard_count: .Some(32), first_shard: 0, end_shard: .Some(16), ..discord.Config.from_env() }
-discord.Config { shard_count: .Some(32), first_shard: 16, ..discord.Config.from_env() }
+let first = discord.Config { shard_count: .Some(32), first_shard: 0, end_shard: .Some(16), ..discord.Config.from_env() }
+let second = discord.Config { shard_count: .Some(32), first_shard: 16, ..discord.Config.from_env() }
 ```
 
 They don't know of each other. Start them one after another, or they connect faster than Discord allows. Cooldowns, the cache and rate
@@ -19,7 +19,7 @@ limits are each process's own. Let only one register the commands, and set `regi
 
 ## Threads
 
-Each shard has a thread, and so has each handler (`Config.handlers`, 32 at first). If that's more than the system allows, the bot says so
-when it starts. Handlers that wait for Discord or a database use no processor time, so more of them than processors is fine.
+Each shard has a thread, and so has each handler: `Config.handlers` (32 at first) that run, and `Config.waiting_handlers` (96) more so that
+others can wait for a click. If the shards and running handlers are more than the system allows, the bot says so when it starts. Handlers that wait for Discord or a database use no processor time, so more of them than processors is fine.
 
 If all handlers are busy, events wait: a thousand first, and then the shards stop reading. Heartbeats go on.

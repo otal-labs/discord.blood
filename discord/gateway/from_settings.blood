@@ -7,8 +7,8 @@ pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
     let fleet: Fleet = fleet_or_log()?
     defer drop_fleet(move fleet)
 
-    fn send(command: Command) fails { CommandTooLong, NoSuchShard } { queue_command(fleet, command)? }
-    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { CommandTooLong, NoSuchShard, MembersError } {
+    fn send(command: Command) fails { discord.Error } { queue_command(fleet, command)? }
+    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { discord.Error } {
         fetch_members(fleet, query)?
     }
     fn latency(shard: u64) -> Option<u64> { shard_latency(fleet, shard) }

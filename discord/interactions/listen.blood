@@ -1,12 +1,12 @@
 /// Where events come from while the bot runs.
 namespace discord.interactions
 
-/// Registers the commands, and returns how many handlers may run at once beside `others` threads.
-pub fn prepare<C: discord.Commands>(others: u64) -> u64 needs { discord.Rest, discord.Settings, std.Log, std.tasks.Tasks } fails { discord.Error } {
+/// Registers the commands, and returns how many threads have to take events, beside `others` that do something else.
+pub fn prepare<C: discord.Commands>(others: u64) -> u64 needs { discord.Rest, discord.Settings, Queue, std.Log, std.tasks.Tasks } fails { discord.Error } {
     try {
-        let handlers = count_handlers(others)?
+        let threads = count_threads(others)?
         register<C>()?
-        handlers
+        threads
     } catch { error => fail logged(error) }
 }
 
@@ -18,14 +18,20 @@ priv fn register<C: discord.Commands>() needs { discord.Rest, discord.Settings }
     let _ = discord.register_commands<C>(discord.rest.get_my_application()?.id, guild_id: settings.register_in)?
 }
 
-priv fn count_handlers(others: u64) -> u64 needs { discord.Settings, std.tasks.Tasks } fails { discord.Error } {
-    let handlers = std.num.max(discord.Settings.read().handlers, 1)
+priv fn count_threads(others: u64) -> u64 needs { discord.Settings, Queue, std.tasks.Tasks } fails { discord.Error } {
+    let settings = discord.Settings.read()
+    let handlers = std.num.max(settings.handlers, 1)
     let limit = std.tasks.Tasks.carrier_limit()
     if others + handlers >= limit {
         fail .CannotRun { detail: "$handlers handlers and $others threads for the network are more than the $limit this system allows" }
     }
-    handlers
+    let threads = handlers + std.num.min(settings.waiting_handlers, (limit - others - handlers).saturating_sub(SPARE_THREADS))
+    Queue.open(handlers, threads)
+    threads
 }
+
+/// What stays for a bot's own tasks.
+priv const SPARE_THREADS: u64 = 16
 
 /// Has to come before the handlers' threads start: a thread takes over which signals are blocked, and one that doesn't
 /// block them lets Ctrl-C end the process at once.

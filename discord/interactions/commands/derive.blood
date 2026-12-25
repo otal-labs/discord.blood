@@ -219,6 +219,36 @@ priv fn check_limits(f: std.meta.Field, shape: ValueShape, mut option: discord.O
     if option.autocomplete && !is_text && !is_number { fail refuse(label, "only text and numbers can have `autocomplete`") }
 }
 
+/// A default that Discord wouldn't let a user type is a mistake, and the handler may rely on the limits.
+priv fn check_default(field: str, value: std.meta.Literal, option: discord.OptionDefinition) fails { std.meta.Refused } {
+    if value is .Str { value: text } {
+        let n = chars(text)
+        if n < (option.min_length ?? 0) || n > (option.max_length ?? 6000) { fail refuse(field, "its default has $n characters, which `min_length` and `max_length` don't allow") }
+    }
+    let .Some(number) = number_of(value) else { return }
+    let is_low = number_in(option.min_value) is .Some(min) && number < min
+    let is_high = number_in(option.max_value) is .Some(max) && number > max
+    if is_low || is_high { fail refuse(field, "its default is outside of `min` and `max`") }
+}
+
+priv fn number_in(limit: Option<discord.InputValue>) -> Option<f64> {
+    match limit { .Some(.Integer(n)) => .Some(n.to_f64()), .Some(.Number(n)) => .Some(n), _ => .None }
+}
+
+/// A default past 2^53 may be off by a little, but it is past every limit anyway.
+@overflow(wrap)
+priv fn number_of(value: std.meta.Literal) -> Option<f64> {
+    match value {
+        .U32 { value } => .Some(value.to_f64()),
+        .U64 { value } => .Some(value.to_f64()),
+        .I32 { value } => .Some(value.to_f64()),
+        .I64 { value } => .Some(value.to_f64()),
+        .F64 { bits } | .Float { bits } => .Some(std.f64.from_bits(bits)),
+        .Int { high, low } => .Some(if high < 0 { low.to_i64().to_f64() } else { low.to_f64() }),
+        _ => .None,
+    }
+}
+
 priv fn only_for_variants(f: std.meta.Field) fails { std.meta.Refused } {
     for attr in f.attrs {
         match attr.key {
@@ -262,6 +292,7 @@ priv fn plan_field(s: std.meta.Schema, f: std.meta.Field) -> (FieldPlan, discord
         required: !optional,
     }
     check_limits(f, shape, mut option)?
+    if fallback is .Some(value) { check_default(f.name, value, option)? }
     (FieldPlan { ty, optional: inner.is_some(), is_choice: shape.is_choice, name, fallback }, option)
 }
 
@@ -315,18 +346,30 @@ priv fn nested_in(s: std.meta.Schema, v: std.meta.Variant) -> Option<std.meta.Ty
     if v.fields.len() == 1 && std.meta.has_impl(s, v.fields[0].ty) { .Some(v.fields[0].ty) } else { .None }
 }
 
+/// Discord has these only for whole commands. Dropped quietly, a subcommand for moderators would be there for everybody.
+priv fn no_top_settings(top: str, v: std.meta.Variant) fails { std.meta.Refused } {
+    for attr in v.attrs {
+        match attr.key {
+            "permissions" | "contexts" | "installs" | "nsfw" | "kind" | "launch" =>
+                fail refuse(top, "Discord has no `${attr.key}` for a subcommand, so take it off `${v.name}`. On the top command it covers all of its subcommands"),
+            _ => {},
+        }
+    }
+}
+
 /// Checks the enum inside a command, which may hold one more level.
 priv fn check_nested(s: std.meta.Schema, label: str, ty: std.meta.Ty, depth: u64) fails { std.meta.Refused } {
     if depth > 2 { fail refuse(label, "Discord has no more levels than command, group and subcommand") }
     let inner = variants_of(s, ty)
     if inner.is_empty() || inner.len() > MAX_OPTIONS { fail refuse(label, "a command or group has 1 to 25 subcommands, not ${inner.len()}") }
     for v in inner {
+        no_top_settings(label, v)?
         if v.positional || nested_in(s, v).is_some() { check_nested(s, label, v.fields[0].ty, depth + 1)? }
     }
 }
 
 priv struct Names { definitions: std.meta.Def, add_choices: std.meta.Def, add_options: std.meta.Def, required: std.meta.Def,
-    optional: std.meta.Def, with_default: std.meta.Def, target: std.meta.Def, unknown: std.meta.Def, inner: std.meta.Def, value: std.meta.Def }
+    optional: std.meta.Def, with_default: std.meta.Def, target: std.meta.Def, unknown: std.meta.Def, inner: std.meta.Def, key: std.meta.Def, value: std.meta.Def }
 
 priv fn names_of(s: std.meta.Schema) -> Names fails { std.meta.Refused } {
     Names {
@@ -339,6 +382,7 @@ priv fn names_of(s: std.meta.Schema) -> Names fails { std.meta.Refused } {
         target: std.meta.declared_use(s, "discord.interactions.target")?,
         unknown: std.meta.declared_use(s, "discord.interactions.unknown_command")?,
         inner: std.meta.declared_use(s, "discord.interactions.subcommand_of")?,
+        key: std.meta.declared_use(s, "discord.interactions.key_of")?,
         value: std.meta.declared_use(s, "discord.OptionValue")?,
     }
 }
@@ -409,7 +453,7 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
         let made = if inits.is_empty() { std.meta.enum_unit(mut b, target, variant) }
             else if v.positional { std.meta.positional_variant(mut b, target, variant, inits) }
             else { std.meta.push_expr(mut b, .EnumInit { ty: target, variant: variant.clone(), type_args: [], fields: inits }) }
-        arms.push(std.meta.arm(mut b, std.meta.str_pat(mut b, command.name), made))
+        arms.push(std.meta.arm(mut b, std.meta.str_pat(mut b, command_key(command.type, command.name)), made))
         known.push(move command)
     }
     let json = std.json.encode(known)
@@ -417,7 +461,7 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let steps: Vec<std.meta.Step> = [.Let { name: "all", ty: list, value: quote { $(names.definitions)($json) } }]
     for addition in additions { steps.push(.Do { expr: addition }) }
     let definitions = std.meta.seq(mut b, steps, all)
-    let read = quote { match $call.name { ..$arms, _ => fail $(names.unknown)($call) } }
+    let read = quote { match $(names.key)($call) { ..$arms, _ => fail $(names.unknown)($call) } }
     std.meta.emit(b, [
         std.meta.ImplFn { name: "definitions", overflow: .Default, body: definitions },
         std.meta.ImplFn { name: "read", overflow: .Default, body: read },

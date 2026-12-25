@@ -19,7 +19,7 @@ enum Command {
 snake_case, so `BanMember` is `/ban_member`.
 
 An option is optional if its type is an `Option` or if it has a default. Discord wants the optional ones last. A default has to be a
-plain number, text or bool.
+plain number, text or bool, and one the user could have given: inside `min` and `max`, for example.
 
 ## Types
 
@@ -91,7 +91,8 @@ enum Tag {
 }
 ```
 
-That's `/tag show` and `/tag list`, and arrives as `.Tag(.Show { name })`.
+That's `/tag show` and `/tag list`, and arrives as `.Tag(.Show { name })`. `permissions`, `contexts`, `installs` and `nsfw` belong on the
+command and cover all of its subcommands. Discord has no such settings for a single one, so check inside the handler instead.
 
 ## In the menu of a user or message
 
@@ -130,6 +131,16 @@ An option with `autocomplete: true` sends `Update.Typing` while the user types:
 ```blood
 .Typing { ctx, typing } => ctx.suggest(matching_tags(typing.text))?,
 ```
+
+A suggestion is a `discord.ChoiceDefinition`: what the user sees, and the value the option gets. Discord shows the first 25.
+
+```blood
+fn matching_tags(typed: str) -> Vec<discord.ChoiceDefinition> {
+    [discord.ChoiceDefinition { name: tag.clone(), value: .Text(tag.clone()) } for tag in ["rules", "roles"] if tag.starts_with(typed)]
+}
+```
+
+For a number, the value is `.Integer(5)` or `.Number(0.5)`.
 
 `typing.command` is the command with its subcommand, such as `"tag show"`, and `typing.option` the option's name. Users can still send
 text you didn't suggest.

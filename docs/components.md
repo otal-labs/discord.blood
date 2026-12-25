@@ -19,6 +19,8 @@ A button sends back its custom ID, up to 100 characters. Derive `discord.CustomI
 enum Click {
     Tea { cups: u64 },
     Page { number: u64, @discord.CustomId(max_length: 40) search: str },
+    Drink,
+    Feedback,
 }
 ```
 
@@ -30,7 +32,8 @@ When somebody clicks, read it back:
 ```blood
 .Component(ctx) => match ctx.id<Click>() {
     .Some(.Tea { cups }) => ctx.edit("$cups cups")?,
-    .Some(.Page { number, search }) => ...,
+    .Some(.Page { number, search }) => ctx.edit("Page $number of the results for $search")?,
+    .Some(_) => ctx.defer_update()?,
     // From an older version of the bot.
     .None => ctx.reply("This button is too old.", ephemeral: true)?,
 },
@@ -44,7 +47,7 @@ A plain `str` is an ID too, as `"no"` above.
 ## Select menus
 
 ```blood
-discord.ui.select(Click.Drink, .Text([
+let menu = discord.ui.select(Click.Drink, .Text([
     discord.ui.choice("tea", "Tea"),
     discord.ui.choice("coffee", "Coffee", "Freshly ground"),
 ]), placeholder: "Pick up to two", max: 2)?
@@ -81,7 +84,7 @@ value and `ctx.input_values("files")` several.
 For a short question, a handler can wait:
 
 ```blood
-let clicked = discord.wait_for_click(message_id: .Some(id), user_id: .Some(ctx.user().id), seconds: 30) { _ => true }
+let clicked = discord.wait_for_click(message_id: .Some(message_id), user_id: .Some(ctx.user().id), seconds: 30) { _ => true }
 match clicked {
     .Some(click) => click.edit("Done.")?,
     .None => ctx.edit("Too late.")?,
@@ -91,5 +94,6 @@ match clicked {
 `wait_for_modal`, `wait_for_message` and `wait_for_reaction` work the same way. The function at the end decides whether an event is the
 right one. What it accepts doesn't reach the bot's handler.
 
-A waiting handler keeps its thread, one of `Config.handlers` (32 unless you change it). For questions that can stay open for hours, use IDs
-with state instead.
+A handler that waits makes room for another, up to `Config.waiting_handlers` (96 unless you change it). Past that, waiting ones count as
+running, and with `Config.handlers` of them the bot takes nothing new until one is done. A waiting handler is also lost when the bot
+restarts. For questions that can stay open for hours, use IDs with state instead.
