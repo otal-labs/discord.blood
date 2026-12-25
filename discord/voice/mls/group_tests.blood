@@ -223,3 +223,20 @@ test "a welcome whose tree names leaves it doesn't have is refused" {
         assert (try read_all(call.clients[0].group, outside)) is .Err(.NotMember)
     }
 }
+
+test "a group stops at the last epoch instead of trapping" {
+    provide { SeededRandom(4) } {
+        let call = new_call()?
+        let joiner = new_joiner("1")?
+        let at_end = test_welcome(joiner.package, call.sender, CALL, std.u64.MAX, [])?
+        assert (try Group.join(at_end, joiner.package, joiner.secrets, CALL, call.sender)) is .Err(.WrongEpoch)
+
+        let before = test_welcome(joiner.package, call.sender, CALL, std.u64.MAX - 1, [])?
+        let group = Group.join(before, joiner.package, joiner.secrets, CALL, call.sender)?
+        let first = [test_remove(call.gateway, CALL, std.u64.MAX - 1, 0)].to_vec()
+        let last = group.commit(read_all(group, first)?, joiner.signer)?.group
+        assert last.epoch() == std.u64.MAX
+        let more = [test_add(call.gateway, CALL, std.u64.MAX, new_joiner("2")?.package)].to_vec()
+        assert (try last.commit(read_all(last, more)?, joiner.signer)) is .Err(.WrongEpoch)
+    }
+}
