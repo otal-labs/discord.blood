@@ -40,6 +40,7 @@ priv struct MembersWait {
     /// The messages that came since it last looked.
     fresh: Vec<Vec<u8>> = [],
     rate_limited_ms: Option<u64> = .None,
+    is_sent: bool = false,
 }
 
 priv const RUNNING: u64 = 0
@@ -165,19 +166,20 @@ priv fn elsewhere(guild: discord.Snowflake, shard_count: u64) -> discord.Error r
     .Invalid { detail: "guild $guild is on shard ${guild.shard(shard_count)}, which this process doesn't run" }
 }
 
+// `queued` changes only under the lock of what it counts, so it's never behind.
 priv fn push_command(fleet: Fleet, index: u64, move command: Command) {
-    fleet.shared.with { mut s => s.commands[index].push_back(move command) }
-    let _ = fleet.queued.fetch_add(1, .Release)
+    fleet.shared.with { mut s =>
+        s.commands[index].push_back(command)
+        let _ = fleet.queued.fetch_add(1, .Release)
+    }
     wake(fleet, index)
 }
 
 priv fn push_presence(fleet: Fleet, index: u64, move presence: Presence) {
-    let is_first = fleet.shared.with { mut s =>
-        let is_first = s.presences[index].is_none()
+    fleet.shared.with { mut s =>
+        if s.presences[index].is_none() { let _ = fleet.queued.fetch_add(1, .Release) }
         s.presences[index] = .Some(presence)
-        is_first
     }
-    if is_first { let _ = fleet.queued.fetch_add(1, .Release) }
     wake(fleet, index)
 }
 
@@ -197,19 +199,18 @@ priv fn next_command_at(fleet: Fleet, index: u64, session: Session) -> u64 {
 
 /// Takes the next command that may go out at `now`.
 priv fn pop_command(fleet: Fleet, index: u64, session: Session, now: u64) -> Option<Command> {
-    let command: Option<Command> = fleet.shared.with { mut s =>
-        if session.presence_at() <= now && s.presences[index] is .Some(presence) {
-            let command = Command.UpdatePresence(presence.clone())
-            s.presences[index] = .None
-            .Some(command)
+    fleet.shared.with { mut s =>
+        let command: Option<Command> = if session.presence_at() <= now && s.presences[index].is_some() {
+            match std.mem.take(mut s.presences[index]) { .Some(presence) => .Some(.UpdatePresence(presence)), .None => .None }
         } else if session.command_at() <= now {
             s.commands[index].pop_front()
         } else {
             .None
         }
+        if command.is_some() { let _ = fleet.queued.fetch_sub(1, .Release) }
+        if command is .Some(.RequestMembers(query)) { for w in mut s.waits { if w.nonce == query.nonce { w.is_sent = true } } }
+        command
     }
-    if command.is_some() { let _ = fleet.queued.fetch_sub(1, .Release) }
-    command
 }
 
 /// Puts an event in the mailbox of its place. Returns whether that is getting full, so that the shard should pause.

@@ -53,8 +53,8 @@ pub shareable service discord.gateway.Client {
     /// ready and Discord's send limit allows it. It fails if the command is too long, or if another process runs the
     /// guild's shard.
     fn send(command: Command) fails { discord.Error }
-    /// Asks for members and waits for all of them. For a very large guild, `send` a `Command.RequestMembers` and
-    /// handle each `GuildMembersChunk` instead, which doesn't hold everybody in memory.
+    /// Asks for members, once the shard is ready, and waits for all of them. For a very large guild, `send` a
+    /// `Command.RequestMembers` and handle each `GuildMembersChunk` instead, which doesn't hold everybody in memory.
     /// Discord allows a request for all members of a guild every 30 seconds, and it fails with `RateLimited` before.
     fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { discord.Error }
     /// How long the shard's last heartbeat took to be answered, in milliseconds.

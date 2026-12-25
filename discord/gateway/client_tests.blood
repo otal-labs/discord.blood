@@ -516,6 +516,35 @@ test "nothing of a new session is handled before its Ready" {
     }
 }
 
+test "a request for members waits for its shard, and one that's given up is never sent" {
+    provide { std.sys.Clock.Live, std.sys.Poll.Test, std.tasks.PoolTasks } {
+        let fleet = new_fleet(Config { token: "made-up-token", intents: Intents.none(), workers: 1 })
+        defer drop_fleet(move fleet)
+        let s = ready_session(0)
+        let other = Command.RequestChannelInfo { guild_id: discord.Snowflake.new(9) }
+        // Never sent, so it can only end with the scope.
+        let given_up: Result<Vec<discord.GuildMember>, std.tasks.Timeout> = try {
+            with_timeout(std.time.millis(50)) { fetch_members(fleet, MemberQuery { guild_id: discord.Snowflake.new(9) }) ?? [] }
+        }
+        assert given_up.is_err()
+        queue_command(fleet, other)?
+        assert pop_command(fleet, 0, s, 0) == .Some(other) && pop_command(fleet, 0, s, 0).is_none()
+        assert fleet.queued.load(.Acquire) == 0
+    }
+}
+
+test "the time for an answer about members starts when the request is sent" {
+    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.tasks.PoolTasks } {
+        let fleet = new_fleet(Config { token: "made-up-token", intents: Intents.none(), workers: 1 })
+        defer drop_fleet(move fleet)
+        fleet.shared.with { mut s => s.waits.push(MembersWait { nonce: "m0" }) }
+        queue_command(fleet, .RequestMembers(MemberQuery { guild_id: discord.Snowflake.new(9), nonce: "m0" }))?
+        assert !fleet.shared.with { mut s => s.waits[0].is_sent }
+        let _ = pop_command(fleet, 0, ready_session(0), 0)
+        assert fleet.shared.with { mut s => s.waits[0].is_sent }
+    }
+}
+
 test "a process that has no shards to run says so" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
         provide { discord.gateway.Client.Live(Config { shard_count: 4, first_shard: 4, ..test_config(1) }) } {

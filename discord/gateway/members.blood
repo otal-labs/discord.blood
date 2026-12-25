@@ -1,6 +1,7 @@
 namespace discord.gateway
 
-/// Sends the request and gathers its chunks. They're decoded here, on the caller's task, not on the shard's.
+/// Sends the request, once the shard is ready, however long that takes, and gathers its chunks. They're decoded here, on
+/// the caller's task, not on the shard's.
 priv fn fetch_members(fleet: Fleet, query: MemberQuery) -> Vec<discord.GuildMember>
     needs { std.sys.Clock } fails { discord.Error } {
     let nonce = fleet.shared.with { mut s =>
@@ -16,12 +17,14 @@ priv fn fetch_members(fleet: Fleet, query: MemberQuery) -> Vec<discord.GuildMemb
     let chunks: u64 = 0
     let quiet_since = now_ms()
     loop {
-        let (fresh, rate_limited): (Vec<Vec<u8>>, Option<u64>) = fleet.shared.with { mut s =>
+        let (fresh, rate_limited, is_sent): (Vec<Vec<u8>>, Option<u64>, bool) = fleet.shared.with { mut s =>
             match (s.waits.find_index { w => w.nonce == nonce }) {
-                .Some(i) => (std.mem.take(mut s.waits[i].fresh), s.waits[i].rate_limited_ms),
-                .None => (Vec.new<Vec<u8>>(), Option<u64>.None),
+                .Some(i) => (std.mem.take(mut s.waits[i].fresh), s.waits[i].rate_limited_ms, s.waits[i].is_sent),
+                .None => (Vec.new<Vec<u8>>(), Option<u64>.None, true),
             }
         }
+        // Discord can't be late with an answer before it has the question.
+        if !is_sent { quiet_since = now_ms() }
         if rate_limited is .Some(retry_after_ms) { fail discord.Error.RateLimited { route: "gateway: request guild members", retry_after_ms } }
         for text in fresh {
             quiet_since = now_ms()
@@ -32,15 +35,28 @@ priv fn fetch_members(fleet: Fleet, query: MemberQuery) -> Vec<discord.GuildMemb
             members.append_move(move chunk.members)
             if chunks >= chunk.chunk_count { return members }
         }
-        if fleet.stopping.load(.Acquire) != RUNNING { fail .Cancelled }
+        if fleet.stopping.load(.Acquire) != RUNNING || std.tasks.scope_cancelled() { fail .Cancelled }
         if now_ms() - quiet_since > MEMBERS_TIMEOUT_MS { fail .Transport { detail: "Discord sent no members for 30 seconds" } }
         // The answer takes a round trip to Discord, so a few milliseconds more don't matter.
         std.sys.Clock.sleep(std.time.millis(5))
     }
 }
 
+/// Also takes back a request that hasn't gone out, which would only use up the guild's one in 30 seconds.
 priv fn stop_waiting(fleet: Fleet, nonce: str) {
-    fleet.shared.with { mut s => s.waits.retain { w => w.nonce != nonce } }
+    fleet.shared.with { mut s =>
+        s.waits.retain { w => w.nonce != nonce }
+        for index in 0..s.commands.len() {
+            for _ in 0..s.commands[index].len() {
+                let .Some(command) = s.commands[index].pop_front() else { break }
+                if command is .RequestMembers(query) && query.nonce == nonce {
+                    let _ = fleet.queued.fetch_sub(1, .Release)
+                } else {
+                    s.commands[index].push_back(command)
+                }
+            }
+        }
+    }
     let _ = fleet.waiting.fetch_sub(1, .Release)
 }
 
