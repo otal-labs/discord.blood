@@ -326,7 +326,7 @@ priv fn check_nested(s: std.meta.Schema, label: str, ty: std.meta.Ty, depth: u64
 }
 
 priv struct Names { definitions: std.meta.Def, add_choices: std.meta.Def, add_options: std.meta.Def, required: std.meta.Def,
-    optional: std.meta.Def, with_default: std.meta.Def, target: std.meta.Def, unknown: std.meta.Def, inner: std.meta.Def, value: std.meta.Def }
+    optional: std.meta.Def, with_default: std.meta.Def, target: std.meta.Def, unknown: std.meta.Def, inner: std.meta.Def, key: std.meta.Def, value: std.meta.Def }
 
 priv fn names_of(s: std.meta.Schema) -> Names fails { std.meta.Refused } {
     Names {
@@ -339,6 +339,7 @@ priv fn names_of(s: std.meta.Schema) -> Names fails { std.meta.Refused } {
         target: std.meta.declared_use(s, "discord.interactions.target")?,
         unknown: std.meta.declared_use(s, "discord.interactions.unknown_command")?,
         inner: std.meta.declared_use(s, "discord.interactions.subcommand_of")?,
+        key: std.meta.declared_use(s, "discord.interactions.key_of")?,
         value: std.meta.declared_use(s, "discord.OptionValue")?,
     }
 }
@@ -409,7 +410,7 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
         let made = if inits.is_empty() { std.meta.enum_unit(mut b, target, variant) }
             else if v.positional { std.meta.positional_variant(mut b, target, variant, inits) }
             else { std.meta.push_expr(mut b, .EnumInit { ty: target, variant: variant.clone(), type_args: [], fields: inits }) }
-        arms.push(std.meta.arm(mut b, std.meta.str_pat(mut b, command.name), made))
+        arms.push(std.meta.arm(mut b, std.meta.str_pat(mut b, command_key(command.type, command.name)), made))
         known.push(move command)
     }
     let json = std.json.encode(known)
@@ -417,7 +418,7 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let steps: Vec<std.meta.Step> = [.Let { name: "all", ty: list, value: quote { $(names.definitions)($json) } }]
     for addition in additions { steps.push(.Do { expr: addition }) }
     let definitions = std.meta.seq(mut b, steps, all)
-    let read = quote { match $call.name { ..$arms, _ => fail $(names.unknown)($call) } }
+    let read = quote { match $(names.key)($call) { ..$arms, _ => fail $(names.unknown)($call) } }
     std.meta.emit(b, [
         std.meta.ImplFn { name: "definitions", overflow: .Default, body: definitions },
         std.meta.ImplFn { name: "read", overflow: .Default, body: read },
