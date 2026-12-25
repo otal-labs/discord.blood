@@ -69,3 +69,72 @@ test "a command and a webhook event reach the handlers as from the gateway, or D
         }
     }
 }
+
+/// Answers over HTTP
+@derive(discord.Feature)
+priv struct Hello {}
+priv fn Hello.run(hello: Hello, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("hello")? }
+
+@derive(discord.Feature)
+@discord.Feature(kind: .Events)
+priv struct Added {}
+priv fn Added.unknown(added: Added, event: discord.Event) needs { discord.Rest } fails { discord.Error } {
+    if event is .Unknown { name, .. } { let _ = discord.rest.create_message(discord.testing.CHANNEL_ID, discord.MessageCreateRequest { content: .Some(name.clone()) })? }
+}
+
+@derive(discord.Feature)
+@discord.Feature(text: "!ping")
+priv struct NeverHere {}
+priv fn NeverHere.run(never: NeverHere, message: discord.Message) needs { discord.Rest } fails { discord.Error } { let _ = message.reply("Pong!")? }
+
+@deriver(discord.features, attr_owner: discord.Feature, uses: [Hello, Hello.run, Added, Added.unknown, NeverHere, NeverHere.run])
+priv trait Served {}
+@derive(Served)
+priv fn over_http(call: discord.Call) {}
+
+/// Posts to the bot as Discord does, again until it listens. Returns the status.
+priv fn post(url: str, body: str) -> u16 needs { http.Client, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    while std.sys.Clock.now() < deadline {
+        let call = http.ClientRequest.new(.Post, url).with_text_body(body)
+        call.headers.set("X-Signature-Ed25519", std.enc.hex_str(std.crypto.ed25519_sign(SEED, std.bytes.of_str("$now$body")))) ?? ()
+        call.headers.set("X-Signature-Timestamp", "$now") ?? ()
+        let answer: Option<http.ClientResponse> = try http.Client.execute(call)
+        if answer is .Some(response) { return response.status }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    0
+}
+
+/// A port that was free a moment ago.
+priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = http.listen(0)?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.local_port(listener)?
+}
+
+@timeout(ms: 30000)
+test "a bot of features over HTTP registers, answers, warns of what can't reach it, and stops" {
+    provide {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        std.sys.Stdio.Capture, discord.LogToStderr, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live,
+        http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
+        discord.Settings.Of(discord.Config { token: "made-up-token", handlers: 1 }),
+        discord.interactions.Endpoint(std.enc.hex_str(std.crypto.ed25519_public(SEED))),
+    } {
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")
+        let port = free_port()?
+        scope {
+            let bot = fork { (try discord.serve_features(port, Served_for_over_http)).is_ok() }
+            let command = r#"{"type":2,"id":"1","token":"made-up-token","data":{"name":"hello","type":1}}"#
+            assert post("http://127.0.0.1:$port/interactions", command) == 202
+            assert post("http://127.0.0.1:$port/events", r#"{"type":1,"event":{"type":"APPLICATION_AUTHORIZED","data":{}}}"#) == 204
+            std.sys.Signals.Test.inject(.Term)
+            assert bot.join_ok()
+        }
+        assert discord.testing.replies() == ["hello", "APPLICATION_AUTHORIZED"]
+        assert discord.RestStub.requests().any { request => request.route == "PUT /applications/{application_id}/commands" }
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("only through the gateway")
+    }
+}
