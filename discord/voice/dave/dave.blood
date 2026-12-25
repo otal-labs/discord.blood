@@ -99,13 +99,14 @@ priv fn drop_joining(mut dave: Dave) {
 /// what keeps nonces apart, and each epoch is entered once: a commit leads to the next one and a
 /// welcome's epoch depends on a key package that is used up here. Transitions only pick a sealer, so
 /// however the gateway repeats or mixes them, no count starts over under the same key.
-priv fn enter_epoch(mut dave: Dave, move group: mls.Group) fails { mls.Error } {
+priv fn enter_epoch(mut dave: Dave, move group: mls.Group, mut box: Outbox) fails { mls.Error } {
     let sealer = new_sealer(media_secret(group, dave.user)) catch { _ => fail mls.Error.Unsupported }
     let code = displayable_code(group.epoch_authenticator(), 6)
     drop_group(mut dave)
     drop_joining(mut dave)
     dave.entered += 1
     dave.sealers.push(EpochSealer { epoch: dave.entered, sealer, code })
+    for answered in [Topic.KeyPackage, Topic.Commit, Topic.Refusal] { settle(mut box, answered) }
     dave.group = .Some(group)
 }
 
@@ -131,11 +132,12 @@ priv fn wipe_dave(mut dave: Dave) {
 
 /// Starts over as a pending member: a new key package, and a local group in case this client's
 /// commit is the one that founds the shared group.
-priv fn become_pending(mut dave: Dave, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
+priv fn become_pending(mut dave: Dave, mut box: Outbox, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
     drop_group(mut dave)
     drop_joining(mut dave)
     let (package, secrets) = mls.KeyPackage.new(dave.signer, be_bytes(dave.user))?
-    out.push(binary(OP_KEY_PACKAGE, package.to_bytes()))
+    settle(mut box, .Commit)
+    post(mut box, .KeyPackage, binary(OP_KEY_PACKAGE, package.to_bytes()), mut out)
     dave.joining = .Some(Joining { package, secrets })
     create_local_group(mut dave)?
 }
@@ -155,11 +157,11 @@ priv fn refuses(mut dave: Dave, version: u16) -> bool {
 }
 
 /// The session description named the call's version.
-priv fn start_dave(mut dave: Dave, version: u16, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
+priv fn start_dave(mut dave: Dave, version: u16, mut box: Outbox, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
     dave.version = version
     dave.passthrough_until = if version == 0 { std.u64.MAX } else { 0 }
     out.push(.Emit(.EncryptionChanged(if version == 0 { .Off } else { .Waiting })))
-    if version > 0 { become_pending(mut dave, mut out)? }
+    if version > 0 { become_pending(mut dave, mut box, mut out)? }
 }
 
 priv fn add_user(mut dave: Dave, user: u64) { if !dave.users.contains(user) { dave.users.push(user) } }
@@ -168,7 +170,7 @@ priv fn remove_user(mut dave: Dave, user: u64) { if user != dave.user { dave.use
 
 /// Handles one binary message of the voice gateway. A message that fails a check changes nothing,
 /// except that a bad commit or welcome makes this client ask to be added again.
-priv fn receive_dave(mut dave: Dave, op: u8, payload: [u8], now: u64, mut out: Vec<Action>)
+priv fn receive_dave(mut dave: Dave, op: u8, payload: [u8], now: u64, mut box: Outbox, mut out: Vec<Action>)
     needs { std.sys.Random } fails { mls.Error } {
     match op {
         25 => if !is_established(dave) {
@@ -177,25 +179,26 @@ priv fn receive_dave(mut dave: Dave, op: u8, payload: [u8], now: u64, mut out: V
             if dave.external is .Some(known) { if known == external { return } }
             dave.external = .Some(external)
             drop_group(mut dave)
+            settle(mut box, .Commit)
             if dave.joining is .Some(_) { create_local_group(mut dave)? }
         },
-        27 => receive_proposals(mut dave, payload, mut out)?,
+        27 => receive_proposals(mut dave, payload, mut box, mut out)?,
         29 | 30 => {
             if payload.len < 2 { fail mls.Error.Malformed }
             let id = std.bytes.load_u16_be(payload, 0)
             let message = payload[2..payload.len]
             let joined = try {
-                if op == 29 { receive_commit(mut dave, message)? } else { receive_welcome(mut dave, message)? }
+                if op == 29 { receive_commit(mut dave, message, mut box)? } else { receive_welcome(mut dave, message, mut box)? }
             } catch {
                 mls.Error.NoRandom => fail mls.Error.NoRandom,
                 _ => {
-                    recover(mut dave, id, mut out)?
+                    recover(mut dave, id, mut box, mut out)?
                     false
                 }
             }
             if joined {
                 dave.recoveries = 0
-                prepare(mut dave, id, DAVE_VERSION, now, mut out)?
+                prepare(mut dave, id, DAVE_VERSION, now, mut box, mut out)?
             }
         }
         _ => (),
@@ -203,18 +206,18 @@ priv fn receive_dave(mut dave: Dave, op: u8, payload: [u8], now: u64, mut out: V
 }
 
 /// https://daveprotocol.com/#recovery-from-invalid-commit-or-welcome
-priv fn recover(mut dave: Dave, transition: u16, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
+priv fn recover(mut dave: Dave, transition: u16, mut box: Outbox, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
     dave.recoveries += 1
     if dave.recoveries > MAX_RECOVERIES {
         dave.failure = .Some(.EncryptionFailed)
         return
     }
-    out.push(text(OP_INVALID_COMMIT_WELCOME, TransitionId { transition_id: transition }))
-    become_pending(mut dave, mut out)?
+    post(mut box, .Refusal, text(OP_INVALID_COMMIT_WELCOME, TransitionId { transition_id: transition }), mut out)
+    become_pending(mut dave, mut box, mut out)?
 }
 
 /// Queues or revokes proposals, then commits to all that are left.
-priv fn receive_proposals(mut dave: Dave, payload: [u8], mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
+priv fn receive_proposals(mut dave: Dave, payload: [u8], mut box: Outbox, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
     let .Some(group) = dave.group else { return }
     if payload.len == 0 || payload[0] > 1 { fail mls.Error.Malformed }
     let at: u64 = 1
@@ -242,13 +245,15 @@ priv fn receive_proposals(mut dave: Dave, payload: [u8], mut out: Vec<Action>) n
         }
         for id in revoked { dave.proposals.retain { queued => !std.bytes.eq(queued.id, id) } }
     }
+    // The last commit covers other proposals than these.
+    settle(mut box, .Commit)
     // Until the gateway revokes the proposal for somebody who has left, there is nothing to commit to.
     if dave.proposals.is_empty() || !is_queue_welcome(dave)? { return }
     let .Some(base) = dave.group else { return }
     let commit = base.commit(dave.proposals, dave.signer)?
     let message = commit.message.clone()
     if commit.welcome is .Some(welcome) { message.push_bytes(welcome) }
-    out.push(binary(OP_COMMIT_WELCOME, message))
+    post(mut box, .Commit, binary(OP_COMMIT_WELCOME, message), mut out)
     if dave.commits.len() == MAX_COMMITS {
         dave.commits[0].group.wipe()
         let _ = dave.commits.remove(0) catch { std.NotFound {} => return }
@@ -271,7 +276,7 @@ priv fn is_queue_welcome(dave: Dave) -> bool fails { mls.Error } {
 
 /// Moves to the epoch a commit starts. Returns false for a commit that isn't meant for this
 /// client, such as one that crosses its reset.
-priv fn receive_commit(mut dave: Dave, message: [u8]) -> bool fails { mls.Error } {
+priv fn receive_commit(mut dave: Dave, message: [u8], mut box: Outbox) -> bool fails { mls.Error } {
     let .Some(group) = dave.group else { return false }
     if dave.proposals.is_empty() && group.epoch() == 0 { return false }
     if !is_queue_welcome(dave)? { fail mls.Error.NotMember }
@@ -286,11 +291,11 @@ priv fn receive_commit(mut dave: Dave, message: [u8]) -> bool fails { mls.Error 
             group.apply(message, dave.proposals)?
         }
     }
-    enter_epoch(mut dave, next)?
+    enter_epoch(mut dave, next, mut box)?
     true
 }
 
-priv fn receive_welcome(mut dave: Dave, message: [u8]) -> bool fails { mls.Error } {
+priv fn receive_welcome(mut dave: Dave, message: [u8], mut box: Outbox) -> bool fails { mls.Error } {
     if is_established(dave) { fail mls.Error.WrongGroup }
     let .Some(joining) = dave.joining else { fail mls.Error.NotMember }
     let .Some(external) = dave.external else { fail mls.Error.WrongGroup }
@@ -298,13 +303,13 @@ priv fn receive_welcome(mut dave: Dave, message: [u8]) -> bool fails { mls.Error
     for member in group.members() {
         if !dave.users.contains(user_of(member.identity)?) { fail mls.Error.NotMember }
     }
-    enter_epoch(mut dave, group)?
+    enter_epoch(mut dave, group, mut box)?
     true
 }
 
 /// Gets ready for a transition: from now on frames of the new epoch or version open, and once the
 /// gateway says so this client sends them too.
-priv fn prepare(mut dave: Dave, id: u16, version: u16, now: u64, mut out: Vec<Action>) fails { mls.Error } {
+priv fn prepare(mut dave: Dave, id: u16, version: u16, now: u64, mut box: Outbox, mut out: Vec<Action>) fails { mls.Error } {
     if refuses(mut dave, version) { return }
     let epoch: Option<u64> = .None
     if version == 0 {
@@ -315,23 +320,25 @@ priv fn prepare(mut dave: Dave, id: u16, version: u16, now: u64, mut out: Vec<Ac
         epoch = .Some(dave.entered)
     }
     let transition = Transition { id, version, epoch }
-    if id == 0 { return apply_transition(mut dave, transition, now, mut out) }
+    if id == 0 { return apply_transition(mut dave, transition, now, mut box, mut out) }
     dave.transitions.retain { waiting => waiting.id != id }
     dave.transitions.push(transition)
-    out.push(text(OP_TRANSITION_READY, TransitionId { transition_id: id }))
+    post(mut box, .Ready { transition: id }, text(OP_TRANSITION_READY, TransitionId { transition_id: id }), mut out)
 }
 
-priv fn execute(mut dave: Dave, id: u16, now: u64, mut out: Vec<Action>) {
+priv fn execute(mut dave: Dave, id: u16, now: u64, mut box: Outbox, mut out: Vec<Action>) {
     let found = dave.transitions.find_index { waiting => waiting.id == id } ?? return
     let transition = dave.transitions[found]
     // Whatever was announced before this one will not run any more.
+    for i in 0..=found { settle(mut box, .Ready { transition: dave.transitions[i].id }) }
     dave.transitions = [dave.transitions[i] for i in found + 1..dave.transitions.len()]
-    apply_transition(mut dave, transition, now, mut out)
+    apply_transition(mut dave, transition, now, mut box, mut out)
 }
 
-priv fn apply_transition(mut dave: Dave, transition: Transition, now: u64, mut out: Vec<Action>) {
+priv fn apply_transition(mut dave: Dave, transition: Transition, now: u64, mut box: Outbox, mut out: Vec<Action>) {
     if transition.version == 0 {
         drop_group(mut dave)
+        for moot in [Topic.KeyPackage, Topic.Commit, Topic.Refusal] { settle(mut box, moot) }
         dave.passthrough_until = std.u64.MAX
     } else {
         dave.passthrough_until = std.num.min(dave.passthrough_until, now + KEY_GRACE_MS)
@@ -345,9 +352,11 @@ priv fn apply_transition(mut dave: Dave, transition: Transition, now: u64, mut o
 }
 
 /// The gateway announces a new group or version (https://daveprotocol.com/#dave_protocol_prepare_epoch-24).
-priv fn prepare_epoch(mut dave: Dave, epoch: u64, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
+priv fn prepare_epoch(mut dave: Dave, epoch: u64, mut box: Outbox, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
     // Any other epoch keeps the group, and with one version of DAVE there is nothing else to change.
-    if epoch == 1 { become_pending(mut dave, mut out)? }
+    if epoch != 1 { return }
+    settle(mut box, .Refusal)
+    become_pending(mut dave, mut box, mut out)?
 }
 
 priv fn media_secret(group: mls.Group, user: u64) -> [u8; 16] {

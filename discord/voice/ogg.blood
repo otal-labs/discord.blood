@@ -18,6 +18,12 @@ priv const PAGE_HEADER: u64 = 27
 /// Longer than any Opus packet of 120 ms.
 priv const MAX_PACKET: u64 = 61_440
 
+/// Whether a file that begins like this has an Opus stream in it. Every stream of an Ogg file is
+/// announced before the first one goes on.
+priv fn is_ogg_opus(head: [u8]) -> bool {
+    head.len >= 4 && head[0..4] == b"OggS" && std.bytes.find(head, 0, head.len, "OpusHead") < head.len
+}
+
 /// Adds the next bytes of the stream and appends the audio packets they complete to `out`.
 pub fn OggReader.push(mut reader: OggReader, bytes: [u8], mut out: Vec<Vec<u8>>) {
     reader.input.push_bytes(bytes)

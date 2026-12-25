@@ -57,3 +57,22 @@ test "noise in place of an Ogg stream gives nothing and stays bounded" (seed: u6
     assert out.is_empty()
     assert reader.input.len() < 70_000
 }
+
+test "a file that isn't Ogg Opus is refused before it replaces what plays" {
+    provide { std.sys.Host, http.LiteralLookup } {
+        assert is_ogg_opus(tone()?)
+        // Vorbis in Ogg, an MP3 and an empty file.
+        let vorbis = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x1e\x01vorbis".to_vec()
+        let others: Vec<Vec<u8>> = [vorbis, b"ID3 OpusHead".to_vec(), []]
+        for bytes in others { assert !is_ogg_opus(bytes) }
+
+        let call = join(test_server())?
+        let refusals: u64 = 0
+        for path in ["discord/voice/testdata/tone.opus", "discord/voice/README.md"] {
+            try { call.play_file(path)? } catch { NotOggOpus {} => refusals += 1, std.sys.IoError { .. } => refusals += 100 }
+        }
+        let still_plays = call.file is .Some(_)
+        call.leave()
+        assert refusals == 1 && still_plays
+    }
+}

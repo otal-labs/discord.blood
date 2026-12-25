@@ -1,0 +1,144 @@
+namespace discord.voice
+
+/// A server on this machine that never says a word.
+fn silent_server() -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+}
+
+fn local_call(port: u16) -> Connection needs { Host } fails { JoinError } {
+    let server = test_server()
+    server.endpoint = "127.0.0.1:$port"
+    join(server)?
+}
+
+@timeout(ms: 20000)
+test "cancelling the task ends next_event, whatever its deadline" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup } {
+        let listener = silent_server()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let is_cut_off = try {
+            with_timeout(std.time.millis(200)) {
+                if (try local_call(port)) is .Ok(call) {
+                    let _ = call.next_event(std.u64.MAX)
+                    call.leave()
+                }
+            }
+            false
+        } catch {
+            std.tasks.Timeout { .. } => true,
+        }
+        assert is_cut_off
+    }
+}
+
+/// A resolver that takes ten seconds to find nothing.
+layer SlowLookup: http.HostLookup needs { std.sys.Clock.TestControl } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        fail http.FetchError.NoAddress { host: host.clone() }
+    }
+}
+
+test "the clock is read again after a slow lookup, for the deadline and for the pause between tries" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Test } { provide { SlowLookup } {
+        let call = join(test_server())?
+        let start = now_ms()
+        let first = call.next_event(start + 5_000)
+        let took = now_ms() - start
+        let second = call.next_event(start + 5_000)
+        let pause = call.reconnect_at - now_ms()
+        call.leave()
+        assert first is .None && second is .None
+        assert took == 10_000 && pause == 1_000
+    } } }
+}
+
+/// Opens a WebSocket to `port` and gives it to a call that takes itself for connected.
+fn connected_call(port: u16) -> Connection needs { Host } fails { JoinError, discord.ws.Error } {
+    let socket = discord.ws.Socket.dial("ws://127.0.0.1:$port", discord.ws.Dial { allow_insecure: true })?
+    let call = local_call(port) catch {
+        e => {
+            socket.abort()
+            fail e
+        }
+    }
+    replace_socket(mut call, .Some(socket))
+    link_up(mut call.session)
+    call
+}
+
+/// Upgrades one connection, and reads nothing more until it is told to close.
+fn deaf_server(listener: std.os.Fd, done: std.sync.WaitFlag) needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move fd)
+    let head = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(head).contains("\r\n\r\n") { if std.sys.Net.recv(fd, mut head)? == 0 { return } }
+    let text = std.text.from_utf8_lossy(head)
+    for line in text.lines() {
+        if line.starts_with("Sec-WebSocket-Key: ") {
+            let accept = http.websocket_accept_key(line[19..])
+            std.sys.Net.send(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n")?
+        }
+    }
+    let _ = done.wait_timeout(15_000_000_000)
+}
+
+@timeout(ms: 20000)
+test "a server that stops reading holds nothing up and counts as one failure" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup } {
+        let listener = silent_server()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let done = std.sync.WaitFlag.new()
+        defer std.sync.WaitFlag.close(move done)
+        let (attempts, wait, waiting) = scope {
+            let server = fork { try deaf_server(listener, done) }
+            let connected: Option<Connection> = try connected_call(port)
+            let found: (u64, u64, bool) = match move connected {
+                .Some(call) => {
+                    // More than any buffer on the way takes.
+                    call.actions.push(.SendBinary(Vec.filled(32_000_000, 0u8)))
+                    perform(mut call, 1_000)
+                    let is_waiting = match call.socket { .Some(socket) => socket.interest().contains(.Writable), .None => false }
+                    for _ in 0..3 { call.actions.push(.SendText("{}")) }
+                    perform(mut call, 1_000)
+                    let found = (call.session.attempts, call.reconnect_at, is_waiting)
+                    call.leave()
+                    found
+                }
+                .None => (99, 0, false),
+            }
+            done.notify_all()
+            let _ = server.join()
+            found
+        }
+        assert waiting && attempts == 1 && wait == 1_000
+    }
+}
+
+test "playback waits for the others to show up and for their keys, but not for an empty call" {
+    provide { std.sys.Host, http.LiteralLookup } {
+        let call = local_call(1)?
+        link_up(mut call.session)
+        call.session.mode = .Aes256Gcm
+        receive_text(mut call.session, description(1), 1_000, mut call.actions)
+        call.actions.clear()
+        call.play_stream()
+        for _ in 0..10 { call.feed_packet([0x78, 1]) }
+        let left: Vec<u64> = []
+        call.session.keepalive_at = std.u64.MAX
+        let wake = next_wake(call, 1_500)
+        // Nobody is known to be there yet. Two seconds later there is nobody, and it plays on unheard.
+        for now in [1_000u64, 2_999, 3_000] {
+            play(mut call, now)
+            left.push(call.player.queue.len())
+        }
+        // Somebody comes, but without keys nothing can be sent to them.
+        let _ = told(mut call.session, r#"{"op":11,"d":{"user_ids":["2001"]}}"#, 3_010)
+        play(mut call, 3_100)
+        left.push(call.player.queue.len())
+        call.leave()
+        assert left == [10, 10, 9, 9] && wake == 3_000
+    }
+}

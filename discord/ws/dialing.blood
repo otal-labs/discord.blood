@@ -1,0 +1,275 @@
+namespace discord.ws
+
+/// A connection that is being opened a step at a time, so that its owner can do other things meanwhile. Only looking up
+/// the host blocks. Every one has to end in a `step` that returns the socket or fails, or in `abort`.
+pub struct Dialing {
+    priv target: http.Url,
+    priv options: Dial,
+    /// Those not tried yet, the next one last.
+    priv addresses: Vec<std.sys.SocketAddr>,
+    priv deadline: u64,
+    /// When the address being tried has had its share of the time.
+    priv share_ends: u64,
+    /// Why the last address failed.
+    priv last: Error = .NoAddress,
+    priv poll: std.sys.Poller,
+    priv stage: Stage,
+}
+
+priv enum Stage {
+    /// Nothing is open, and the next address is up. No `step` ends here.
+    Idle,
+    Connecting { fd: std.os.Fd },
+    Securing { handshake: tls.io.Handshake },
+    Upgrading { socket: Socket, client: http.WsClient },
+}
+
+pub enum Dialed { Open { socket: Socket }, Waiting { dialing: Dialing } }
+
+/// Looks the host up. The first `step` begins to connect.
+pub fn Dialing.start(url: str, options: Dial) -> Dialing needs { Host } fails { Error } {
+    let deadline = std.sys.Clock.now().saturating_add(options.timeout_ms.saturating_mul(1_000_000))
+    let target = http.ws_parse_url(url) catch { _ => fail Error.BadUrl }
+    let is_secure = target.scheme == .Https
+    if !is_secure && !options.allow_insecure { fail Error.Insecure }
+    let port = if target.port != 0 { target.port } else if is_secure { 443 } else { 80 }
+    let addresses: Vec<std.sys.SocketAddr> = []
+    for text in http.HostLookup.resolve(target.host) catch { _ => fail Error.NoAddress } {
+        if (try std.sys.SocketAddr.parse_ip(text, port)) is .Ok(address) { addresses.push(address) }
+    }
+    addresses.reverse()
+    let poll = std.sys.Poll.open() catch { e => fail Error.Network(e) }
+    Dialing { target, options, addresses, deadline, share_ends: deadline, poll, stage: .Idle }
+}
+
+/// Goes on as far as it can without waiting. After `.Waiting`, call it again once `raw_fd` is ready for `interest`, or
+/// at `due`.
+pub fn Dialing.step(move d: Dialing) -> Dialed needs { Host } fails { Error } {
+    loop (d: Dialing = d) {
+        let now = std.sys.Clock.now()
+        if now >= d.deadline {
+            d.abort()
+            fail Error.TimedOut
+        }
+        let stage = move d.stage
+        d.stage = .Idle
+        match move stage {
+            .Idle => {
+                let address = d.addresses.pop() catch {
+                    std.NotFound {} => {
+                        let last = std.mem.replace(mut d.last, .NoAddress)
+                        d.abort()
+                        fail last
+                    },
+                }
+                // An address that doesn't answer mustn't use up the time of those after it.
+                d.share_ends = now + (d.deadline - now) / (d.addresses.len() + 1)
+                let started = try std.sys.Net.connect_start(address)
+                match move started {
+                    .Ok(started) => {
+                        let fd = match move started { .Connected { fd } => fd, .InProgress { fd } => fd }
+                        let watched = try std.sys.Poll.register_fd(mut d.poll, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Writable))
+                        if watched is .Err(e) {
+                            d.last = Error.Network(e.clone())
+                            std.sys.Net.close_quiet(move fd)
+                        } else {
+                            enter(mut d, .Connecting { fd })
+                        }
+                    },
+                    .Err(e) => d.last = Error.Network(e),
+                }
+                continue(d)
+            },
+            .Connecting { fd } => {
+                let ready: Vec<std.sys.PollEvent> = []
+                let _ = try std.sys.Poll.wait(mut d.poll, mut ready, .Some(0))
+                if ready.is_empty() {
+                    if now >= d.share_ends {
+                        std.sys.Net.close_quiet(move fd)
+                        d.last = .TimedOut
+                        continue(d)
+                    }
+                    enter(mut d, .Connecting { fd })
+                    return .Waiting { dialing: d }
+                }
+                let connected = try std.sys.Net.connect_finish(fd)
+                if connected is .Err(e) {
+                    std.sys.Net.close_quiet(move fd)
+                    d.last = Error.Network(e.clone())
+                    continue(d)
+                }
+                if d.target.scheme == .Https {
+                    let handshake = start_tls(move fd, d.target.host) catch {
+                        e => {
+                            d.abort()
+                            fail e
+                        },
+                    }
+                    enter(mut d, .Securing { handshake })
+                    continue(d)
+                }
+                continue(begin_upgrade(move d, .Clear { fd })?)
+            },
+            .Securing { handshake } => {
+                let step = handshake.advance() catch {
+                    e => {
+                        d.abort()
+                        fail Error.Tls(e)
+                    },
+                }
+                match move step {
+                    .Open { stream } => {
+                        continue(begin_upgrade(move d, .Tls { stream })?)
+                    },
+                    .Waiting { hs } => {
+                        enter(mut d, .Securing { handshake: hs })
+                        return .Waiting { dialing: d }
+                    },
+                }
+            },
+            .Upgrading { socket, client } => {
+                let is_open = read_upgrade(mut socket, mut client) catch {
+                    e => {
+                        socket.abort()
+                        d.abort()
+                        fail e
+                    },
+                }
+                if is_open {
+                    d.abort()
+                    return .Open { socket }
+                }
+                enter(mut d, .Upgrading { socket, client })
+                return .Waiting { dialing: d }
+            },
+        }
+    }
+}
+
+/// What to wait for, in a poller of the caller's. It can change with every step.
+pub fn Dialing.raw_fd(d: Dialing) -> i32 {
+    match d.stage {
+        .Idle => -1,
+        .Connecting { fd } => fd.borrow().raw_fd(),
+        .Securing { handshake } => handshake.borrow_fd().raw_fd(),
+        .Upgrading { socket, .. } => socket.raw_fd(),
+    }
+}
+
+pub fn Dialing.interest(d: Dialing) -> std.sys.Interest {
+    match d.stage {
+        .Idle | .Connecting { .. } => std.sys.Interest.of(.Writable),
+        .Securing { handshake } => std.sys.Interest.of(if handshake.wants_write() { .Writable } else { .Readable }),
+        .Upgrading { socket, .. } => socket.interest(),
+    }
+}
+
+/// When to call `step` again even if nothing happens, on `std.sys.Clock.now`'s clock.
+pub fn Dialing.due(d: Dialing) -> u64 {
+    if d.stage is .Connecting { .. } { std.num.min(d.share_ends, d.deadline) } else { d.deadline }
+}
+
+/// Gives up, and closes whatever is open.
+pub fn Dialing.abort(move d: Dialing) needs { std.sys.Net, std.sys.Poll } {
+    let Dialing { poll, stage, .. } = move d
+    close_poll(mut poll)
+    close_stage(move stage)
+}
+
+priv fn enter(mut d: Dialing, move next: Stage) needs { std.sys.Net, std.sys.Poll } {
+    let old = move d.stage
+    d.stage = next
+    close_stage(move old)
+}
+
+priv fn close_stage(move stage: Stage) needs { std.sys.Net, std.sys.Poll } {
+    match move stage {
+        .Idle => (),
+        .Connecting { fd } => std.sys.Net.close_quiet(move fd),
+        .Securing { handshake } => handshake.close(),
+        .Upgrading { socket, .. } => socket.abort(),
+    }
+}
+
+/// Waits until `step` has something to do.
+priv fn wait_for_step(mut d: Dialing) needs { std.sys.Poll, std.sys.Clock } fails { Error } {
+    let fd = d.raw_fd()
+    let want = if d.interest().contains(.Writable) { std.sys.InterestFlag.Writable } else { std.sys.InterestFlag.Readable }
+    let until = d.due()
+    let stage = move d.stage
+    let waited: Result<(), Error> = match move stage {
+        .Upgrading { socket, client } => {
+            let waited = try wait_for(fd, mut socket.poll, want, until)
+            d.stage = .Upgrading { socket, client }
+            waited
+        },
+        other => {
+            d.stage = other
+            try wait_for(fd, mut d.poll, want, until)
+        },
+    }
+    // `step` knows what to do when the time is up.
+    match move waited { .Ok(_) | .Err(.TimedOut) => (), .Err(e) => fail e }
+}
+
+/// Hands the server's bytes to a socket, which asks for the upgrade.
+priv fn begin_upgrade(move d: Dialing, move link: Link) -> Dialing needs { Host } fails { Error } {
+    let poll = std.sys.Poll.open() catch {
+        e => {
+            close_link(move link)
+            d.abort()
+            fail Error.Network(e)
+        },
+    }
+    let socket = Socket { link, frames: Frames.new(d.options.max_message), poll }
+    let client = try {
+        std.sys.Poll.register(mut socket.poll, socket.raw_fd(), std.sys.Token { raw: 0 }, socket.interest()) catch { e => fail Error.Network(e) }
+        let client = start_upgrade(d.target)?
+        socket.unsent.push_bytes(client.tx_view())
+        client
+    } catch {
+        e => {
+            socket.abort()
+            d.abort()
+            fail e
+        },
+    }
+    enter(mut d, .Upgrading { socket, client })
+    d
+}
+
+/// Sends the upgrade request and lets the standard library judge the answer. Frames may come right behind it. False
+/// means that the answer isn't all here.
+priv fn read_upgrade(mut s: Socket, mut client: http.WsClient) -> bool needs { std.sys.Net } fails { Error } {
+    let _ = s.flush()?
+    loop {
+        let rx = s.frames.rx.view_of()
+        let end = std.bytes.find(rx, 0, rx.len(), "\r\n\r\n")
+        if end < rx.len() {
+            let events: Vec<http.WsEvent> = []
+            client.receive(rx[..end + 4], mut events) catch { e => fail Error.Refused(e) }
+            s.frames.at = end + 4
+            s.is_early = s.frames.at < s.frames.rx.len()
+            return true
+        }
+        if rx.len() > MAX_HEAD_BYTES { fail Error.Refused(http.WsError.HeaderTooLarge { len: rx.len(), max: MAX_HEAD_BYTES }) }
+        if !s.fill()? { return false }
+    }
+}
+
+priv fn start_tls(move fd: std.os.Fd, host: str) -> tls.io.Handshake needs { Host } fails { Error } {
+    let seed: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut seed)
+    let config = try {
+        let random = random_bytes(32)?
+        let _ = std.slice.copy_bytes(mut seed, random)
+        random.zeroize()
+        tls_config(host)?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        },
+    }
+    tls.io.Handshake.client_manual(move config, move fd, seed, std.sys.Clock.wall())
+}

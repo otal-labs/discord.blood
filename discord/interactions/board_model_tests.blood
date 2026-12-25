@@ -68,7 +68,7 @@ priv fn Scene.key(s: Scene) -> Vec<u64> {
     for i in 0..s.board.queue.len() { if s.board.queue.get(i) is .Some(q) { key.push(q.event); key.push(rank(ids, q.after)) } }
     for w in s.board.watches {
         key.push(rank(ids, w.id) + 1000)
-        for i in 0..w.inbox.len() { if w.inbox.get(i) is .Some(e) { key.push(e.to_owned()) } }
+        for i in 0..w.inbox.len() { if w.inbox.get(i) is .Some(e) { key.push(e.event) } }
     }
     key.push(2000)
     for id in s.board.sleepers { key.push(rank(ids, id)) }
@@ -172,7 +172,7 @@ impl verify.Model<Scene, Move> for BoardModel {
                         s.stop_waiting(thread, event, watch)
                     } else if !s.board.hand_back(watch, click) {
                         s.refuse(click, if s.board.is_over { "" } else { "a click handed back is refused" })
-                    } else if s.board.watches.any({ w => w.id == watch && w.inbox.back() is .Some(last) && last == click }) {
+                    } else if s.board.watches.any({ w => w.id == watch && numbers(w.inbox).contains(click) }) {
                         s.broken = .Some("a click comes back to who didn't want it")
                     },
                     .Sleep(_) => s.threads[thread] = .Dozing { event, watch },
@@ -219,11 +219,22 @@ priv fn Scene.lose(mut s: Scene, before: Scene, count: u64) {
     for event in lost { s.refuse(event, if s.board.is_over { "" } else { "an event is lost before the end" }) }
 }
 
+priv fn numbers(queue: std.VecDeque<Queued<u64>>) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for i in 0..queue.len() { if queue.get(i) is .Some(q) { found.push(q.event) } }
+    found
+}
+
+priv fn is_sorted(numbers: Vec<u64>) -> bool {
+    for i in 1..numbers.len() { if numbers[i - 1] > numbers[i] { return false } }
+    true
+}
+
 /// The events in the queue and in all inboxes.
 priv fn Board.held(b: Board<WantsClicks, u64>) -> Vec<u64> {
     let held: Vec<u64> = []
     for i in 0..b.queue.len() { if b.queue.get(i) is .Some(q) { held.push(q.event) } }
-    for w in b.watches { for i in 0..w.inbox.len() { if w.inbox.get(i) is .Some(e) { held.push(e.to_owned()) } } }
+    for w in b.watches { for i in 0..w.inbox.len() { if w.inbox.get(i) is .Some(e) { held.push(e.event) } } }
     held
 }
 
@@ -257,6 +268,8 @@ priv fn Scene.rule_broken(s: Scene) -> Option<str> {
             _ => {},
         }
     }
+    // A later event has a higher number.
+    if !is_sorted(numbers(s.board.queue)) || s.board.watches.any({ w => !is_sorted(numbers(w.inbox)) }) { return .Some("events wait out of order") }
     for w in s.board.watches {
         for i in 0..s.board.queue.len() {
             if s.board.queue.get(i) is .Some(q) { if w.id > q.after && w.filter.wants(q.event) { return .Some("a click waits in the queue though somebody wants it") } }
@@ -266,7 +279,7 @@ priv fn Scene.rule_broken(s: Scene) -> Option<str> {
 }
 
 @timeout(ms: 60000)
-test "whatever threads do, no event is lost and nobody sleeps while there is work" {
+test "whatever threads do, events stay in order, none is lost and nobody sleeps while there is work" {
     for (places, events) in [(1u64, 4u64), (2, 3)] {
         let space = verify.spec<BoardModel, Scene, Move>(BoardModel { places, events }).explore(.{ name: "board", max_states: .Some(1_000_000) })
         assert space.states_len() > 5_000

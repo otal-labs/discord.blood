@@ -33,6 +33,10 @@ pub struct Connection {
     priv ogg: OggReader = OggReader {},
     priv file: Option<OpenFile>,
     priv socket: Option<discord.ws.Socket>,
+    /// The next `socket`, while it is being opened.
+    priv dialing: Option<discord.ws.Dialing>,
+    /// The descriptor of either that `poll` watches, and for what.
+    priv watched: Option<(i32, std.sys.Interest)> = .None,
     priv udp: Option<std.os.Fd>,
     priv poll: std.sys.Poller,
     priv discovery: Option<Discovery> = .None,
@@ -56,30 +60,60 @@ pub fn join(move server: Server, options: Options = .{}) -> Connection needs { H
     let session = new_session(server, options) catch { _ => fail JoinError.System }
     let _ = http.ws_parse_url(gateway_url(session)) catch { _ => fail JoinError.BadEndpoint }
     let poll = std.sys.Poll.open() catch { std.sys.IoError { .. } => fail JoinError.System }
-    Connection { session, file: .None, socket: .None, udp: .None, poll }
+    Connection { session, file: .None, socket: .None, dialing: .None, udp: .None, poll }
 }
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
 /// Runs the call until something happens or `deadline_ms` passes, on the clock of
 /// `std.sys.Clock.now` in milliseconds. After `Closed` there is nothing more.
+///
+/// It also returns `.None` soon after the task it runs in is cancelled, whatever the deadline. Leave
+/// the call then: `std.tasks.scope_cancelled()` tells.
 pub fn Connection.next_event(mut call: Connection, deadline_ms: u64) -> Option<Event> needs { Host } {
+    // Everything that takes time happens here, so that nothing else works with an old clock. The rest
+    // gets the time and returns at once.
+    let has_dialed = false
     loop {
         if call.events.pop_front() is .Some(event) { return .Some(event) }
         if call.session.link is .Closed { return .None }
         let now = now_ms()
         advance(mut call, now)
         if !call.events.is_empty() { continue }
+        // A deadline that has passed still leaves time for one try, or a caller with short ones would never connect.
+        if is_dial_due(call, now) && (now < deadline_ms || !has_dialed) {
+            has_dialed = true
+            // Looking the host up can take seconds.
+            if start_dial(mut call) is .Some(cause) { socket_lost(mut call.session, cause, now_ms(), mut call.actions) }
+            continue
+        }
         if now >= deadline_ms { return .None }
-        wait(mut call, std.num.min(deadline_ms, next_wake(call, now)))
+        if !wait(mut call, std.num.min(deadline_ms, next_wake(call, now))) {
+            socket_lost(mut call.session, .System, now_ms(), mut call.actions)
+        }
+        if std.tasks.scope_cancelled() { return .None }
     }
 }
 
-/// Plays an Ogg Opus file, in place of whatever was playing. `Finished` says when it is over, also
-/// when the file can't be read further. Other formats need converting first, as in
+/// The file holds something else than Opus in Ogg. It needs converting first, as in
 /// `ffmpeg -i in.mp3 -c:a libopus out.opus`: this package doesn't encode audio.
-pub fn Connection.play_file(mut call: Connection, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+@derive(std.Copy, std.Eq, std.Show)
+pub struct NotOggOpus {}
+
+/// Plays an Ogg Opus file, in place of whatever was playing. `Finished` says when it is over, also
+/// when the file can't be read further. If this fails, what was playing goes on.
+pub fn Connection.play_file(mut call: Connection, path: str) needs { std.sys.Fs } fails { std.sys.IoError, NotOggOpus } {
     let fd = std.sys.Fs.open(path, .Read)?
+    let head = std.bytes.Bytes.new()
+    let read = try std.sys.Fs.read_at(fd, 0, FILE_CHUNK, mut head)
+    if read is .Err(error) {
+        std.sys.Fs.close_quiet(move fd)
+        fail error
+    }
+    if !is_ogg_opus(head) {
+        std.sys.Fs.close_quiet(move fd)
+        fail NotOggOpus {}
+    }
     call.play_stream()
     replace_file(mut call, .Some(OpenFile { fd, at: 0 }))
 }
@@ -93,7 +127,7 @@ pub fn Connection.play_stream(mut call: Connection) needs { std.sys.Fs } {
     start_playing(mut call.player)
 }
 
-/// Adds the next bytes of an Ogg Opus stream, cut anywhere.
+/// Adds the next bytes of an Ogg Opus stream, cut anywhere. What is something else is dropped.
 pub fn Connection.feed(mut call: Connection, ogg: [u8]) {
     let packets: Vec<Vec<u8>> = []
     call.ogg.push(ogg, mut packets)
@@ -125,9 +159,10 @@ pub fn Connection.stop(mut call: Connection) needs { std.sys.Fs } {
 pub fn Connection.leave(move call: Connection) needs { Host } {
     close_session(mut call.session, .Left, mut call.actions)
     perform(mut call, now_ms())
-    let Connection { file, socket, udp, poll, .. } = move call
+    let Connection { file, socket, dialing, udp, poll, .. } = move call
     match move file { .Some(OpenFile { fd, .. }) => std.sys.Fs.close_quiet(move fd), .None => () }
     match move socket { .Some(socket) => socket.abort(), .None => () }
+    match move dialing { .Some(dialing) => dialing.abort(), .None => () }
     match move udp { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => () }
     let _ = try std.sys.Poll.close(mut poll)
 }
@@ -140,7 +175,7 @@ priv fn replace_file(mut call: Connection, move next: Option<OpenFile>) needs { 
 
 /// Does everything that is due at `now`.
 priv fn advance(mut call: Connection, now: u64) needs { Host } {
-    if call.socket is .None && call.session.link is .Down && now >= call.reconnect_at { open_socket(mut call, now) }
+    step_dial(mut call, now)
     read_socket(mut call, now)
     read_datagrams(mut call, now)
     if call.discovery is .Some(discovery) { if now >= discovery.retry_at { ask_for_address(mut call, now) } }
@@ -152,19 +187,44 @@ priv fn advance(mut call: Connection, now: u64) needs { Host } {
 
 /// When `advance` has something to do again, if nothing arrives before.
 priv fn next_wake(call: Connection, now: u64) -> u64 {
+    if is_hungry(call.player) && call.file is .Some(_) { return now }
     let at = next_tick(call.session)
-    if call.session.link is .Down { at = std.num.min(at, call.reconnect_at) }
+    match call.dialing {
+        .Some(dialing) => at = std.num.min(at, dialing.due() / 1_000_000 + 1),
+        .None => if call.session.link is .Down { at = std.num.min(at, call.reconnect_at) },
+    }
     if call.discovery is .Some(discovery) { at = std.num.min(at, discovery.retry_at) }
-    if !is_on_hold(call) { at = std.num.min(at, due_at(call.player)) }
+    if !is_on_hold(call, now) { at = std.num.min(at, due_at(call.player)) }
+    else if now < call.session.empty_from { at = std.num.min(at, call.session.empty_from) }
     at
 }
 
-/// Sleeps until `until`, or until a socket has something to read.
-priv fn wait(mut call: Connection, until: u64) needs { Host } {
+/// Sleeps until `until`, or until a socket is ready or the task is cancelled. False means that it
+/// can't watch the WebSocket.
+priv fn wait(mut call: Connection, until: u64) -> bool needs { Host } {
+    let wanted: Option<(i32, std.sys.Interest)> = match call.socket {
+        .Some(socket) => .Some((socket.raw_fd(), socket.interest())),
+        .None => match call.dialing { .Some(dialing) => .Some((dialing.raw_fd(), dialing.interest())), .None => .None },
+    }
+    if wanted != call.watched {
+        unwatch(mut call)
+        if wanted is .Some((fd, interest)) {
+            if (try std.sys.Poll.register(mut call.poll, fd, .{ raw: WEBSOCKET }, interest)).is_err() { return false }
+        }
+        call.watched = wanted
+    }
     let now = std.sys.Clock.now()
     let until_ns = until.saturating_mul(1_000_000)
     let ready: Vec<std.sys.PollEvent> = []
     let _ = try std.sys.Poll.wait(mut call.poll, mut ready, .Some(if until_ns > now { until_ns - now } else { 0 }))
+    true
+}
+
+/// Stops watching the WebSocket. It has to come before its descriptor closes, or the next one with the
+/// same number would seem to be watched.
+priv fn unwatch(mut call: Connection) needs { std.sys.Poll } {
+    if call.watched is .Some((fd, _)) { let _ = try std.sys.Poll.deregister(mut call.poll, fd) }
+    call.watched = .None
 }
 
 /// Carries out what the session asked for.
@@ -183,6 +243,7 @@ priv fn perform(mut call: Connection, now: u64) needs { Host } {
                 .Emit(event) => call.events.push_back(event),
                 .Close(reason) => {
                     replace_socket(mut call, .None)
+                    replace_dialing(mut call, .None)
                     call.events.push_back(.Closed(reason))
                 }
             }
@@ -192,50 +253,73 @@ priv fn perform(mut call: Connection, now: u64) needs { Host } {
 
 /// Drops the WebSocket, if there is one, for the next.
 priv fn replace_socket(mut call: Connection, move next: Option<discord.ws.Socket>) needs { Host } {
+    unwatch(mut call)
     let socket = move call.socket
     call.socket = next
-    match move socket {
-        .Some(socket) => {
-            let _ = try std.sys.Poll.deregister(mut call.poll, socket.raw_fd())
-            // A normal close would end the session, and a resume may follow.
-            socket.abort()
+    // A normal close would end the session, and a resume may follow.
+    match move socket { .Some(socket) => socket.abort(), .None => () }
+}
+
+priv fn replace_dialing(mut call: Connection, move next: Option<discord.ws.Dialing>) needs { Host } {
+    unwatch(mut call)
+    let dialing = move call.dialing
+    call.dialing = next
+    match move dialing { .Some(dialing) => dialing.abort(), .None => () }
+}
+
+priv fn is_dial_due(call: Connection, now: u64) -> bool {
+    call.session.link is .Down && call.dialing is .None && now >= call.reconnect_at
+}
+
+/// Begins to open the next WebSocket, or says why it can't.
+priv fn start_dial(mut call: Connection) -> Option<LostCause> needs { Host } {
+    match move (try discord.ws.Dialing.start(gateway_url(call.session), discord.ws.Dial { max_message: MAX_MESSAGE })) {
+        .Ok(dialing) => {
+            replace_dialing(mut call, .Some(dialing))
+            .None
         }
-        .None => (),
+        .Err(error) => .Some(lost_cause(error)),
     }
 }
 
-// shortcut: connecting blocks, so audio pauses for as long as a reconnect's handshakes take. Dial in a
-// task of its own once that is audible.
-priv fn open_socket(mut call: Connection, now: u64) needs { Host } {
-    match move dial(gateway_url(call.session)) {
-        .Ok(socket) => {
-            let fd = socket.raw_fd()
-            replace_socket(mut call, .Some(socket))
-            let watched = try std.sys.Poll.register(mut call.poll, fd, .{ raw: WEBSOCKET }, std.sys.Interest.of(.Readable))
-            if watched.is_ok() { socket_opened(mut call.session, mut call.actions) }
-            else { socket_lost(mut call.session, .System, now, mut call.actions) }
-        }
-        .Err(cause) => socket_lost(mut call.session, cause, now, mut call.actions),
+/// Goes on opening the WebSocket.
+priv fn step_dial(mut call: Connection, now: u64) needs { Host } {
+    if call.dialing is .None { return }
+    // Every step can close one descriptor and open another.
+    unwatch(mut call)
+    let dialing = move call.dialing
+    call.dialing = .None
+    match move dialing {
+        .Some(dialing) => match move (try dialing.step()) {
+            .Ok(.Open { socket }) => {
+                replace_socket(mut call, .Some(socket))
+                socket_opened(mut call.session, now, mut call.actions)
+            }
+            .Ok(.Waiting { dialing }) => replace_dialing(mut call, .Some(dialing)),
+            .Err(error) => socket_lost(mut call.session, lost_cause(error), now, mut call.actions),
+        },
+        .None => (),
     }
     perform(mut call, now)
 }
 
-priv fn dial(url: str) -> Result<discord.ws.Socket, LostCause> needs { Host } {
-    try { .Ok(discord.ws.Socket.dial(url, discord.ws.Dial { max_message: MAX_MESSAGE })?) } catch {
-        discord.ws.Error.BadUrl | discord.ws.Error.Insecure | discord.ws.Error.NoAddress => .Err(.Unresolved),
-        discord.ws.Error.Network(_) | discord.ws.Error.TimedOut => .Err(.Unreachable),
-        discord.ws.Error.Tls(error) => .Err(.TlsFailed { error }),
-        discord.ws.Error.Refused(_) | discord.ws.Error.Broken(_) | discord.ws.Error.Ended => .Err(.HandshakeFailed),
+priv fn lost_cause(error: discord.ws.Error) -> LostCause {
+    match error {
+        .BadUrl | .Insecure | .NoAddress => .Unresolved,
+        .Network(_) | .TimedOut => .Unreachable,
+        .Tls(error) => .TlsFailed { error: error.clone() },
+        .Refused(_) | .Broken(_) | .Ended => .HandshakeFailed,
     }
 }
 
+/// Sends a message, or leaves it with the socket until there is room.
 priv fn send(mut call: Connection, message: http.WsMessage, now: u64) needs { Host } {
     let socket = move call.socket
     let is_sent = match move socket {
         .Some(socket) => {
             let result = match message {
-                .Text(text) => try socket.send_text(text),
-                .Binary(data) => try socket.send_binary(data),
+                .Text(text) => try socket.queue_text(text),
+                .Binary(data) => try socket.queue_binary(data),
             }
             call.socket = .Some(socket)
             result.is_ok()
@@ -245,7 +329,10 @@ priv fn send(mut call: Connection, message: http.WsMessage, now: u64) needs { Ho
             true
         }
     }
-    if !is_sent { socket_lost(mut call.session, .Dropped { code: .None }, now, mut call.actions) }
+    if is_sent { return }
+    // The messages behind this one would fail on it too, each as a connection of its own.
+    replace_socket(mut call, .None)
+    socket_lost(mut call.session, .Dropped { code: .None }, now, mut call.actions)
 }
 
 priv enum Incoming { Text(str), Binary(Vec<u8>), Closed { code: Option<u16> }, Nothing }
@@ -278,6 +365,7 @@ priv fn read_socket(mut call: Connection, now: u64) needs { Host } {
 priv fn next_incoming(mut socket: discord.ws.Socket) -> Incoming needs { Host } {
     try {
         loop {
+            let _ = socket.flush()?
             match socket.next()? {
                 .Message { kind, at } => {
                     let message = socket.view(at)
@@ -365,21 +453,22 @@ priv fn read_datagrams(mut call: Connection, now: u64) needs { Host } {
 
 /// Whether playback holds because somebody listens but nothing can be sent yet, mostly for want of
 /// keys. With nobody there it goes on unheard, as time does.
-priv fn is_on_hold(call: Connection) -> bool { !can_send(call.session) && !is_alone(call.session) }
+priv fn is_on_hold(call: Connection, now: u64) -> bool { !can_send(call.session) && !is_alone(call.session, now) }
 
 /// Sends the frames that are due.
 priv fn play(mut call: Connection, now: u64) needs { Host } {
-    while is_hungry(call.player) && call.file is .Some(_) { read_file(mut call) }
-    if is_hungry(call.player) && !call.asked_for_audio {
+    // A little at a time: before the first packet there can be megabytes of pictures.
+    for _ in 0..16 { if is_hungry(call.player) && call.file is .Some(_) { read_file(mut call) } }
+    if is_hungry(call.player) && call.file is .None && !call.asked_for_audio {
         call.asked_for_audio = true
         call.events.push_back(.NeedAudio)
     }
-    if is_on_hold(call) { return }
+    if is_on_hold(call, now) { return }
     while due_at(call.player) <= now {
         match next_frame(mut call.player, now, mut call.frame) {
             .Frame { samples } => {
                 if !can_send(call.session) { continue }
-                speak(mut call, true)
+                speak(mut call, true, now)
                 call.packet.clear()
                 let sealed = try seal_audio(mut call.session, call.frame, samples, mut call.sealed, mut call.packet)
                 if sealed is .Ok(true) { send_datagram(call, call.packet) }
@@ -388,13 +477,13 @@ priv fn play(mut call: Connection, now: u64) needs { Host } {
             .Wait => return,
         }
     }
-    if due_at(call.player) == std.u64.MAX { speak(mut call, false) }
+    if due_at(call.player) == std.u64.MAX { speak(mut call, false, now) }
 }
 
-priv fn speak(mut call: Connection, is_speaking: bool) needs { Host } {
-    set_speaking(mut call.session, is_speaking, mut call.actions)
+priv fn speak(mut call: Connection, is_speaking: bool, now: u64) needs { Host } {
+    set_speaking(mut call.session, is_speaking, now, mut call.actions)
     // The gateway has to know before the first packet arrives.
-    perform(mut call, now_ms())
+    perform(mut call, now)
 }
 
 /// Reads the next piece of the file that plays. Its end, and an error, end the audio.
