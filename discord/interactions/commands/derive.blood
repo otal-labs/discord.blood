@@ -321,7 +321,7 @@ priv fn check_nested(s: std.meta.Schema, label: str, ty: std.meta.Ty, depth: u64
     let inner = variants_of(s, ty)
     if inner.is_empty() || inner.len() > MAX_OPTIONS { fail refuse(label, "a command or group has 1 to 25 subcommands, not ${inner.len()}") }
     for v in inner {
-        if v.positional && !is_plain(variants_of(s, v.fields[0].ty)) { check_nested(s, label, v.fields[0].ty, depth + 1)? }
+        if v.positional || nested_in(s, v).is_some() { check_nested(s, label, v.fields[0].ty, depth + 1)? }
     }
 }
 
