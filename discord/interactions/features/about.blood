@@ -6,6 +6,8 @@ namespace discord.interactions
 pub struct About {
     /// The struct's name, for the log.
     pub name: str = "",
+    /// Its name with the namespace, such as "bot.jobs.Daily".
+    pub path: str = "",
     pub is_off: bool = false,
     pub command: Option<discord.CommandDefinition> = .None,
     pub form: Option<Form> = .None,
@@ -15,6 +17,7 @@ pub struct About {
     pub guild_messages: bool = false,
     pub direct_messages: bool = false,
     pub is_reaction: bool = false,
+    pub is_events: bool = false,
     /// Its functions in the bot's list, such as "run".
     pub functions: Vec<str> = [],
 }
@@ -105,4 +108,17 @@ pub fn with_text(move id: str, value: str, max_length: u64) -> str fails { disco
 
 pub fn not_a_component(name: str) -> str fails { discord.Error } {
     fail .Invalid { detail: "no button or menu can carry `$name`, because it isn't `kind: .Component`" }
+}
+
+pub fn input_of(input: FormInput) -> discord.LabelItem {
+    match input.kind {
+        .Text => discord.ui.text_input(input.id, long: input.long, required: input.required, placeholder: input.placeholder.clone(), min_length: input.min_length, max_length: input.max_length),
+        .Check => discord.ui.checkbox(input.id),
+        .Choice => {
+            let choices = [discord.ui.choice(if one.value is .Text(value) { value.clone() } else { "" }, one.name) for one in input.choices]
+            // Discord has at most 10 buttons next to each other, and 25 lines in a menu.
+            let least = if input.required { 1i64 } else { 0i64 }
+            if choices.len() > 10 { discord.ui.picker(input.id, .Text(choices), min: least) } else { discord.ui.radio(input.id, choices, input.required) }
+        },
+    }
 }

@@ -40,6 +40,18 @@ pub fn command(name: str, options: CommandOptions = CommandOptions {}) -> discor
     interaction(.ApplicationCommand, .Command(data), options.permissions)
 }
 
+/// Somebody uses a command in the menu of the user or message `target`, which belongs into `resolved` too.
+pub fn menu_command(name: str, type: discord.ApplicationCommandType, target: discord.Snowflake, options: CommandOptions = CommandOptions {}) -> discord.Event {
+    let data = discord.CommandData { name: name.clone(), type, target_id: .Some(target), resolved: options.resolved.clone() }
+    interaction(.ApplicationCommand, .Command(data), options.permissions)
+}
+
+/// Somebody has typed `text` into the option of a command without subcommands.
+pub fn typing(command: str, option: str, text: str) -> discord.Event {
+    let typed = discord.CommandDataOption { name: option.clone(), type: .String, value: .Some(.Text(text.clone())), focused: true }
+    interaction(.ApplicationCommandAutocomplete, .Command(discord.CommandData { name: command.clone(), type: .Chat, options: [typed] }), discord.Permissions {})
+}
+
 /// Somebody clicks a button, or picks `values` in a select menu.
 pub fn click<I: discord.CustomId>(id: I, values: Vec<str> = []) -> discord.Event fails { discord.Error } {
     let data = discord.ComponentData {
@@ -104,4 +116,22 @@ priv fn interaction(kind: discord.InteractionTypes, move data: discord.Interacti
         token: discord.Secret.new("made-up-token"),
         app_permissions: discord.Permissions.ADMINISTRATOR,
     })
+}
+
+/// Takes an event through a bot's features, as `discord.run_features` does. Errors that nobody expected go to
+/// `log_channel` too, if there is one.
+///
+/// ```blood
+/// discord.testing.feed(discord.testing.command("roll")) { call => Bot_for_features(call) }
+/// ```
+pub fn feed(move event: discord.Event, log_channel: Option<discord.Snowflake> = .None, features: (discord.Call) -> Vec<discord.interactions.About> from { features })
+    needs { discord.Rest, std.Log } {
+    discord.interactions.dispatch(move event, discord.interactions.learn(log_channel, features), features)
+}
+
+/// Runs a job now, by its struct's name.
+pub fn run_job(name: str, features: (discord.Call) -> Vec<discord.interactions.About> from { features }) fails { discord.Error } {
+    let known = discord.interactions.learn(.None, features)
+    let .Some(job) = known.features.find({ one => one.name == name && one.cron != "" }) else { fail .Invalid { detail: "there is no job `$name` in the list" } }
+    let _ = features(discord.Call { key: "job:${job.path}", known: .Some(known) })
 }

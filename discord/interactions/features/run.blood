@@ -1,0 +1,32 @@
+namespace discord
+
+/// Runs a bot that is made of features, until SIGINT, SIGTERM or `gateway.Client.stop`. `features` is the list, as in
+/// `discord.run_features() { call => Bot_for_features(call) }`.
+///
+/// It registers the commands and asks Discord for the events and intents that the features need, and for no more.
+/// Everything runs at the same time as in `discord.run`. A job has a thread of its own, and doesn't start again
+/// before it's done.
+pub fn run_features(features: (Call) -> Vec<interactions.About> from { features })
+    needs { Bot, Rest, Settings, interactions.Queue, gateway.Client, gateway.Runner, std.Log, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { Error } {
+    provide { interactions.Source.Gateway } { interactions.conduct_features(features)? }
+}
+
+/// Like `run_features`, with the cache of `run_with_cache`.
+pub fn run_features_with_cache(features: (Call) -> Vec<interactions.About> from { features })
+    needs { Bot, Rest, Settings, cache.Cache, interactions.Queue, gateway.Client, gateway.Runner, std.Log, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { Error } {
+    provide { interactions.Source.GatewayWithCache } { interactions.conduct_features(features)? }
+}
+
+/// Like `run_features`, for a bot that Discord reaches over HTTP, as `serve` does. Discord sends no messages, reactions
+/// or members this way, and the log warns about features that wait for some.
+pub fn serve_features(port: u16, features: (Call) -> Vec<interactions.About> from { features })
+    needs { Bot, Rest, Settings, interactions.Queue, http.App, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { Error } {
+    provide { interactions.Source.Http(port) } { interactions.conduct_features(features)? }
+}
+
+/// Opens the form `F`, a feature with `form`. That has to be the first answer, and it can't answer another form.
+pub fn Context.show_form<F: Feature>(ctx: Context) needs { Rest } fails { Error } {
+    let about = F.about()
+    let .Some(form) = about.form else { fail .Invalid { detail: "`${about.name}` isn't a form" } }
+    ctx.show_modal(form.id, ui.Modal { title: form.title.clone(), fields: [ui.field(one.label, interactions.input_of(one)) for one in form.inputs] })?
+}

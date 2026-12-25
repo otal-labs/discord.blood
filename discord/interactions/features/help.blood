@@ -1,0 +1,24 @@
+namespace discord
+
+/// A ready `/help`, for the bot's list: `discord.Help, discord.Help.run`. It shows the commands that whoever asks may
+/// use here. What a server has changed in its own settings for a command takes a request to know, so it isn't counted in.
+pub struct Help { pub commands: Vec<CommandDefinition> }
+
+impl Feature for Help {
+    fn about() -> interactions.About {
+        interactions.About { name: "Help", path: "discord.Help", command: .Some(CommandDefinition { name: "help", description: "Shows what this bot can do" }) }
+    }
+    fn read(call: Call) -> Self fails { CommandError } {
+        let commands: Vec<CommandDefinition> = []
+        if call.ctx is .Some(ctx) { if call.known is .Some(known) {
+            for one in known.features {
+                if one.command is .Some(command) { if !one.is_off && interactions.may_use(ctx, command) { commands.push(command.clone()) } }
+            }
+        } }
+        Help { commands }
+    }
+}
+
+pub fn Help.run(help: Help, ctx: Context) needs { Rest } fails { Error } {
+    ctx.reply("", ephemeral: true, embeds: [RichEmbed { description: .Some(interactions.help_text(help.commands)) }])?
+}

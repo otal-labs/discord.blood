@@ -119,16 +119,136 @@ fn say(text: str) needs { discord.Rest } fails { discord.Error } {
     Star, Star.added, Star.removed,
     Watch, Watch.guild_member_add, Watch.message_create,
     Old, Old.run,
+    discord.Help, discord.Help.run,
 ])
 trait Bot {}
 @derive(Bot)
 fn features(call: discord.Call) {}
 
-test "a command" {
+fn feed(move event: discord.Event) needs { discord.Bot, discord.Rest, std.Log } { discord.testing.feed(move event) { call => Bot_for_features(call) } }
+
+fn payloads() -> str needs { discord.RestStub } {
+    std.text.join([if request.body is .Json(json) { json.clone() } else { "" } for request in discord.RestStub.requests()], "\n")
+}
+
+test "each way to use a command reaches its struct with what the user chose" {
     provide { discord.testing.Offline } {
-        let known = discord.interactions.learn(.None) { call => Bot_for_features(call) }
-        std.test.assert_eq("n", known.features.len(), 12)
-        discord.interactions.dispatch(discord.testing.command("roll"), known) { call => Bot_for_features(call) }
-        std.test.assert_eq("replies", discord.testing.replies(), ["1 of 6"])
+        feed(discord.testing.command("roll", options: [("sides", .Integer(20))]))
+        feed(discord.testing.command("eat", options: [("fruit", .Text("sour_cherry"))]))
+        feed(discord.testing.command("tag show", options: [("name", .Text("rules"))]))
+        let users: Map<str, discord.User> = Map.new()
+        users.insert("${discord.testing.USER_ID}", discord.User { id: discord.testing.USER_ID, username: "alice", ..std.Default.default() })
+        feed(discord.testing.menu_command("Wave at", .User, discord.testing.USER_ID, resolved: discord.ResolvedData { users }))
+        assert discord.testing.replies() == ["1 of 20", "${Fruit.SourCherry} raw", "tag rules", "hi alice"]
+    }
+}
+
+test "a cooldown holds back only the feature that has it" {
+    provide { discord.testing.Offline } {
+        for name in ["roll", "roll", "help", "help"] { feed(discord.testing.command(name)) }
+        let replies = discord.testing.replies()
+        assert replies[0] == "1 of 6" && replies[1] == "Try again in 10 seconds."
+        assert !payloads().contains("Try again in 10 seconds.\"}}\n{\"type\":4,\"data\":{\"content\":\"Try")
+    }
+}
+
+test "a button carries its struct there and back" {
+    provide { discord.testing.Offline } {
+        let count = Count { by: discord.testing.USER_ID, to: 3, note: "a:b" }
+        assert discord.CustomId.to_custom_id(count)? == "count:${discord.testing.USER_ID}:3:a:b"
+        feed(discord.testing.click(count)?)
+        // From an older version of the bot.
+        feed(discord.testing.click("count:3")?)
+        assert discord.testing.replies() == ["3 a:b", "This command has changed. Try again in a moment."]
+        let too_long: Result<str, discord.Error> = try discord.CustomId.to_custom_id(Count { note: "eleven chars", ..count })
+        assert too_long.is_err()
+    }
+}
+
+test "a form is shown with its fields, and comes back as them" {
+    provide { discord.testing.Offline } {
+        let ctx = match move discord.testing.command("roll") { .InteractionCreate(i) => discord.Context.new(move i), _ => fail discord.Error.Cancelled }
+        ctx.show_form<Feedback>()?
+        let sent = payloads()
+        for part in ["\"custom_id\":\"Feedback\"", "\"title\":\"Feedback\"", "\"label\":\"Your name\"", "\"max_length\":500", "Sour cherry"] {
+            assert sent.contains(part)
+        }
+        feed(discord.testing.modal("Feedback", [("text", "good"), ("fruit", "apple"), ("again", "true")])?)
+        feed(discord.testing.modal("Feedback", [("text", "good"), ("fruit", "pear"), ("again", "true")])?)
+        assert discord.testing.replies() == ["nobody: good, ${Fruit.Apple}, true", "`fruit` has to be one of the choices."]
+    }
+}
+
+test "somebody who types gets the suggestions of their command" {
+    provide { discord.testing.Offline } {
+        feed(discord.testing.typing("eat", "how", "bak"))
+        assert payloads().contains("baked")
+    }
+}
+
+test "messages reach the features that want them, and never from a bot" {
+    provide { discord.testing.Offline } {
+        feed(discord.testing.message("!ping"))
+        feed(discord.testing.message("!ping please"))
+        feed(discord.testing.message("hey!!!"))
+        let .MessageCreate(message) = discord.testing.message("!ping") else { fail discord.Error.Cancelled }
+        feed(.MessageCreate(discord.Message { guild_id: .None, ..message.clone() }))
+        feed(.MessageCreate(discord.Message { author: discord.User { bot: .Some(true), ..message.author.clone() }, ..message.clone() }))
+        assert discord.testing.replies() == ["Pong!", "Not so loud."]
+        assert payloads().contains("message_reference")
+    }
+}
+
+test "a reaction with another emoji is none of the feature's business" {
+    provide { discord.testing.Offline } {
+        for name in ["⭐", "⭐\u{fe0f}", "🌟"] {
+            let emoji = discord.MessageReactionEmoji { name: .Some(name.clone()), ..std.Default.default() }
+            feed(.MessageReactionAdd(discord.MessageReactionAdd { user_id: discord.testing.USER_ID, emoji, ..std.Default.default() }))
+        }
+        feed(.MessageReactionRemove(discord.MessageReactionRemove { emoji: discord.MessageReactionEmoji { name: .Some("⭐"), ..std.Default.default() }, ..std.Default.default() }))
+        assert discord.testing.replies() == ["starred by ${discord.testing.USER_ID}", "starred by ${discord.testing.USER_ID}", "star gone"]
+    }
+}
+
+test "one feature's trouble with an event doesn't keep it from the others, and the log channel hears of it once" {
+    provide { discord.testing.Offline } {
+        for _ in 0..2 { discord.testing.feed(discord.testing.message("!ping"), .Some(discord.Snowflake.new(7))) { call => Bot_for_features(call) } }
+        let replies = discord.testing.replies()
+        assert replies.count({ text => text == "Pong!" }) == 2
+        assert replies.count({ text => text.starts_with("**Watch** failed") && text.contains("made-up trouble") }) == 1
+        assert discord.RestStub.requests().any({ request => request.path == "/channels/7/messages" })
+    }
+}
+
+test "a feature that's switched off isn't registered, asks for nothing and says so" {
+    provide { discord.testing.Offline } {
+        feed(discord.testing.command("old"))
+        assert discord.testing.replies() == ["That is switched off."]
+    }
+}
+
+test "a job runs when a test asks" {
+    provide { discord.testing.Offline } {
+        discord.testing.run_job("Daily") { call => Bot_for_features(call) }?
+        assert discord.testing.replies().len() == 1
+    }
+}
+
+test "help shows what the user may use" {
+    provide { discord.testing.Offline } {
+        feed(discord.testing.command("help"))
+        let text = payloads()
+        for shown in ["**/roll**: Rolls a die", "**/tag show**: Shows a tag", "**Wave at**"] { assert text.contains(shown) }
+        assert !text.contains("/old")
+    }
+}
+
+test "the bot asks for the events and intents of its features, and no more" {
+    provide { discord.testing.Offline } {
+        let (events, intents) = discord.interactions.wishes(discord.interactions.learn(.None) { call => Bot_for_features(call) })
+        for kind in [discord.gateway.EventKind.MessageCreate, .MessageReactionAdd, .MessageReactionRemove, .GuildMemberAdd] { assert events.contains(kind) }
+        for kind in [discord.gateway.EventKind.MessageUpdate, .TypingStart, .PresenceUpdate, .GuildCreate] { assert !events.contains(kind) }
+        assert intents.contains(discord.gateway.Intents.MESSAGE_CONTENT) && intents.contains(discord.gateway.Intents.GUILD_MEMBERS)
+        assert !intents.contains(discord.gateway.Intents.GUILD_PRESENCES) && !intents.contains(discord.gateway.Intents.GUILDS)
     }
 }

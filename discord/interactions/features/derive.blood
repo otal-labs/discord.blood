@@ -187,7 +187,7 @@ pub fn derive_feature(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
     let call = std.meta.param(mut b, 0)
     let target = s.target
     let self_type = std.meta.named_ty(mut b, target)
-    let about = About { name: info.name.clone(), is_off: std.meta.attr_bool(attrs, "disabled")? }
+    let about = About { name: info.name.clone(), path: info.path.clone(), is_off: std.meta.attr_bool(attrs, "disabled")? }
     let extras: Vec<Addition> = []
     let inits: Vec<std.meta.FieldInit> = []
     let read = Option<std.meta.Expr>.None
@@ -238,6 +238,7 @@ pub fn derive_feature(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
                 let _ = discord.Cron.parse(about.cron) catch { discord.BadCron { why } => fail refuse("", why) }
             }
             if way == .Trigger { let (guild, dm) = places_of(info.name, attrs)?; about.guild_messages = guild; about.direct_messages = dm }
+            about.is_events = way == .Events
             if way == .Reaction { let _ = emoji_of(info.name, std.meta.attr_str(attrs, "reaction", "")?)?; about.is_reaction = true }
         },
     }

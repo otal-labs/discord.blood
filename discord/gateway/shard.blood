@@ -15,6 +15,7 @@ priv struct Shard {
     /// Its number, for the log.
     id: u64,
     poll: std.sys.Poller,
+    events: EventSet,
     socket: Option<discord.ws.Socket> = .None,
     inflater: Inflater = Inflater.new(),
     /// The message being read, if it came compressed.
@@ -31,7 +32,8 @@ priv struct Shard {
 /// Runs one shard until it's stopped or refused.
 priv fn shard_loop(fleet: Fleet, index: u64) needs { discord.ws.Host, std.tasks.Tasks, std.Log } {
     let .Some(poll) = fleet.pollers.with { mut p => std.mem.take(mut p[index]) } else { return }
-    let shard = Shard { index, id: fleet.config.first_shard + index, poll }
+    let more = fleet.shared.with { mut s => s.more_events }
+    let shard = Shard { index, id: fleet.config.first_shard + index, poll, events: fleet.config.events.with(more) }
     let session = open_session(fleet, index)
     loop {
         let now = now_ms()
@@ -103,7 +105,7 @@ priv fn open_session(fleet: Fleet, index: u64) -> Session needs { std.sys.Clock,
     Session.new(
         Identity {
             token: config.token.clone(),
-            intents: config.intents,
+            intents: config.intents.with(fleet.shared.with { mut s => s.more_intents }),
             shard,
             shard_count: config.shard_count,
             presence: config.presence.clone(),
@@ -163,7 +165,7 @@ priv fn read_messages(fleet: Fleet, mut shard: Shard, mut session: Session, mut 
                 }
                 let .Some(env) = session.receive(text, now) else { continue }
                 if somebody_waits { answer_members(fleet, env, text) }
-                if !fleet.config.events.contains(env.kind) { continue }
+                if !shard.events.contains(env.kind) { continue }
                 let place = if env.place() is .Some(id) { id % SHARD_PLACES } else { SHARD_PLACES + shard.index }
                 deliver(fleet, mut shard, place, env.kind == .Ready, text, now)
             },

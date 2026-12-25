@@ -1,0 +1,8 @@
+namespace discord.testing
+
+test "a feature or function that the list forgot is found, and nothing else" {
+    let bot = "@deriver(discord.features, attr_owner: discord.Feature, uses: [\n    // Lost, Lost.run\n    fun.Roll, fun.Roll.run,\n    Eat, Eat.run,\n])\ntrait Bot {}\n"
+    let fun = "@derive(discord.Feature)\n@discord.Feature(cooldown: 3)\npub struct Roll {}\npub fn Roll.run(roll: Roll) {}\nfn Roll.helper(roll: Roll) {}\n"
+    let more = "@derive(discord.Feature)\nstruct Eat {}\nfn Eat.run(eat: Eat) {}\nfn Eat.suggest() {}\n@derive(std.Eq, discord.Feature)\nstruct Lost {}\nfn Lost.guild_member_add(lost: Lost) {}\nstruct Plain {}\nfn Plain.run() {}\n"
+    assert unlisted_in([fun, bot, more]) == ["Lost", "Eat.suggest", "Lost.guild_member_add"]
+}

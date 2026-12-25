@@ -77,6 +77,8 @@ pub enum RunError {
 /// What `run` needs from the layer that holds the state. Only `run` calls it.
 pub shareable service Runner {
     fn shape() -> FleetShape
+    /// Asks for more events and intents than the configuration has. It has to come before the shards run.
+    fn want(_events: EventSet, _intents: Intents) {}
     fn run_shard(index: u64)
     fn next_batch(worker: u64) -> Option<Batch>
     /// Takes the batch back. If some of it isn't handled yet, a worker gets it again later.
@@ -117,6 +119,7 @@ pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Clie
     fn shape() -> FleetShape {
         shape_of(fleet, if fleet.config.stop_on_signal { .Some(fleet.config.keep_sessions) } else { .None })
     }
+    fn want(events: EventSet, intents: Intents) { want_more(fleet, events, intents) }
     fn run_shard(index: u64) { shard_loop(fleet, index) }
     fn next_batch(_worker: u64) -> Option<Batch> { next_mail(fleet) }
     fn recycle(move batch: Batch) { return_mail(fleet, move batch) }

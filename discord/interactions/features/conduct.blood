@@ -1,0 +1,87 @@
+/// Running a bot that is made of features.
+namespace discord.interactions
+
+/// Like `conduct`. The loop is here once more because Blood can't put a closure into another one that threads share.
+pub fn conduct_features(features: (discord.Call) -> Vec<About> from { features })
+    needs { discord.Bot, discord.Rest, discord.Settings, Queue, Source, std.Log, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
+    let settings = discord.Settings.read()
+    let known = learn(settings.log_channel, features)
+    let jobs = [one.clone() for one in known.features if one.cron != "" && !one.is_off]
+    let commands: Vec<discord.CommandDefinition> = []
+    for one in known.features { if one.command is .Some(definition) { if !one.is_off { commands.push(definition.clone()) } } }
+    let (events, intents) = wishes(known)
+    Source.want(events, intents)
+    let threads = prepare(Source.threads() + jobs.len(), move commands)?
+    let signals = watch_signals()?
+    let outcome: Result<(), discord.Error> = scope {
+        let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..threads {
+            running.push_linear(fork {
+                while Queue.next() is .Some(event) {
+                    dispatch(move event, known, features)
+                    Queue.done()
+                }
+            })
+        }
+        for i in 0..jobs.len() {
+            running.push_linear(fork {
+                while wait_until_due(jobs[i].cron) is .Some(due) {
+                    let _ = features(discord.Call { key: "job:${jobs[i].path}", due, known: .Some(known) })
+                }
+            })
+        }
+        let outcome: Result<(), discord.Error> = try Source.listen(signals, settings.event_set().with(events))
+        Queue.end()
+        // What a handler still sends may go, but not wait for a rate limit.
+        discord.Rest.hurry(true)
+        // From here on a second Ctrl-C ends the process, should a handler never finish.
+        signals.close() ?? ()
+        running.drain_with { move task => task.join_ok() }
+        discord.Rest.hurry(false)
+        outcome
+    }
+    if outcome is .Err(error) { fail logged(error.clone()) }
+}
+
+/// The events and intents that the features need. They ask for no privileged intent that they can do without.
+pub fn wishes(known: Known) -> (discord.gateway.EventSet, discord.gateway.Intents) {
+    let events: Vec<discord.gateway.EventKind> = []
+    let intents = discord.gateway.Intents.none()
+    for one in known.features {
+        if one.is_off { continue }
+        if one.guild_messages || one.direct_messages { events.push(.MessageCreate) }
+        // What people write to the bot itself comes without the privileged intent.
+        if one.guild_messages { intents = intents.with(discord.gateway.Intents.GUILD_MESSAGES).with(discord.gateway.Intents.MESSAGE_CONTENT) }
+        if one.direct_messages { intents = intents.with(discord.gateway.Intents.DIRECT_MESSAGES) }
+        for function in one.functions {
+            let kind: discord.gateway.EventKind = if one.is_events { discord.gateway.EventKind.from_name(function.upper()) }
+                else if one.is_reaction { if function == "added" { .MessageReactionAdd } else { .MessageReactionRemove } }
+                else { continue }
+            events.push(kind)
+            intents = intents.with(kind.intents_to_ask())
+        }
+    }
+    (discord.gateway.EventSet.of(events), intents)
+}
+
+/// So that a change of the system's clock is noticed soon.
+priv const LONGEST_NAP_NS: u64 = 60_000_000_000
+
+/// Sleeps until the cron line's next time. `.None` if the bot stops.
+priv fn wait_until_due(line: str) -> Option<discord.Timestamp> needs { discord.Bot, std.sys.Clock } {
+    let .Ok(cron) = (try discord.Cron.parse(line)) else { return .None }
+    let .Some(due_s) = cron.next_after(wall_s()) else { return .None }
+    // A wait for something that never comes, because the bot's stop ends every wait.
+    let watch = discord.Bot.watch(Filter { kind: .Voice, guild_id: .Some(discord.Snowflake.new(0)) })
+    defer discord.Bot.unwatch(watch)
+    loop {
+        let now = std.sys.Clock.wall().ns
+        let left = (due_s * 1_000_000_000).saturating_sub(now.to_u64())
+        if left == 0 { return .Some(discord.Timestamp.from_unix_ms((due_s * 1000).to_i64())) }
+        let until = std.sys.Clock.now() + std.num.min(left, LONGEST_NAP_NS)
+        let _ = discord.Bot.next_for(watch, until)
+        if std.sys.Clock.now() < until { return .None }
+    }
+}
+
+priv fn wall_s() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }

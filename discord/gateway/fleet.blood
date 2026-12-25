@@ -32,6 +32,16 @@ priv struct Shared {
     next_nonce: u64 = 0,
     ended: Vec<SavedSession> = [],
     refusal: Option<Refusal> = .None,
+    /// What `Runner.want` asked for, besides the configuration.
+    more_events: EventSet = EventSet.none(),
+    more_intents: Intents = Intents.none(),
+}
+
+priv fn want_more(fleet: Fleet, events: EventSet, intents: Intents) {
+    fleet.shared.with { mut s =>
+        s.more_events = s.more_events.with(events)
+        s.more_intents = s.more_intents.with(intents)
+    }
 }
 
 /// A caller of `Client.members`.
