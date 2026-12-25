@@ -25,13 +25,21 @@ priv fn welcome(listener: std.os.Fd, compression: Compression, hello: str = HELL
         if line.starts_with("Sec-WebSocket-Key: ") { key = line[19..].clone() }
         if line.starts_with("GET ") { assert line.contains("compress=zstd-stream") == (compression == .Zstd) }
     }
-    peer.sock.write_all("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\n\r\n", deadline)?
-    peer.say(hello)?
+    let answer = std.bytes.Bytes.new()
+    answer.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\n\r\n")
+    // In one packet, as happens on a busy network: the client reads its Hello along with the end of the handshake.
+    peer.push_frame(hello, mut answer)
+    peer.sock.write_all(answer, deadline)?
     peer
 }
 
 priv fn Peer.say(mut p: Peer, text: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error } {
     let frame = std.bytes.Bytes.new()
+    p.push_frame(text, mut frame)
+    p.sock.write_all(frame, std.sys.Clock.now() + PEER_TIMEOUT_NS)?
+}
+
+priv fn Peer.push_frame(mut p: Peer, text: str, mut frame: std.bytes.Bytes) {
     match std.mem.take(mut p.encoder) {
         .Some(encoder) => {
             let packed: Vec<u8> = []
@@ -42,7 +50,6 @@ priv fn Peer.say(mut p: Peer, text: str) needs { std.sys.Net, std.sys.Poll, std.
         },
         .None => http.ws_encode_frame_into(mut frame, true, http.WS_OPCODE_TEXT, std.bytes.of_str(text), .None),
     }
-    p.sock.write_all(frame, std.sys.Clock.now() + PEER_TIMEOUT_NS)?
 }
 
 /// The next message that isn't a heartbeat, or "close CODE".
@@ -170,8 +177,9 @@ test "a bot identifies, resumes after a dropped connection and fetches members, 
     }
 }
 
-/// More than a worker's queue holds, so that the shard has to stop reading.
-priv const FLOOD: u64 = MAX_PENDING * 3
+/// More than a worker's queue holds, so that the shard has to stop reading: a batch holds at most three events this big.
+priv const FLOOD: u64 = (MAX_PENDING + 2) * 3 + 10
+priv const FLOOD_EVENT_BYTES: u64 = 65_536
 
 /// Floods one guild, and lets the bot's handler go on only after two heartbeats came while it was stuck.
 priv fn play_flood(listener: std.os.Fd, handler_may_go: std.sync.WaitFlag) -> str
@@ -181,7 +189,10 @@ priv fn play_flood(listener: std.os.Fd, handler_may_go: std.sync.WaitFlag) -> st
     defer handler_may_go.notify_all()
     let _ = peer.hear()?
     peer.say("{\"t\":\"READY\",\"s\":1,\"op\":0,\"d\":{\"session_id\":\"abc\",\"resume_gateway_url\":\"ws://127.0.0.1\"}}")?
-    for i in 0..FLOOD { peer.say("{\"t\":\"TYPING_START\",\"s\":${2 + i},\"op\":0,\"d\":{\"guild_id\":\"9\",\"timestamp\":$i}}")? }
+    let padding = std.text.from_utf8(Vec.filled(FLOOD_EVENT_BYTES, 'x'))?
+    for i in 0..FLOOD {
+        peer.say("{\"t\":\"TYPING_START\",\"s\":${2 + i},\"op\":0,\"d\":{\"guild_id\":\"9\",\"timestamp\":$i,\"padding\":\"$padding\"}}")?
+    }
     // The bot can't see an answer to these, since it isn't reading.
     for _ in 0..3 {
         let text = peer.hear_any()?

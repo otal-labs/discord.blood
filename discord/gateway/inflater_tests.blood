@@ -4,19 +4,22 @@ test "messages of one zstd stream come out whole, each using what came before" {
     let encoder = std.compress.zstd.Encoder.new()
     let inflater = Inflater.new()
     let sizes: Vec<u64> = []
+    let out: Vec<u8> = []
     // Repeats across messages are what a shared stream is for: the third is almost free.
     for text in ["{\"op\":10}", MESSAGE, MESSAGE, guild_message()] {
         let packed: Vec<u8> = []
         encoder.push(std.bytes.of_str(text), mut packed)
         encoder.flush(mut packed)
         sizes.push(packed.len())
-        assert std.bytes.eq(inflater.unpack(packed)?, text)
+        inflater.unpack(packed, mut out)?
+        assert std.bytes.eq(out, text)
     }
     assert sizes[2] * 4 < sizes[1]
 }
 
 test "a damaged stream is refused" {
     let inflater = Inflater.new()
-    let read: Result<Vec<u8>, BrokenStream> = try inflater.unpack(b"{\"op\":10}")
+    let out: Vec<u8> = []
+    let read: Result<(), BrokenStream> = try inflater.unpack(b"{\"op\":10}", mut out)
     assert read.is_err()
 }

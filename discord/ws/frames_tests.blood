@@ -1,0 +1,92 @@
+namespace discord.ws
+
+priv const MAX: u64 = 100_000
+
+/// What a reader made of a stream: its messages and closes in order, and whether it refused the stream.
+@derive(std.Eq, std.Show)
+priv struct Reading { seen: Vec<str> = [], is_refused: bool = false }
+
+priv fn read_here(stream: [u8], cuts: Vec<u64>) -> Reading {
+    let r = Reading {}
+    let f = Frames.new(MAX)
+    let from: u64 = 0
+    for to in cuts {
+        f.push(stream[from..to])
+        from = to
+        loop {
+            let .Ok(frame) = (try f.next()) else { return Reading { is_refused: true, ..r } }
+            match frame {
+                .Message { kind, at } => r.seen.push("$kind ${std.hash.fnv1a(f.view(at))}"),
+                .Ping(at) => r.seen.push("ping ${std.hash.fnv1a(f.view(at))}"),
+                .Pong => r.seen.push("pong"),
+                .Close { code, reason } => r.seen.push("close ${code ?? 0} ${std.text.from_utf8_lossy(f.view(reason))}"),
+                .More => break,
+            }
+        }
+    }
+    r
+}
+
+priv const SWITCHING: str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+
+priv fn read_with_std(stream: [u8], cuts: Vec<u64>) -> Reading fails { http.WsError } {
+    let r = Reading {}
+    let config = http.WsClientConfig { max_frame_bytes: MAX, max_message_bytes: MAX, auto_pong: false }
+    let c = http.WsClient.connect("example.com", "/", b"the sample nonce", [], .None, config)?
+    let ignored: Vec<http.WsEvent> = []
+    c.receive(std.bytes.of_str(SWITCHING), mut ignored)?
+    let from: u64 = 0
+    for to in cuts {
+        let events: Vec<http.WsEvent> = []
+        let took = if c.phase() is .Closed { Result<(), http.WsError>.Ok(()) } else { try c.receive(stream[from..to], mut events) }
+        from = to
+        for event in events {
+            match event {
+                .Message(.Text(text)) => r.seen.push("${Kind.Text} ${std.hash.fnv1a(text)}"),
+                .Message(.Binary(data)) => r.seen.push("${Kind.Binary} ${std.hash.fnv1a(data)}"),
+                .Ping(data) => r.seen.push("ping ${std.hash.fnv1a(data)}"),
+                .Pong(_) => r.seen.push("pong"),
+                .Closed(.Clean(.Status { code, reason })) => r.seen.push("close $code $reason"),
+                .Closed(_) => r.seen.push("close 0 "),
+                .Opened { .. } => (),
+            }
+        }
+        if took.is_err() { return Reading { is_refused: true, ..r } }
+    }
+    r
+}
+
+/// A frame that's mostly right: sizes around every limit, any split into parts, and now and then a broken rule.
+priv fn push_frame(mut t: std.Tape, mut out: std.bytes.Bytes) {
+    let len = match t.pick(6) { 0 => t.pick(4), 1 => 120 + t.pick(12), 2 => 65_530 + t.pick(12), 3 => MAX - 2 + t.pick(4), _ => t.pick(400) }
+    let opcode = [1u8, 2, 0, 0, 9, 10, 8, 1, 2, 1, 2, 3][t.pick(12)]
+    if opcode >= 8 { len = std.num.min(len, 126) }
+    let payload = Vec.filled(len, 'a' + t.pick(26).to_u8())
+    if opcode == 8 && len >= 2 {
+        let code = [1000u16, 1001, 4000, 4014, 1005, 999, 1012, 5000][t.pick(8)]
+        payload[0] = (code >> 8).to_u8()
+        payload[1] = (code & 0xff).to_u8()
+    }
+    let start = out.len()
+    http.ws_encode_frame_into(mut out, t.pick(4) != 0 || opcode >= 8, opcode, payload, if t.pick(60) == 1 { .Some([1u8, 2, 3, 4]) } else { .None })
+    // A reserved bit.
+    if t.pick(60) == 1 {
+        let head = out.slice_mut(start, start + 1)
+        head[0] = 0xc1
+    }
+}
+
+test "frames cut anywhere read as they do with the standard library's client" {
+    verify.property(seed: 5, trials: 3000) { mut t =>
+        let stream = std.bytes.Bytes.new()
+        for _ in 0..t.pick(7) + 1 { push_frame(mut t, mut stream) }
+        let cuts = [t.pick(stream.len() + 1) for _ in 0..t.pick(6)]
+        cuts.push(stream.len())
+        cuts.sort()
+        let ours = read_here(stream, cuts)
+        t.show("ours", ours)
+        let .Ok(theirs) = (try read_with_std(stream, cuts)) else { return false }
+        t.show("std's", theirs)
+        ours == theirs
+    }
+}
