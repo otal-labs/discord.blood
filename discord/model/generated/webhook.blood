@@ -87,8 +87,8 @@ pub struct GuildIncomingWebhook {
     pub name: str = "",
     pub type: WebhookTypes = .GuildIncoming,
     pub user: Option<User> = .None,
-    pub token: Option<str> = .None,
-    pub url: Option<str> = .None,
+    pub token: Option<Secret> = .None,
+    pub url: Option<Secret> = .None,
 }
 
 @derive(std.Json, std.Eq, std.Show)

@@ -16,7 +16,7 @@ pub struct Interaction {
     pub member: Option<Boxed<PrivateGuildMember>> = .None,
     pub user: Option<User> = .None,
     /// Answers the interaction, for 15 minutes.
-    pub token: str = "",
+    pub token: Secret = Secret {},
     pub version: i64 = 1,
     /// The message whose component this is.
     pub message: Option<Boxed<Message>> = .None,
