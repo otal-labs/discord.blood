@@ -111,6 +111,8 @@ priv struct Added { index: u32, id: [u8; 32], init_key: Point }
 /// Applies the proposals that `order` picks as RFC 9420 §12.3 says: removes, then adds.
 priv fn stage(group: Group, proposals: Vec<Proposal>, order: Vec<u64>, committer: u32) -> Staged fails { Error } {
     if order.is_empty() { fail Error.BadProposal }
+    // There is no epoch after the last one.
+    if group.epoch == std.u64.MAX { fail Error.WrongEpoch }
     let tree = Tree { nodes: group.tree.nodes.clone() }
     let needs_path = false
     for i in order {
@@ -486,6 +488,8 @@ pub fn Group.join(
     if read_u16(info, mut k)? != VERSION || read_u16(info, mut k)? != SUITE { fail Error.Unsupported }
     if !std.bytes.eq(read_opaque(info, mut k)?, id) { fail Error.WrongGroup }
     let epoch = read_u64(info, mut k)?
+    // A group that nobody can change again is of no use.
+    if epoch == std.u64.MAX { fail Error.WrongEpoch }
     let want_tree = read_hash(info, mut k)?
     let confirmed = read_hash(info, mut k)?
     let extensions = group_extensions(external)

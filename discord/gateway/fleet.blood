@@ -32,10 +32,18 @@ priv struct Shared {
 
 /// Messages on their way to a worker, unread but for their frames. What one read of the socket brings goes over
 /// together, so that a flood costs one hand-over and not one for each event.
-priv struct Batch {
-    text: Vec<u8> = [],
+pub struct Batch {
+    priv text: Vec<u8> = [],
     /// Where each message ends in `text`.
-    ends: Vec<u64> = [],
+    priv ends: Vec<u64> = [],
+}
+
+pub fn Batch.new() -> Batch { Batch {} }
+
+/// Adds one whole message, as it came.
+pub fn Batch.push(mut b: Batch, message: [u8]) {
+    b.text.push_bytes(message)
+    b.ends.push(b.text.len())
 }
 
 priv fn message_of(b: Batch, i: u64) -> [u8] { b.text.view_of()[if i == 0 { 0 } else { b.ends[i - 1] }..b.ends[i]] }
@@ -111,6 +119,10 @@ priv fn drop_fleet(move fleet: Fleet) needs { std.sys.Poll } {
     spare.release()
     wakers.drain_with { move waker => if move waker is .Some(waker) { waker.release() } }
     for poller in move pollers.into_inner() { if poller is .Some(p) { let _ = try std.sys.Poll.close(mut p) } }
+}
+
+priv fn shape_of(fleet: Fleet, on_signal: Option<bool>) -> FleetShape {
+    FleetShape { shards: fleet.shards, workers: fleet.lanes.len(), can_wait: fleet.wakers.all { w => w.is_some() }, on_signal }
 }
 
 priv fn stop_fleet(fleet: Fleet, how: u64) {

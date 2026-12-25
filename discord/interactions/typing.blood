@@ -1,0 +1,28 @@
+namespace discord
+
+/// What a user has typed so far into an option with `autocomplete`.
+@derive(std.Eq, std.Show)
+pub struct Typing {
+    /// The command with its group and subcommand, such as "tag get".
+    pub command: str,
+    /// The option's name.
+    pub option: str,
+    pub text: str,
+    /// All options filled in so far, this one too.
+    pub options: Vec<CommandDataOption>,
+}
+
+pub fn Interaction.typing(interaction: Interaction) -> Option<Typing> {
+    let .Some(.Command(data)) = interaction.data else { return .None }
+    let command = data.name.clone()
+    let options: view Vec<CommandDataOption> = data.options
+    // Command, group, subcommand.
+    for _ in 0..2 {
+        if options.len() != 1 || options[0].options.is_empty() { break }
+        command.push(" ${options[0].name}")
+        options = options[0].options
+    }
+    let .Some(focused) = options.find({ option => option.focused }) else { return .None }
+    let text = match focused.value { .Some(.Text(text)) => text.clone(), .Some(.Integer(n)) => "$n", .Some(.Number(n)) => "$n", _ => "" }
+    .Some(Typing { command, option: focused.name.clone(), text, options: options.to_owned() })
+}

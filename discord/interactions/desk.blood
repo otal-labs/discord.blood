@@ -1,0 +1,155 @@
+/// The state behind `discord.Bot`.
+namespace discord.interactions
+
+/// Which events a handler waits for. An empty field fits everything.
+@derive(std.Eq, std.Show)
+pub struct Filter {
+    pub kind: WatchKind,
+    pub guild_id: Option<discord.Snowflake> = .None,
+    pub channel_id: Option<discord.Snowflake> = .None,
+    pub message_id: Option<discord.Snowflake> = .None,
+    pub user_id: Option<discord.Snowflake> = .None,
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum WatchKind { Click, Modal, Message, Reaction, Voice }
+
+/// What `discord.run` needs besides `Bot`: the events on their way to the handlers.
+pub shareable service Queue {
+    fn push(move event: discord.Event)
+    /// False if there is no room.
+    fn push_now(move event: discord.Event) -> bool
+    /// The next one that nobody waits for. `.None` once `end` was called and all are handled.
+    fn next() -> Option<discord.Event>
+    fn end()
+}
+
+pub struct Desk {
+    state: std.sync.Mutex<DeskState>,
+    waiting: std.sync.Channel<Queued>,
+}
+
+priv linear struct DeskState { watches: Vec<Watch>, last_watch: u64, turns: Map<str, u64>, ended: bool }
+
+priv linear struct Watch { id: u64, filter: Filter, to: std.sync.Sink<discord.Event> }
+
+/// `after` is the last watch that has seen the event.
+priv struct Queued { event: discord.Event, after: u64 }
+
+/// How many events may wait for a handler. Past it, the shards wait too.
+priv const MAX_QUEUED: u64 = 1024
+/// How many cooldowns are kept before the expired ones are thrown out.
+priv const MANY_TURNS: u64 = 4096
+
+pub fn open_desk() -> Desk {
+    Desk {
+        state: std.sync.Mutex.new(DeskState { watches: Vec.new_linear(), last_watch: 0, turns: Map.new(), ended: false }),
+        waiting: std.sync.Channel.new(MAX_QUEUED),
+    }
+}
+
+pub fn close_desk(move desk: Desk) {
+    let Desk { state, waiting } = move desk
+    let DeskState { watches, .. } = state.into_inner()
+    watches.drain_with { move watch => watch.drop() }
+    waiting.release()
+}
+
+priv fn Watch.drop(move watch: Watch) {
+    let Watch { to, .. } = move watch
+    to.release()
+}
+
+pub fn take_turn(desk: Desk, key: str, every_ms: u64, now: u64) -> Option<u64> {
+    desk.state.with { mut s =>
+        let until = s.turns.lookup_str(key) ?? 0
+        if until > now { Option.Some(until - now) } else {
+            if s.turns.len() >= MANY_TURNS { s.turns.retain({ _, until => until > now }) }
+            s.turns.insert(key.clone(), now + every_ms)
+            Option<u64>.None
+        }
+    }
+}
+
+pub fn add_watch(desk: Desk, filter: Filter, move to: std.sync.Sink<discord.Event>) -> u64 {
+    desk.state.with { mut s =>
+        s.last_watch += 1
+        let watch = Watch { id: s.last_watch, filter: filter.clone(), to }
+        if s.ended { watch.drop() } else { s.watches.push_linear(move watch) }
+        s.last_watch
+    }
+}
+
+pub fn remove_watch(desk: Desk, id: u64) {
+    desk.state.with { mut s =>
+        let found: Option<u64> = .None
+        let watches: [Watch] = s.watches.view_linear()
+        for i in 0..watches.len() { if watches[i].id == id { found = .Some(i) } }
+        if found is .Some(i) { if (try s.watches.remove(i)) is .Ok(watch) { watch.drop() } }
+    }
+}
+
+pub fn enqueue(desk: Desk, move event: discord.Event, after: u64) {
+    // It's closed only when the bot has stopped, and then nobody is left to handle the event.
+    let _ = desk.waiting.send(Queued { event, after })
+}
+
+/// Returns false instead of waiting for room. A handler that waited here could wait for itself.
+pub fn enqueue_now(desk: Desk, move event: discord.Event, after: u64) -> bool {
+    desk.waiting.try_send(Queued { event, after }).is_ok()
+}
+
+/// Also ends every wait, so that a stopping bot doesn't take as long as its handlers' patience.
+pub fn end_queue(desk: Desk) {
+    desk.waiting.close()
+    desk.state.with { mut s =>
+        s.ended = true
+        while (try s.watches.pop_linear()) is .Ok(watch) { watch.drop() }
+    }
+}
+
+pub fn next_unclaimed(desk: Desk) -> Option<discord.Event> {
+    loop {
+        let .Ok(queued) = (try desk.waiting.recv()) else { return .None }
+        let left = offer(desk, move queued.event, queued.after)
+        if left.is_some() { return left }
+    }
+}
+
+/// Gives the event to the oldest watch after `after` that it fits, or returns it.
+priv fn offer(desk: Desk, move event: discord.Event, after: u64) -> Option<discord.Event> {
+    desk.state.with { mut s =>
+        let left: Option<discord.Event> = .Some(event)
+        let watches: [Watch] = s.watches.view_linear()
+        for i in 0..watches.len() {
+            if watches[i].id <= after { continue }
+            let .Some(one) = std.mem.take(mut left) else { break }
+            if !fits(watches[i].filter, one) { left = .Some(one); continue }
+            match watches[i].to.try_send(move one) {
+                .Ok(_) => break,
+                .Err(.Full { item }) | .Err(.Closed { item }) => left = .Some(item),
+            }
+        }
+        left
+    }
+}
+
+priv fn agrees(wanted: Option<discord.Snowflake>, found: Option<discord.Snowflake>) -> bool { wanted.is_none() || wanted == found }
+
+pub fn fits(filter: Filter, event: discord.Event) -> bool {
+    match event {
+        .InteractionCreate(i) => {
+            let right_kind = match i.type { .MessageComponent => filter.kind == .Click, .ModalSubmit => filter.kind == .Modal, _ => false }
+            right_kind && agrees(filter.guild_id, i.guild_id) && agrees(filter.channel_id, i.channel_id)
+                && (filter.message_id.is_none() || i.message is .Some(m) && filter.message_id == .Some(m.view().id))
+                && (filter.user_id.is_none() || i.author() is .Some(user) && filter.user_id == .Some(user.id))
+        },
+        .MessageCreate(m) => filter.kind == .Message && agrees(filter.guild_id, m.guild_id) && agrees(filter.channel_id, .Some(m.channel_id))
+            && agrees(filter.user_id, .Some(m.author.id)),
+        .MessageReactionAdd(r) => filter.kind == .Reaction && agrees(filter.guild_id, r.guild_id) && agrees(filter.channel_id, .Some(r.channel_id))
+            && agrees(filter.message_id, .Some(r.message_id)) && agrees(filter.user_id, .Some(r.user_id)),
+        .VoiceStateUpdate(v) => filter.kind == .Voice && agrees(filter.guild_id, v.guild_id) && agrees(filter.user_id, .Some(v.user_id)),
+        .VoiceServerUpdate(v) => filter.kind == .Voice && agrees(filter.guild_id, .Some(v.guild_id)),
+        _ => false,
+    }
+}

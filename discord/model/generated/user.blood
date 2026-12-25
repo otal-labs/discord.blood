@@ -9,7 +9,7 @@ pub struct Account {
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct AddGroupDmUserRequest {
-    @std.Json(omit_empty: true) pub access_token: Option<str> = .None,
+    @std.Json(omit_empty: true) pub access_token: Option<Secret> = .None,
     @std.Json(omit_empty: true) pub nick: Option<str> = .None,
 }
 

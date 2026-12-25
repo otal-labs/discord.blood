@@ -158,9 +158,7 @@ priv fn read_messages(fleet: Fleet, mut shard: Shard, mut session: Session, mut 
                 let .Some(env) = session.receive(text, now) else { continue }
                 if somebody_waits { answer_members(fleet, env, text) }
                 if !fleet.config.events.contains(env.kind) { continue }
-                let lane = lane_of(fleet, shard.index, env)
-                shard.batches[lane].text.push_bytes(text)
-                shard.batches[lane].ends.push(shard.batches[lane].text.len())
+                shard.batches[lane_of(fleet, shard.index, env)].push(text)
             },
             .Closed { code, reason } => {
                 log(.Info, shard.id, "was disconnected by Discord: ${code ?? 0} ${std.text.from_utf8_lossy(socket.view(reason))}")

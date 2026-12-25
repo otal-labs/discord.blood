@@ -1,0 +1,114 @@
+namespace discord.interactions
+
+@derive(discord.Commands)
+priv enum RunCommand {
+    /// Asks
+    Ask,
+    /// Waits for `Go`
+    Stuck,
+    /// Lets `Stuck` go on
+    Go,
+}
+
+/// A gateway that sends `script`, then `again` every few milliseconds, like a user who clicks until something happens.
+/// It stops once the bot has sent `expect` requests.
+priv layer Scripted(move script: Vec<discord.Event>, move again: Option<discord.Event>, expect: u64): discord.gateway.Runner needs { discord.RestStub, std.sys.Clock } {
+    let sent: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn shape() -> discord.gateway.FleetShape { discord.gateway.FleetShape { shards: 1, workers: 1, can_wait: true, on_signal: .None } }
+    fn run_shard(index: u64) {}
+    fn next_batch(worker: u64) -> Option<discord.gateway.Batch> {
+        let i = sent.fetch_add(1, .AcqRel)
+        if i < script.len() { return .Some(batch_of(script[i])) }
+        if next_repeat(again, i, expect) is .Some(event) { .Some(batch_of(event)) } else { .None }
+    }
+    fn recycle(move batch: discord.gateway.Batch) {}
+    fn end_events() {}
+    fn is_stopping() -> bool { false }
+    fn finish() -> Vec<discord.gateway.SavedSession> fails { discord.gateway.RunError } { [] }
+}
+
+/// The event as the gateway sends it. The script holds only interactions.
+priv fn batch_of(event: discord.Event) -> discord.gateway.Batch {
+    let (name, data) = if event is .InteractionCreate(interaction) { ("INTERACTION_CREATE", std.json.encode(interaction)) } else { ("RESUMED", "{}") }
+    let batch = discord.gateway.Batch.new()
+    batch.push("{\"t\":\"$name\",\"s\":1,\"op\":0,\"d\":$data}")
+    batch
+}
+
+/// Gives up after 10 seconds, so that a broken bot fails the test instead of hanging it.
+priv fn next_repeat(again: Option<discord.Event>, i: u64, expect: u64) -> Option<discord.Event> needs { discord.RestStub, std.sys.Clock } {
+    if i > 2000 || discord.RestStub.requests().len() >= expect { return .None }
+    std.sys.Clock.sleep(std.time.millis(5))
+    if again is .Some(event) { .Some(event.clone()) } else { .Some(.Resumed) }
+}
+
+priv fn on_run_update(update: discord.Update<RunCommand>, go: std.sync.WaitFlag) needs { discord.Rest, discord.Bot, std.sys.Clock } fails { discord.Error } {
+    let .Command { ctx, command } = update else { return }
+    match command {
+        .Ask => {
+            ctx.reply("yes or no?")?
+            let clicked = discord.wait_for_click(user_id: .Some(discord.testing.USER_ID), seconds: 10) { click => click.data is .Some(.Component(data)) && data.custom_id == "yes" }
+            if clicked is .Some(click) { click.edit("yes it is")? } else { ctx.reply("too late")? }
+        },
+        .Stuck => {
+            let _ = go.wait_timeout(10_000_000_000)
+            ctx.reply("unstuck")?
+        },
+        .Go => {
+            ctx.reply("go")?
+            go.notify_all()
+        },
+    }
+}
+
+/// `run` asks for it, but only a signal would use it.
+priv layer NoGateway: discord.gateway.Client {
+    fn send(command: discord.gateway.Command) fails { discord.gateway.CommandTooLong, discord.gateway.NoSuchShard } {}
+    fn members(query: discord.gateway.MemberQuery) -> Vec<discord.GuildMember> fails { discord.gateway.CommandTooLong, discord.gateway.NoSuchShard, discord.gateway.MembersError } { [] }
+    fn latency(shard: u64) -> Option<u64> { .None }
+    fn stop(keep_sessions: bool) {}
+}
+
+priv fn bot_config() -> discord.Config { discord.Config { token: "made-up-token", handlers: 3 } }
+
+@timeout(ms: 30000)
+test "a stuck handler blocks no other, not even in the same guild" {
+    let go = std.sync.WaitFlag.new()
+    provide { std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, discord.LogToStderr, NoGateway, discord.Settings.Of(bot_config()) } {
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")
+        provide { Scripted([discord.testing.command("stuck"), discord.testing.command("go")], .None, 5) } {
+            discord.run<RunCommand>() { update => try on_run_update(update, go) }?
+        }
+        let routes = [request.route.clone() for request in discord.RestStub.requests()]
+        assert routes[0] == "GET /applications/@me" && routes[2] == "PUT /applications/{application_id}/commands"
+        assert discord.testing.replies() == ["go", "unstuck"]
+    }
+}
+
+@timeout(ms: 30000)
+test "a handler can wait for a click, which then doesn't reach the bot's handler" {
+    let go = std.sync.WaitFlag.new()
+    provide { std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, discord.LogToStderr, NoGateway, discord.Settings.Of(bot_config()) } {
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")
+        provide { Scripted([discord.testing.command("ask")], .Some(discord.testing.click("yes")?), 5) } {
+            discord.run<RunCommand>() { update => try on_run_update(update, go) }?
+        }
+        assert discord.testing.replies() == ["yes or no?", "yes it is"]
+    }
+}
+
+test "a click goes to whoever waits for it, and one they don't want goes on" {
+    let desk = open_desk()
+    defer close_desk(move desk)
+    let inbox: std.sync.Channel<discord.Event> = std.sync.Channel.unbounded()
+    defer inbox.release()
+    let watch = add_watch(desk, Filter { kind: .Click, channel_id: .Some(discord.testing.CHANNEL_ID) }, inbox.sink())
+    enqueue(desk, discord.testing.click("no")?, 0)
+    enqueue(desk, discord.testing.message("hi"), 0)
+    // The message isn't what the watch is for.
+    assert next_unclaimed(desk) is .Some(.MessageCreate(_))
+    let .Ok(click) = inbox.try_recv() else { fail std.NotFound {} }
+    assert enqueue_now(desk, move click, watch)
+    assert next_unclaimed(desk) is .Some(.InteractionCreate(_))
+}

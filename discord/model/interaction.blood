@@ -1,34 +1,34 @@
 namespace discord
 
 /// Something a user did with the app: a command, a click, a choice or a submitted modal.
-@derive(std.Json, std.Default, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct Interaction {
-    @std.Json(default: true) pub id: Snowflake,
-    @std.Json(default: true) pub application_id: Snowflake,
-    @std.Json(default: true) pub type: InteractionTypes,
+    pub id: Snowflake = Snowflake { value: 0 },
+    pub application_id: Snowflake = Snowflake { value: 0 },
+    pub type: InteractionTypes = .Unknown(-1),
     /// Missing only on a ping.
-    pub data: Option<InteractionData>,
-    pub guild: Option<InteractionGuild>,
-    pub guild_id: Option<Snowflake>,
-    pub channel: Option<Boxed<Channel>>,
-    pub channel_id: Option<Snowflake>,
+    pub data: Option<InteractionData> = .None,
+    pub guild: Option<InteractionGuild> = .None,
+    pub guild_id: Option<Snowflake> = .None,
+    pub channel: Option<Boxed<Channel>> = .None,
+    pub channel_id: Option<Snowflake> = .None,
     /// Who did it, in a guild. Elsewhere it's `user`.
-    pub member: Option<Boxed<PrivateGuildMember>>,
-    pub user: Option<User>,
+    pub member: Option<Boxed<PrivateGuildMember>> = .None,
+    pub user: Option<User> = .None,
     /// Answers the interaction, for 15 minutes.
-    pub token: str = "",
+    pub token: Secret = Secret {},
     pub version: i64 = 1,
     /// The message whose component this is.
-    pub message: Option<Boxed<Message>>,
+    pub message: Option<Boxed<Message>> = .None,
     /// What the app may do where this happened.
-    @std.Json(default: true) pub app_permissions: Permissions,
+    pub app_permissions: Permissions = Permissions {},
     /// The user's language.
-    pub locale: Option<str>,
-    pub guild_locale: Option<str>,
-    @std.Json(default: true) pub entitlements: Vec<Entitlement>,
+    pub locale: Option<str> = .None,
+    pub guild_locale: Option<str> = .None,
+    pub entitlements: Vec<Entitlement> = [],
     /// The guild or user that installed the app, by `ApplicationIntegrationType` as a number in text.
-    @std.Json(default: true) pub authorizing_integration_owners: Map<str, Snowflake>,
-    pub context: Option<InteractionContextType>,
+    pub authorizing_integration_owners: Map<str, Snowflake> = Map.new(),
+    pub context: Option<InteractionContextType> = .None,
     /// In bytes, for each file of the answer.
     pub attachment_size_limit: i64 = 0,
 }
@@ -41,11 +41,11 @@ pub fn Interaction.author(interaction: Interaction) -> Option<User> {
     }
 }
 
-@derive(std.Json, std.Default, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct InteractionGuild {
-    @std.Json(default: true) pub id: Snowflake,
-    pub locale: Option<str>,
-    @std.Json(default: true) pub features: Vec<GuildFeatures>,
+    pub id: Snowflake = Snowflake { value: 0 },
+    pub locale: Option<str> = .None,
+    pub features: Vec<GuildFeatures> = [],
 }
 
 @derive(std.Eq, std.Show)
@@ -81,26 +81,26 @@ impl std.Json for InteractionData {
 }
 
 /// A command somebody ran, or is still typing when the interaction is an autocomplete.
-@derive(std.Json, std.Default, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct CommandData {
-    @std.Json(default: true) pub id: Snowflake,
+    pub id: Snowflake = Snowflake { value: 0 },
     pub name: str = "",
-    @std.Json(default: true) pub type: ApplicationCommandType,
-    @std.Json(default: true) pub resolved: ResolvedData,
-    @std.Json(default: true) pub options: Vec<CommandDataOption>,
+    pub type: ApplicationCommandType = .Unknown(-1),
+    pub resolved: ResolvedData = ResolvedData {},
+    pub options: Vec<CommandDataOption> = [],
     /// The guild the command belongs to, if it isn't global.
-    pub guild_id: Option<Snowflake>,
+    pub guild_id: Option<Snowflake> = .None,
     /// The user or message a command from the context menu is for.
-    pub target_id: Option<Snowflake>,
+    pub target_id: Option<Snowflake> = .None,
 }
 
 /// A filled in option, or a subcommand or group with more `options` in it.
-@derive(std.Json, std.Default, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct CommandDataOption {
     pub name: str = "",
-    @std.Json(default: true) pub type: ApplicationCommandOptionType,
-    pub value: Option<InputValue>,
-    @std.Json(default: true) pub options: Vec<CommandDataOption>,
+    pub type: ApplicationCommandOptionType = .Unknown(-1),
+    pub value: Option<InputValue> = .None,
+    pub options: Vec<CommandDataOption> = [],
     /// Whether the user is typing this one, in an autocomplete.
     pub focused: bool = false,
 }
@@ -137,22 +137,22 @@ impl std.Json for InputValue {
 }
 
 /// A used button or select menu.
-@derive(std.Json, std.Default, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct ComponentData {
     pub custom_id: str = "",
-    @std.Json(default: true) pub component_type: MessageComponentTypes,
+    pub component_type: MessageComponentTypes = .Unknown(-1),
     pub id: i64 = 0,
     /// What was chosen in a select menu: the options' values, or IDs.
-    @std.Json(default: true) pub values: Vec<str>,
-    @std.Json(default: true) pub resolved: ResolvedData,
+    pub values: Vec<str> = [],
+    pub resolved: ResolvedData = ResolvedData {},
 }
 
 /// A submitted modal.
-@derive(std.Json, std.Default, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct ModalData {
     pub custom_id: str = "",
-    @std.Json(default: true) pub components: Vec<SubmittedComponent>,
-    @std.Json(default: true) pub resolved: ResolvedData,
+    pub components: Vec<SubmittedComponent> = [],
+    pub resolved: ResolvedData = ResolvedData {},
 }
 
 /// The input whose `custom_id` this is, in a label or an action row.
@@ -165,33 +165,33 @@ pub fn ModalData.input(data: ModalData, custom_id: str) -> Option<view Submitted
 }
 
 /// A label holds one input in `component`, an action row several in `components`.
-@derive(std.Json, std.Default, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct SubmittedComponent {
-    @std.Json(default: true) pub type: MessageComponentTypes,
+    pub type: MessageComponentTypes = .Unknown(-1),
     pub id: i64 = 0,
-    pub component: Option<SubmittedInput>,
-    @std.Json(default: true) pub components: Vec<SubmittedInput>,
+    pub component: Option<SubmittedInput> = .None,
+    pub components: Vec<SubmittedInput> = [],
 }
 
-@derive(std.Json, std.Default, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct SubmittedInput {
-    @std.Json(default: true) pub type: MessageComponentTypes,
+    pub type: MessageComponentTypes = .Unknown(-1),
     pub id: i64 = 0,
     pub custom_id: str = "",
     /// From a text input, radio group, checkbox or color picker. It's `.None` if nothing was chosen.
-    pub value: Option<InputValue>,
+    pub value: Option<InputValue> = .None,
     /// From a select menu, checkbox group or file upload.
-    @std.Json(default: true) pub values: Vec<str>,
+    pub values: Vec<str> = [],
 }
 
 /// The objects behind the IDs in an interaction's data, by ID in text.
-@derive(std.Json, std.Default, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct ResolvedData {
-    @std.Json(default: true) pub users: Map<str, User>,
+    pub users: Map<str, User> = Map.new(),
     /// Without `user`, `mute` and `deaf`: the user is in `users`.
-    @std.Json(default: true) pub members: Map<str, PrivateGuildMember>,
-    @std.Json(default: true) pub roles: Map<str, GuildRole>,
-    @std.Json(default: true) pub channels: Map<str, Channel>,
-    @std.Json(default: true) pub messages: Map<str, Message>,
-    @std.Json(default: true) pub attachments: Map<str, Attachment>,
+    pub members: Map<str, PrivateGuildMember> = Map.new(),
+    pub roles: Map<str, GuildRole> = Map.new(),
+    pub channels: Map<str, Channel> = Map.new(),
+    pub messages: Map<str, Message> = Map.new(),
+    pub attachments: Map<str, Attachment> = Map.new(),
 }

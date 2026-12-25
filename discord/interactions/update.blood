@@ -1,0 +1,57 @@
+namespace discord
+
+/// What a bot's handler gets. `C` is the enum with its commands.
+pub enum Update<C> {
+    Command { ctx: view Context, command: C },
+    /// A used button or select menu. `ctx.id<T>()` is what it carries.
+    Component(view Context),
+    /// A submitted modal.
+    Modal(view Context),
+    /// Somebody is typing an option with `autocomplete`. Answer with `ctx.suggest`.
+    Typing { ctx: view Context, typing: Typing },
+    /// An interaction of another kind. Answer it with `ctx.answer`.
+    Other(view Context),
+    /// One of `Config.events`.
+    Event(Event),
+}
+
+/// The commands of a bot that has none.
+pub struct NoCommands {}
+
+impl Commands for NoCommands {
+    fn definitions() -> Vec<CommandDefinition> { [] }
+    fn read(call: interactions.Invocation) -> Self fails { CommandError } { fail .UnknownCommand { name: call.name.to_owned() } }
+}
+
+/// Runs `handler` for one event, as `run` and `serve` do for every event. If it fails, the user is told that something
+/// went wrong, but not what, and the log gets the error.
+pub fn handle<C: Commands>(move event: Event, handler: (Update<C>) -> Result<(), Error> from { handler }) needs { Rest, std.Log } {
+    let interaction = match move event {
+        .InteractionCreate(interaction) => interaction,
+        other => {
+            if handler(Update<C>.Event(other)) is .Err(error) {
+                if !(error is .Cancelled) { std.Log.error("an event's handler failed: $error") }
+            }
+            return
+        },
+    }
+    let ctx = Context.new(move interaction)
+    let result = match ctx.interaction.type {
+        .ApplicationCommand => match (try ctx.interaction.command<C>()) {
+            .Ok(command) => handler(Update<C>.Command { ctx, command }),
+            .Err(error) => return interactions.answer_misfit(ctx, error),
+        },
+        .MessageComponent => handler(Update<C>.Component(ctx)),
+        .ModalSubmit => handler(Update<C>.Modal(ctx)),
+        .ApplicationCommandAutocomplete => match ctx.interaction.typing() {
+            .Some(typing) => handler(Update<C>.Typing { ctx, typing }),
+            .None => return,
+        },
+        // Such as whether somebody may buy a Social Layer SKU.
+        _ => handler(Update<C>.Other(ctx)),
+    }
+    match result {
+        .Ok(_) => if !ctx.is_answered() { std.Log.warn("${interactions.describe(ctx.interaction)} got no answer, so the user sees that it failed") },
+        .Err(error) => interactions.answer_failure(ctx, error),
+    }
+}

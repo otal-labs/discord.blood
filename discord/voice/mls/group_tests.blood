@@ -203,3 +203,40 @@ test "noise never gets past the parsers" (seed: u64) {
         }
     }
 }
+
+test "a welcome whose tree names leaves it doesn't have is refused" {
+    provide { SeededRandom(3) } {
+        let call = new_call()?
+        let joiner = new_joiner("1")?
+        // Beyond the tree, blank, and in the other half. The parent before it is checked first and looks
+        // through this one's list.
+        for index in [0x7fff_ffffu32, 2, 0] {
+            let more: Vec<Node> = [
+                Node.Parent(ParentNode { key: KeyPair.random()?.public }), Node.Blank,
+                Node.Parent(ParentNode { key: KeyPair.random()?.public, unmerged: [index] }),
+                Node.Leaf(new_leaf(KeyPair.random()?.public, KeyPair.random()?, "other", .KeyPackage, "", 0)),
+            ]
+            let welcome = test_welcome(joiner.package, call.sender, CALL, 1, move more)?
+            assert (try Group.join(welcome, joiner.package, joiner.secrets, CALL, call.sender)) is .Err(.BadTree)
+        }
+        let outside = [test_remove(call.gateway, CALL, 0, 0x7fff_ffff)].to_vec()
+        assert (try read_all(call.clients[0].group, outside)) is .Err(.NotMember)
+    }
+}
+
+test "a group stops at the last epoch instead of trapping" {
+    provide { SeededRandom(4) } {
+        let call = new_call()?
+        let joiner = new_joiner("1")?
+        let at_end = test_welcome(joiner.package, call.sender, CALL, std.u64.MAX, [])?
+        assert (try Group.join(at_end, joiner.package, joiner.secrets, CALL, call.sender)) is .Err(.WrongEpoch)
+
+        let before = test_welcome(joiner.package, call.sender, CALL, std.u64.MAX - 1, [])?
+        let group = Group.join(before, joiner.package, joiner.secrets, CALL, call.sender)?
+        let first = [test_remove(call.gateway, CALL, std.u64.MAX - 1, 0)].to_vec()
+        let last = group.commit(read_all(group, first)?, joiner.signer)?.group
+        assert last.epoch() == std.u64.MAX
+        let more = [test_add(call.gateway, CALL, std.u64.MAX, new_joiner("2")?.package)].to_vec()
+        assert (try last.commit(read_all(last, more)?, joiner.signer)) is .Err(.WrongEpoch)
+    }
+}

@@ -46,7 +46,8 @@ fn visible(actions: Vec<Action>) -> Vec<str> {
         match action {
             .SendText(message) => out.push(message.clone()),
             .SendBinary(message) => out.push(hex(message)),
-            .Emit(.EncryptionChanged { code }) => out.push("code ${code ?? "none"}"),
+            .Emit(.EncryptionChanged(.On { code })) => out.push("code $code"),
+            .Emit(.EncryptionChanged(.Off)) => out.push("no encryption"),
             .Emit(.MessageRefused { op }) => out.push("refused $op"),
             .Close(reason) => out.push("close $reason"),
             _ => (),
@@ -59,7 +60,7 @@ fn replay(name: str) needs { std.sys.Fs, std.sys.Stdio }
     fails { mls.Error, std.Malformed, std.crypto.AeadError, std.sys.IoError, std.json.Bad } {
     let steps: Vec<Step> = std.json.decode(std.sys.Fs.read_text("discord/voice/testdata/davey-$name.json")?)?
     provide { SeededRandom } {
-        let session = new_session(test_server())?
+        let session = new_session(test_server(), .{})?
         session.link = .Up
         for i in 0..steps.len() {
             let step = steps[i]

@@ -83,8 +83,8 @@ pub enum RunError {
     OutOfDescriptors,
 }
 
-/// What `run` needs from the layer that holds the state.
-priv shareable service Runner {
+/// What `run` needs from the layer that holds the state. Only `run` calls it.
+pub shareable service Runner {
     fn shape() -> FleetShape
     fn run_shard(index: u64)
     fn next_batch(worker: u64) -> Option<Batch>
@@ -95,7 +95,7 @@ priv shareable service Runner {
 }
 
 @derive(std.Copy)
-priv struct FleetShape {
+pub struct FleetShape {
     shards: u64,
     workers: u64,
     /// Whether every shard got what it needs to wait for its socket.
@@ -119,8 +119,7 @@ pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Clie
     fn stop(keep_sessions: bool) { stop_fleet(fleet, if keep_sessions { STOP_AND_KEEP } else { STOP }) }
 
     fn shape() -> FleetShape {
-        let on_signal: Option<bool> = if fleet.config.stop_on_signal { .Some(fleet.config.keep_sessions) } else { .None }
-        FleetShape { shards: fleet.shards, workers: fleet.lanes.len(), can_wait: fleet.wakers.all { w => w.is_some() }, on_signal }
+        shape_of(fleet, if fleet.config.stop_on_signal { .Some(fleet.config.keep_sessions) } else { .None })
     }
     fn run_shard(index: u64) { shard_loop(fleet, index) }
     fn next_batch(worker: u64) -> Option<Batch> { (try fleet.lanes[worker].recv()).ok() }

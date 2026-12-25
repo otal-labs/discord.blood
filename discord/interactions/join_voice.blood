@@ -1,0 +1,54 @@
+namespace discord
+
+/// What `discord.voice.join` needs to know about a call.
+@derive(std.Eq, std.Show)
+pub struct VoiceServer {
+    pub guild_id: Snowflake,
+    pub channel_id: Snowflake,
+    /// The bot.
+    pub user_id: Snowflake,
+    pub session_id: Secret,
+    pub token: Secret,
+    pub endpoint: str,
+}
+
+/// Moves the bot into a voice channel, and returns what `discord.voice.join` takes. `.None` if Discord doesn't let it
+/// in within 10 seconds. The bot needs `VoiceStateUpdate` and `VoiceServerUpdate` in its `events`.
+///
+/// To leave, end the call and send a `VoiceStateUpdate` with `channel_id: .None` over `gateway.Client`.
+pub fn enter_voice(guild_id: Snowflake, channel_id: Snowflake) -> Option<VoiceServer>
+    needs { Rest, Bot, gateway.Client, std.sys.Clock } fails { Error } {
+    let user_id = rest.get_my_user()?.id
+    let inbox: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    defer inbox.release()
+    // Before the bot asks, or the answers could come first.
+    let watch = Bot.watch(interactions.Filter { kind: .Voice, guild_id: .Some(guild_id) }, inbox.sink())
+    defer Bot.unwatch(watch)
+    gateway.Client.send(.UpdateVoiceState(gateway.VoiceStateUpdate { guild_id, channel_id: .Some(channel_id) })) catch {
+        _ => fail Error.Invalid { detail: "this process doesn't run the shard of guild $guild_id" },
+    }
+    let until = std.sys.Clock.now() + 10_000_000_000
+    let server = VoiceServer { guild_id, channel_id, user_id, session_id: Secret {}, token: Secret {}, endpoint: "" }
+    let (in_channel, has_server) = (false, false)
+    while !in_channel || !has_server {
+        let .Ok(event) = inbox.recv_timeout(until.saturating_sub(std.sys.Clock.now())) else { return .None }
+        match event {
+            .VoiceStateUpdate(state) => if state.user_id == user_id {
+                server.session_id = Secret.new(state.session_id)
+                in_channel = true
+                continue
+            },
+            .VoiceServerUpdate(update) => {
+                server.token = Secret.new(update.token)
+                server.endpoint = update.endpoint.clone() ?? ""
+                // Without an endpoint Discord is still looking for a server, and another update follows.
+                has_server = server.endpoint != ""
+                continue
+            },
+            _ => {},
+        }
+        // Somebody else in the same guild.
+        Bot.hand_back(watch, move event)
+    }
+    .Some(server)
+}

@@ -1,0 +1,98 @@
+/// Buttons that remember what they're for, a select menu, a form, and a question the command waits on.
+namespace examples.components
+
+@derive(discord.Commands)
+enum Command {
+    /// Counts how often a button is pressed
+    Counter,
+    /// Shows a menu of drinks
+    Order,
+    /// Opens a form
+    Feedback,
+    /// Asks before it does something
+    Reset,
+}
+
+/// It travels inside the button, so this works after a restart too.
+@derive(discord.CustomId)
+enum Click {
+    Count { to: u64 },
+    Drink,
+    Feedback,
+}
+
+fn on_update(update: discord.Update<Command>) needs { discord.Rest, discord.Bot, std.sys.Clock } fails { discord.Error } {
+    match update {
+        .Command { ctx, command } => match command {
+            .Counter => ctx.reply("0 times", components: [counter_button(1)?])?,
+            .Order => ctx.reply("What would you like?", components: [drinks()?])?,
+            .Feedback => ctx.show_modal(Click.Feedback, feedback_form())?,
+            .Reset => ask_and_reset(ctx)?,
+        },
+        .Component(ctx) => match ctx.id<Click>() {
+            .Some(.Count { to }) => ctx.edit("$to times", components: [counter_button(to + 1)?])?,
+            .Some(.Drink) => ctx.reply("", components: [receipt(ctx.picked())])?,
+            // Such as "yes" from `ask_and_reset`, after it stopped waiting.
+            _ => ctx.edit("That took too long.")?,
+        },
+        .Modal(ctx) => ctx.reply("Thanks, ${ctx.input_text("name")}! ${ctx.input_text("stars")} stars.", ephemeral: true)?,
+        _ => {},
+    }
+}
+
+fn counter_button(next: u64) -> discord.MessageComponent fails { discord.Error } {
+    discord.ui.row([
+        discord.ui.button(Click.Count { to: next }, "Press me", emoji: .Some(discord.ui.emoji("👆")))?,
+        discord.ui.link("https://example.com", "Read more"),
+    ])
+}
+
+fn drinks() -> discord.MessageComponent fails { discord.Error } {
+    let choices: Vec<discord.StringSelectOptionForRequest> = [
+        discord.ui.choice("tea", "Tea", "With or without milk"),
+        discord.ui.choice("coffee", "Coffee"),
+    ]
+    discord.ui.select(Click.Drink, .Text(choices), placeholder: "Pick one or both", max: 2)?
+}
+
+fn feedback_form() -> discord.ui.Modal {
+    let stars = [discord.ui.choice("$n", "$n") for n in 1..=5]
+    discord.ui.Modal {
+        title: "Feedback",
+        fields: [
+            discord.ui.field("Your name", discord.ui.text_input("name", max_length: .Some(50))),
+            discord.ui.field("Stars", discord.ui.radio("stars", stars)),
+            discord.ui.field("Anything else?", discord.ui.text_input("text", long: true, required: false)),
+        ],
+    }
+}
+
+fn ask_and_reset(ctx: discord.Context) needs { discord.Rest, discord.Bot, std.sys.Clock } fails { discord.Error } {
+    let buttons = discord.ui.row([
+        discord.ui.button("yes", "Reset", style: .Danger)?,
+        discord.ui.button("no", "Keep it", style: .Secondary)?,
+    ])
+    ctx.reply("Really reset everything?", components: [buttons])?
+    let message_id = ctx.answer_message()?.id
+    // Only whoever ran the command may answer.
+    let clicked = discord.wait_for_click(message_id: .Some(message_id), user_id: .Some(ctx.user().id), seconds: 30) { _ => true }
+    match clicked {
+        .Some(click) => click.edit(if click.id<str>() == .Some("yes") { "Everything is reset." } else { "Nothing changed." })?,
+        .None => ctx.edit("No answer, so nothing changed.")?,
+    }
+}
+
+/// Components can lay out a whole message, without any `content`.
+fn receipt(picked: Vec<str>) -> discord.MessageComponent {
+    discord.ui.container([
+        discord.ui.text("**Your order**"),
+        discord.ui.separator(),
+        discord.ui.text(std.text.join(["- $drink" for drink in picked], "\n")),
+    ], .Some(0x5865F2))
+}
+
+pub fn main() needs { std.sys.Env } fails { discord.Error } {
+    provide { http.Client.Host, discord.Settings.Of(discord.Config.from_env()), discord.Live } {
+        discord.run<Command>() { update => try on_update(update) }?
+    }
+}

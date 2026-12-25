@@ -1,0 +1,173 @@
+namespace discord
+
+/// How long Discord waits for the first answer: a reply, a `defer`, a modal or an update.
+pub const FIRST_ANSWER_MS: u64 = 3_000
+/// How long an interaction can be answered in all.
+pub const ANSWERS_MS: u64 = 15 * 60_000
+
+/// An interaction and what the bot has answered to it so far. Its functions send whatever fits: `reply` is the first
+/// answer, fills in a deferred one, or is another message after that.
+pub struct Context {
+    pub interaction: Interaction,
+    priv stage: std.sync.Atomic<u8>,
+}
+
+/// Nothing sent yet.
+priv const UNANSWERED: u8 = 0
+/// The user sees "thinking...", which the next reply replaces.
+priv const DEFERRED: u8 = 1
+priv const ANSWERED: u8 = 2
+
+pub fn Context.new(move interaction: Interaction) -> Context { Context { interaction, stage: std.sync.Atomic.new(UNANSWERED) } }
+
+/// What a message has besides its text.
+pub struct Reply {
+    /// Only the user sees it.
+    pub ephemeral: bool = false,
+    pub embeds: Vec<RichEmbed> = [],
+    /// From `discord.ui`. With anything other than rows, the text becomes a component above the others, and there can
+    /// be no embeds.
+    pub components: Vec<MessageComponent> = [],
+    pub files: Vec<rest.File> = [],
+    /// Whom the message may ping. `.None` is everybody it mentions.
+    pub allowed_mentions: Option<MessageAllowedMentionsRequest> = .None,
+}
+
+pub fn Context.is_answered(ctx: Context) -> bool { ctx.stage.load(.Acquire) != UNANSWERED }
+
+/// When Discord gives up on the first answer, in Unix milliseconds.
+pub fn Context.first_answer_until_ms(ctx: Context) -> u64 { ctx.interaction.id.created_at_ms() + FIRST_ANSWER_MS }
+
+/// When Discord takes no more answers, in Unix milliseconds.
+pub fn Context.answers_until_ms(ctx: Context) -> u64 { ctx.interaction.id.created_at_ms() + ANSWERS_MS }
+
+/// Whoever did it.
+pub fn Context.user(ctx: Context) -> User { ctx.interaction.author() ?? std.Default.default() }
+
+/// Answers with a message.
+pub fn Context.reply(ctx: Context, text: str, options: Reply = Reply {}) needs { Rest } fails { Error } {
+    match ctx.stage.load(.Acquire) {
+        UNANSWERED => {
+            let data = interactions.message(text, options)
+            ctx.answer(.CreateMessage(CreateMessageInteractionCallbackRequest { type: .ChannelMessageWithSource, data: .Some(move data) }), options.files)?
+        },
+        DEFERRED => {
+            ctx.edit(text, options)?
+            ctx.stage.store(ANSWERED, .Release)
+        },
+        _ => { let _ = ctx.follow_up(text, options)? },
+    }
+}
+
+/// Shows "thinking..." and gives the bot 15 minutes for `reply`, instead of 3 seconds. Whether that reply is ephemeral
+/// is decided here.
+pub fn Context.defer(ctx: Context, ephemeral: bool = false) needs { Rest } fails { Error } {
+    let data = IncomingWebhookInteractionRequest { flags: if ephemeral { .Some(MessageFlags.EPHEMERAL) } else { .None } }
+    ctx.answer(.CreateMessage(CreateMessageInteractionCallbackRequest { type: .DeferredChannelMessageWithSource, data: .Some(move data) }), [])?
+    ctx.stage.store(DEFERRED, .Release)
+}
+
+/// Accepts a click without showing anything, for a handler that takes a while. `edit` then changes the message that
+/// has the component, and `reply` sends a new one.
+pub fn Context.defer_update(ctx: Context) needs { Rest } fails { Error } {
+    ctx.answer(.UpdateMessage(UpdateMessageInteractionCallbackRequest { type: .DeferredUpdateMessage }), [])?
+}
+
+/// Changes the bot's answer. For a click that has no answer yet, it's the message with the component. What `options`
+/// leaves empty is removed.
+pub fn Context.edit(ctx: Context, text: str, options: Reply = Reply {}) needs { Rest } fails { Error } {
+    let made = interactions.message(text, options)
+    if !ctx.is_answered() {
+        let data = IncomingWebhookUpdateForInteractionCallbackRequestPartial {
+            content: .Some(interactions.or_null(made.content)),
+            embeds: .Some(.Value(options.embeds.clone())),
+            components: .Some(.Value(made.components.clone() ?? [])),
+            allowed_mentions: interactions.if_set(options.allowed_mentions),
+            flags: interactions.if_set(made.flags),
+        }
+        return ctx.answer(.UpdateMessage(UpdateMessageInteractionCallbackRequest { type: .UpdateMessage, data: .Some(move data) }), options.files)?
+    }
+    let body = IncomingWebhookUpdateRequestPartial {
+        content: .Some(interactions.or_null(made.content)),
+        embeds: .Some(.Value(options.embeds.clone())),
+        components: .Some(.Value(made.components.clone() ?? [])),
+        allowed_mentions: interactions.if_set(options.allowed_mentions),
+        flags: interactions.if_set(made.flags),
+    }
+    let _ = rest.update_original_webhook_message(ctx.interaction.application_id, ctx.interaction.token.expose(), body, files: options.files.clone())?
+}
+
+/// Sends one more message, once there is an answer. It returns the message.
+pub fn Context.follow_up(ctx: Context, text: str, options: Reply = Reply {}) -> Message needs { Rest } fails { Error } {
+    let made = interactions.message(text, options)
+    let body = IncomingWebhookRequestPartial {
+        content: made.content.clone(),
+        embeds: made.embeds.clone(),
+        components: made.components.clone(),
+        allowed_mentions: made.allowed_mentions.clone(),
+        flags: made.flags,
+    }
+    let sent = rest.execute_webhook(ctx.interaction.application_id, ctx.interaction.token.expose(), body, wait: .Some(true), files: options.files.clone())?
+    sent ?? std.Default.default()
+}
+
+/// Fetches the bot's answer as a message, such as for its ID.
+pub fn Context.answer_message(ctx: Context) -> Message needs { Rest } fails { Error } {
+    rest.get_original_webhook_message(ctx.interaction.application_id, ctx.interaction.token.expose())?
+}
+
+/// Deletes the bot's answer.
+pub fn Context.delete_answer(ctx: Context) needs { Rest } fails { Error } {
+    rest.delete_original_webhook_message(ctx.interaction.application_id, ctx.interaction.token.expose())?
+}
+
+/// Opens a form. That has to be the first answer, and it can't answer another form.
+pub fn Context.show_modal<I: CustomId>(ctx: Context, id: I, modal: ui.Modal) needs { Rest } fails { Error } {
+    let data = ModalInteractionCallbackRequestData { custom_id: I.to_custom_id(id)?, title: modal.title.clone(), components: modal.fields.clone() }
+    ctx.answer(.Modal(ModalInteractionCallbackRequest { data }), [])?
+}
+
+/// Starts the app's Activity for the user.
+pub fn Context.launch_activity(ctx: Context) needs { Rest } fails { Error } {
+    ctx.answer(.LaunchActivity(LaunchActivityInteractionCallbackRequest {}), [])?
+}
+
+/// Offers values for the option the user is typing. Discord shows the first 25.
+pub fn Context.suggest(ctx: Context, choices: Vec<ChoiceDefinition>) needs { Rest } fails { Error } {
+    let shown = [choice.clone() for choice in choices.view_of()[0..std.num.min(choices.len(), 25)]]
+    ctx.answer(.Unknown(RawJson { text: "{\"type\":8,\"data\":{\"choices\":${std.json.encode(shown)}}}" }), [])?
+}
+
+/// Any other first answer.
+pub fn Context.answer(ctx: Context, callback: InteractionCallbackRequest, files: Vec<rest.File> = []) needs { Rest } fails { Error } {
+    let _ = rest.create_interaction_response(ctx.interaction.id, ctx.interaction.token.expose(), callback, files: files.clone())?
+    ctx.stage.store(ANSWERED, .Release)
+}
+
+/// What a component or modal carries, or `.None` if it isn't an `I`.
+pub fn Context.id<I: CustomId>(ctx: Context) -> Option<I> {
+    match ctx.interaction.data {
+        .Some(.Component(data)) => I.from_custom_id(data.custom_id),
+        .Some(.Modal(data)) => I.from_custom_id(data.custom_id),
+        _ => .None,
+    }
+}
+
+/// What was picked in a select menu: values, or IDs as text.
+pub fn Context.picked(ctx: Context) -> Vec<str> { if ctx.interaction.data is .Some(.Component(data)) { data.values.clone() } else { [] } }
+
+/// What was typed or chosen in the modal's input `id`. Empty if there is nothing.
+pub fn Context.input_text(ctx: Context, id: str) -> str {
+    if ctx.interaction.data is .Some(.Modal(data)) {
+        if data.input(id) is .Some(input) {
+            return match input.value { .Some(.Text(text)) => text.clone(), .Some(.Integer(n)) => "$n", .Some(.Bool(on)) => "$on", .Some(.Number(n)) => "$n", .None => input.values.get_cloned(0) ?? "" }
+        }
+    }
+    ""
+}
+
+/// Everything chosen in the modal's input `id`: values, or IDs as text.
+pub fn Context.input_values(ctx: Context, id: str) -> Vec<str> {
+    if ctx.interaction.data is .Some(.Modal(data)) { if data.input(id) is .Some(input) { return input.values.clone() } }
+    []
+}

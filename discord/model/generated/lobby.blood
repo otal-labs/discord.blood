@@ -120,7 +120,7 @@ pub struct MessageLobbyMember {
 pub struct PartnerSdkTokenRequest {
     pub client_id: Snowflake,
     @std.Json(omit_empty: true) pub client_secret: Option<str> = .None,
-    pub external_auth_token: str,
+    pub external_auth_token: Secret,
     pub external_auth_type: ApplicationIdentityProviderAuthType,
 }
 
@@ -128,7 +128,7 @@ pub struct PartnerSdkTokenRequest {
 pub struct PartnerSdkUnmergeProvisionalAccountRequest {
     pub client_id: Snowflake,
     @std.Json(omit_empty: true) pub client_secret: Option<str> = .None,
-    pub external_auth_token: str,
+    pub external_auth_token: Secret,
     pub external_auth_type: ApplicationIdentityProviderAuthType,
 }
 
@@ -137,9 +137,9 @@ pub struct ProvisionalToken {
     pub token_type: str = "",
     pub scopes: Option<Vec<str>>,
     pub scope: str = "",
-    pub refresh_token: Option<str>,
-    pub id_token: str = "",
+    pub refresh_token: Option<Secret>,
+    @std.Json(default: true) pub id_token: Secret,
     pub expires_in: i64 = 0,
     pub expires_at_s: Option<i64>,
-    pub access_token: str = "",
+    @std.Json(default: true) pub access_token: Secret,
 }

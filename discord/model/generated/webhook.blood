@@ -84,9 +84,9 @@ pub struct CreateWebhookRequest {
 @derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildIncomingWebhook {
     pub user: Option<User>,
-    pub url: Option<str>,
+    pub url: Option<Secret>,
     @std.Json(default: true) pub type: WebhookTypes,
-    pub token: Option<str>,
+    pub token: Option<Secret>,
     pub name: str = "",
     @std.Json(default: true) pub id: Snowflake,
     pub channel_id: Option<Snowflake>,

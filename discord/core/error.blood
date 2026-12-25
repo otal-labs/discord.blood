@@ -11,6 +11,13 @@ pub enum Error {
     Transport { detail: str },
     /// The answer isn't what this version expects.
     Decode { detail: str },
+    /// Discord would refuse this, so it wasn't sent.
+    Invalid { detail: str },
+    /// A command that says no, such as to somebody without the permission. `discord.run` shows `why` to the user, so
+    /// a handler may fail with this too.
+    Refused { why: str },
+    /// The bot can't run, for example because Discord doesn't allow it an intent.
+    CannotRun { detail: str },
     /// The task that made the request was cancelled.
     Cancelled,
 }

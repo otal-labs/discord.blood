@@ -1,0 +1,52 @@
+namespace discord
+
+/// An enum of an app's commands. Each variant is a command, its fields are the options and its doc comment is the
+/// description. It gives Discord the definitions, and turns an interaction back into the enum.
+///
+/// ```blood
+/// @derive(discord.Commands)
+/// enum Command {
+///     /// Rolls a die
+///     Roll {
+///         /// How many sides
+///         @discord.Commands(min: 2) sides: u64 = 6,
+///     },
+/// }
+/// ```
+///
+/// Names are the variant's or field's in snake_case. A field is optional if it's an `Option` or has a default, and
+/// those come last. Its type is one that has `OptionValue`. A variant that holds another enum with this derive is a
+/// command with subcommands, and in there it's a subcommand group.
+///
+/// What Discord would refuse is an error when the bot is compiled.
+@deriver(
+    discord.interactions.derive_commands,
+    attrs: discord.interactions.CommandAttrs,
+    uses: [
+        discord.interactions.definitions, discord.interactions.add_choices, discord.interactions.add_options,
+        discord.interactions.required, discord.interactions.optional, discord.interactions.with_default,
+        discord.interactions.target, discord.interactions.unknown_command, discord.interactions.subcommand_of,
+        discord.OptionValue,
+    ],
+)
+pub trait Commands {
+    fn definitions() -> Vec<CommandDefinition>;
+    fn read(call: interactions.Invocation) -> Self from {} fails { CommandError };
+}
+
+/// An interaction doesn't fit the commands of this bot, for example because an old version of a command is still
+/// registered.
+@derive(std.Eq, std.Show)
+pub enum CommandError {
+    /// The interaction isn't a command.
+    NotACommand,
+    UnknownCommand { name: str },
+    MissingOption { option: str },
+    WrongOption { option: str, expected: str },
+}
+
+/// Reads the command somebody ran.
+pub fn Interaction.command<C: Commands>(interaction: Interaction) -> C fails { CommandError } {
+    let .Some(.Command(data)) = interaction.data else { fail .NotACommand }
+    C.read(interactions.Invocation { name: data.name, options: data.options, data })?
+}

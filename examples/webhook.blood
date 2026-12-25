@@ -1,0 +1,31 @@
+/// A bot without a gateway connection: Discord sends it interactions over HTTP. It listens on port 8080 of this
+/// machine, so it needs a proxy or tunnel with HTTPS in front.
+namespace examples.webhook
+
+@derive(discord.Commands)
+enum Command {
+    /// Repeats what you say
+    Echo {
+        /// What
+        text: str,
+    },
+}
+
+fn on_update(update: discord.Update<Command>) needs { discord.Rest, std.sys.Stdio } fails { discord.Error } {
+    match update {
+        .Command { ctx, command: .Echo { text } } => ctx.reply(text, allowed_mentions: .Some(discord.MessageAllowedMentionsRequest { parse: .Some([]) }))?,
+        // From the Webhook Events URL.
+        .Event(.Unknown { name, data }) => if name == "APPLICATION_AUTHORIZED" {
+            let added: discord.ApplicationAuthorized = data.decode() ?? std.Default.default()
+            std.sys.Stdio.eprintln("${added.user.username} added the app")
+        },
+        _ => {},
+    }
+}
+
+pub fn main() needs { std.sys.Env } fails { discord.Error } {
+    let public_key = std.sys.Env.var("DISCORD_PUBLIC_KEY") ?? ""
+    provide { http.Client.Host, discord.Settings.Of(discord.Config.from_env()), discord.LiveHttp, discord.interactions.Endpoint(public_key) } {
+        discord.serve<Command>(8080) { update => try on_update(update) }?
+    }
+}

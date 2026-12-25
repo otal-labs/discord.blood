@@ -111,3 +111,12 @@ test "footers that lie about their contents are not frames" (seed: u64) {
         assert read_layout(frame) is .None
     }
 }
+
+test "wiping clears the keys, not only the list of them" {
+    let sealer = new_sealer([3; 16])?
+    wipe_sealer(mut sealer)
+    assert sealer.key.is_wiped() && sealer.ratchet.secret.is_empty()
+    let opener = new_opener([3; 16], 0)?
+    wipe_opener(mut opener)
+    assert opener.keys[0].key.is_wiped() && opener.ratchet.secret.is_empty() && opener.base == [0; 16]
+}

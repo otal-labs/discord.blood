@@ -20,7 +20,7 @@ pub layer Rest.Live(move config: discord.rest.Config): Rest needs { http.Client,
 }
 
 /// Steers `Rest.Stub` in a test.
-pub service RestStub {
+pub shareable service RestStub {
     /// Answers this route from now on, such as `"GET /guilds/{guild_id}"`. A status of 400 or more is an error.
     fn reply(route: str, status: u16, body: str)
     /// Every request so far, the oldest first.
