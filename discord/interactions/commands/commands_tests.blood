@@ -179,12 +179,13 @@ test "one guild gets only what Discord takes there, and only once" {
 test "a command over Discord's 8000 characters is refused before it's sent" {
     let long = std.text.join(["é" for _ in 0..100u64], "")
     let choices = [discord.ChoiceDefinition { name: long.clone(), value: .Text("0123456789") } for _ in 0..25u64]
-    // 10 for the command, and 2754 for each option: Discord counts characters, and only the longest language.
+    // 10 for the command, and 2755 for each option: Discord counts characters, and only the longest language.
     let german: Map<str, str> = Map.new()
     german.insert("de", "a")
+    german.insert("fr", "abcde")
     let option = discord.OptionDefinition { name: "abcd", name_localizations: .Some(german), description: "", choices }
     let command = discord.CommandDefinition { name: "0123456789", options: [option.clone(), option.clone()] }
-    assert command_chars(command) == 5518
+    assert command_chars(command) == 5520
     command.options.push(discord.OptionDefinition { type: .SubCommand, options: [move option] })
     provide { discord.Rest.Stub } {
         let sent = try replace_commands(discord.Snowflake.new(1), .None, [move command])

@@ -198,6 +198,15 @@ test "a message goes again only if Discord can't have seen it, and 4 times at mo
             assert http.ClientStubCtrl.request_count() == tries
         }
     }
+    // A bot that stops doesn't try again.
+    provide { std.sys.Clock.Live, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.set_default_reply(.Some(.Err { kind: .Connect { detail: "" } }))
+        provide { discord.Rest.Live(Config { auth: .Bot("made-up-token"), api: "https://example.com" }) } {
+            discord.Rest.hurry(true)
+            assert (try create_message(discord.Snowflake.new(1), discord.MessageCreateRequest {})) is .Err(.Cancelled)
+        }
+        assert http.ClientStubCtrl.request_count() == 1
+    }
 }
 
 priv fn asked(path: str) -> Request { Request { method: .Get, route: "GET $path", path: path.clone() } }

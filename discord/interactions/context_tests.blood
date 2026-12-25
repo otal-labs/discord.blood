@@ -223,3 +223,13 @@ test "more suggestions than Discord takes are cut to the first 25, or it would s
         assert sent.contains("\"value\":24}") && !sent.contains("\"value\":25}")
     }
 }
+
+test "a defer that comes after the answer does nothing" {
+    provide { discord.testing.Offline } {
+        let ctx = context({ mut i => () })
+        ctx.reply("done")?
+        ctx.defer()?
+        ctx.defer_update()?
+        assert discord.RestStub.requests().len() == 1
+    }
+}
