@@ -28,3 +28,21 @@ test "an option can ask for every kind of channel a server has" {
         assert (try channel_type_named("where", name)) is .Ok(found) && found == type
     }
 }
+
+test "Discord takes 100 slash commands, 15 of each menu and one entry point, counted apart" {
+    for (kind, most) in [(discord.ApplicationCommandType.Chat, 100u64), (.User, 15u64), (.Message, 15u64), (.PrimaryEntryPoint, 1u64)] {
+        let others = [discord.CommandDefinition { type: if kind == .Chat { .User } else { .Chat } } for _ in 0..200u64]
+        let known = [discord.CommandDefinition { type: kind } for _ in 0..most - 1]
+        known.append_move(move others)
+        assert (try check_count("Next", kind, known)).is_ok()
+        known.push(discord.CommandDefinition { type: kind })
+        assert (try check_count("Next", kind, known)).is_err()
+    }
+}
+
+test "a menu command's name has at most 32 characters in every language" {
+    let german = "Diesen Nutzer jetzt sofort dem Team melden"
+    assert (try localizations("Report", "de=$german", .MenuName)).is_err()
+    assert (try localizations("Report", "de=$german", .Description)).is_ok()
+    assert (try localizations("Report", "de=Nutzer melden|fr=Signaler", .MenuName)).is_ok()
+}

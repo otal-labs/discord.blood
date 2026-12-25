@@ -51,7 +51,6 @@ pub struct ChoiceAttrs {
     pub name: str = "",
 }
 
-priv const MAX_COMMANDS: u64 = 100
 priv const MAX_OPTIONS: u64 = 25
 /// Discord's clients are JavaScript, which has no larger whole numbers.
 priv const MAX_WHOLE: i64 = 9_007_199_254_740_992
@@ -85,7 +84,9 @@ priv fn description_of(field: str, doc: str) -> str fails { std.meta.Refused } {
     text
 }
 
-priv fn localizations(field: str, text: str, is_name: bool) -> Option<Map<str, str>> fails { std.meta.Refused } {
+priv enum TextKind { SlashName, MenuName, Description }
+
+priv fn localizations(field: str, text: str, kind: TextKind) -> Option<Map<str, str>> fails { std.meta.Refused } {
     if text == "" { return .None }
     let found: Map<str, str> = Map.new()
     for part in text.split("|") {
@@ -93,8 +94,11 @@ priv fn localizations(field: str, text: str, is_name: bool) -> Option<Map<str, s
         let locale = part[0..at].clone().trim()
         let value = part[at + 1..].clone().trim()
         if !is_locale(locale) { fail refuse(field, "Discord has no language `$locale`") }
-        if is_name { check_slash_name(field, value)? }
-        else if value == "" || chars(value) > 100 { fail refuse(field, "the description for `$locale` needs 1 to 100 characters") }
+        match kind {
+            .SlashName => check_slash_name(field, value)?,
+            .MenuName => check_menu_name(field, value)?,
+            .Description => if value == "" || chars(value) > 100 { fail refuse(field, "the description for `$locale` needs 1 to 100 characters") },
+        }
         found.insert(move locale, move value)
     }
     .Some(found)
@@ -287,9 +291,9 @@ priv fn plan_field(s: std.meta.Schema, f: std.meta.Field) -> (FieldPlan, discord
     let option = discord.OptionDefinition {
         type: shape.type,
         name: name.clone(),
-        name_localizations: localizations(f.name, std.meta.attr_str(f.attrs, "names", "")?, true)?,
+        name_localizations: localizations(f.name, std.meta.attr_str(f.attrs, "names", "")?, .SlashName)?,
         description: description_of(f.name, f.doc)?,
-        description_localizations: localizations(f.name, std.meta.attr_str(f.attrs, "descriptions", "")?, false)?,
+        description_localizations: localizations(f.name, std.meta.attr_str(f.attrs, "descriptions", "")?, .Description)?,
         required: !optional,
     }
     check_limits(f, shape, mut option)?
@@ -322,9 +326,9 @@ priv fn define_command(v: std.meta.Variant) -> discord.CommandDefinition fails {
     discord.CommandDefinition {
         type: kind,
         name,
-        name_localizations: localizations(v.name, names, has_description)?,
+        name_localizations: localizations(v.name, names, if has_description { .SlashName } else { .MenuName })?,
         description: if has_description { description_of(v.name, v.doc)? } else { "" },
-        description_localizations: localizations(v.name, std.meta.attr_str(v.attrs, "descriptions", "")?, false)?,
+        description_localizations: localizations(v.name, std.meta.attr_str(v.attrs, "descriptions", "")?, .Description)?,
         default_member_permissions: permissions_of(v.name, std.meta.attr_str(v.attrs, "permissions", "")?)?,
         contexts: if contexts.is_empty() { .None } else { .Some(contexts) },
         integration_types: if installs.is_empty() { .None } else { .Some(installs) },
@@ -403,7 +407,7 @@ priv fn read_field(mut b: std.meta.Builder, names: Names, call: std.meta.Expr, p
 pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let names = names_of(s)?
     let .Enum { linear: false, variants } = std.meta.def_info(s, s.target).shape else { fail refuse("", "only an enum can have the commands of a bot") }
-    if variants.is_empty() || variants.len() > MAX_COMMANDS { fail refuse("", "a bot has 1 to 100 commands, not ${variants.len()}") }
+    if variants.is_empty() { fail refuse("", "it has no commands") }
     let b = std.meta.builder(s)
     let call = std.meta.param(mut b, 0)
     let target = s.target
@@ -413,6 +417,7 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let all = std.meta.local(mut b, "all")
     for v in variants {
         let command = define_command(v)?
+        check_count(v.name, command.type, known)?
         for other in known {
             if other.name == command.name && other.type == command.type { fail refuse(v.name, "two commands have the name `${command.name}`") }
         }
@@ -451,6 +456,9 @@ pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
                 inits.push(std.meta.FieldInit { name: f.name.clone(), value: read_field(mut b, names, call, plan) })
             }
         }
+        // Those of subcommands and choices are in other enums, so the registration counts again.
+        let size = command_chars(command)
+        if size > MAX_COMMAND_CHARS { fail refuse(v.name, "its names, descriptions and values have $size characters together, and Discord takes 8000") }
         let made = if inits.is_empty() { std.meta.enum_unit(mut b, target, variant) }
             else if v.positional { std.meta.positional_variant(mut b, target, variant, inits) }
             else { std.meta.push_expr(mut b, .EnumInit { ty: target, variant: variant.clone(), type_args: [], fields: inits }) }
