@@ -1,0 +1,89 @@
+/// The part of MLS 1.0 (RFC 9420) that DAVE needs: one cipher suite, basic credentials, public
+/// messages, and commits of adds and removes that an external sender proposed.
+namespace discord.voice.mls
+
+/// Why a message was refused. None of them carries a secret.
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Error {
+    /// The bytes are not a well-formed message.
+    Malformed,
+    /// Well formed, but outside what DAVE allows, such as another cipher suite.
+    Unsupported,
+    BadSignature,
+    /// A MAC or a ciphertext does not match its key.
+    BadTag,
+    WrongGroup,
+    WrongEpoch,
+    /// The sender, or the leaf a proposal names, is not in the group.
+    NotMember,
+    BadTree,
+    BadPath,
+    BadProposal,
+    /// The commit removes this member.
+    Removed,
+    /// The operating system gave no random bytes.
+    NoRandom,
+}
+
+// Readers take the message and a cursor into it, so what they return borrows only the message.
+
+/// The next `len` bytes.
+priv fn read_bytes(data: [u8], mut at: u64, len: u64) -> [u8] from { data } fails { Error } {
+    if len > data.len - at { fail Error.Malformed }
+    at += len
+    data[at - len..at]
+}
+
+priv fn read_u8(data: [u8], mut at: u64) -> u8 fails { Error } { read_bytes(data, mut at, 1)?[0] }
+
+priv fn read_u16(data: [u8], mut at: u64) -> u16 fails { Error } {
+    std.bytes.load_u16_be(read_bytes(data, mut at, 2)?, 0)
+}
+
+priv fn read_u32(data: [u8], mut at: u64) -> u32 fails { Error } {
+    std.bytes.load_u32_be(read_bytes(data, mut at, 4)?, 0)
+}
+
+priv fn read_u64(data: [u8], mut at: u64) -> u64 fails { Error } {
+    std.bytes.load_u64_be(read_bytes(data, mut at, 8)?, 0)
+}
+
+/// A vector's length (RFC 9420 §2.1.2). Only the shortest encoding is valid.
+priv fn read_len(data: [u8], mut at: u64) -> u64 fails { Error } {
+    let first = read_u8(data, mut at)?.to_u64()
+    let extra: u64 = match first >> 6 { 0 => 0, 1 => 1, 2 => 3, _ => fail Error.Malformed }
+    let len = first & 0x3f
+    for _ in 0..extra { len = (len << 8) | read_u8(data, mut at)?.to_u64() }
+    if len_size(len) != extra + 1 { fail Error.Malformed }
+    len
+}
+
+/// Reads an `opaque<V>`: a length, then that many bytes.
+pub fn read_opaque(data: [u8], mut at: u64) -> [u8] from { data } fails { Error } {
+    let len = read_len(data, mut at)?
+    read_bytes(data, mut at, len)?
+}
+
+/// An `opaque<V>` that must hold exactly 32 bytes: a hash, a MAC or a secret.
+priv fn read_hash(data: [u8], mut at: u64) -> [u8; 32] fails { Error } {
+    let bytes = read_opaque(data, mut at)?
+    if bytes.len != 32 { fail Error.Malformed }
+    let out: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut out, bytes)
+    out
+}
+
+priv fn len_size(len: u64) -> u64 { if len < 0x40 { 1 } else if len < 0x4000 { 2 } else { 4 } }
+
+priv fn push_len(mut out: std.bytes.Bytes, len: u64) requires len < 0x4000_0000 {
+    match len_size(len) {
+        1 => out.push_byte(len.to_u8()),
+        2 => out.push_u16_be(len.to_u16() | 0x4000),
+        _ => out.push_u32_be(len.to_u32() | 0x8000_0000),
+    }
+}
+
+priv fn push_opaque(mut out: std.bytes.Bytes, bytes: [u8]) {
+    push_len(mut out, bytes.len)
+    out.push_bytes(bytes)
+}

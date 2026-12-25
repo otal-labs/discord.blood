@@ -1,0 +1,249 @@
+namespace discord.voice
+
+const HELLO: str = r#"{"op":8,"d":{"heartbeat_interval":1000.5,"v":8}}"#
+const READY: str = r#"{"op":2,"d":{"ssrc":42,"ip":"192.0.2.1","port":5000,"modes":["aead_xchacha20_poly1305_rtpsize","new","aead_aes256_gcm_rtpsize"],"experiments":[]}}"#
+
+fn description(dave: u16) -> str {
+    let key = Vec.filled(32, 5u8)
+    let d = SessionDescription { mode: "aead_aes256_gcm_rtpsize", secret_key: key, dave_protocol_version: dave }
+    std.json.encode(Outgoing { op: 4, d })
+}
+
+/// Gives a session one message and returns what it asks for.
+fn told(mut session: Session, message: str, now: u64) -> Vec<Action> needs { std.sys.Random } {
+    let out: Vec<Action> = []
+    receive_text(mut session, message, now, mut out)
+    out
+}
+
+/// A session with its address discovered and its protocol selected.
+fn selected() -> Session needs { std.sys.Random } fails { mls.Error } {
+    let session = new_session(test_server())?
+    let out: Vec<Action> = []
+    socket_opened(mut session, mut out)
+    receive_text(mut session, HELLO, 0, mut out)
+    receive_text(mut session, READY, 0, mut out)
+    discovered(mut session, "203.0.113.9", 6000, mut out)
+    session
+}
+
+test "a new session identifies, finds its address and selects AES" {
+    provide { SeededRandom } {
+        let session = new_session(test_server())?
+        assert gateway_url(session) == "wss://voice.example.com:443/?v=8"
+        let out: Vec<Action> = []
+        socket_opened(mut session, mut out)
+        assert visible(out) == [
+            r#"{"op":0,"d":{"server_id":"500","user_id":"1001","session_id":"session","token":"secret-token","max_dave_protocol_version":1}}"#,
+        ]
+        assert told(mut session, HELLO, 0).is_empty()
+        assert told(mut session, READY, 0) == [Action.Discover { ip: "192.0.2.1", port: 5000, ssrc: 42 }]
+        out.clear()
+        discovered(mut session, "203.0.113.9", 6000, mut out)
+        assert visible(out) == [
+            r#"{"op":1,"d":{"protocol":"udp","data":{"address":"203.0.113.9","port":6000,"mode":"aead_aes256_gcm_rtpsize"}}}"#,
+        ]
+        assert !can_send(session)
+        assert told(mut session, description(0), 0)[0] == .Emit(.Connected)
+        assert can_send(session)
+    }
+}
+
+test "heartbeats acknowledge the last numbered message, and silence means the connection is dead" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let out: Vec<Action> = []
+        tick(mut session, 999, mut out)
+        assert out.is_empty() && next_tick(session) == 1000
+        tick(mut session, 1000, mut out)
+        assert visible(out) == [r#"{"op":3,"d":{"t":1000,"seq_ack":-1}}"#]
+        assert told(mut session, r#"{"op":6,"d":{"t":1000}}"#, 1010).is_empty()
+        // Text messages carry their number inside, binary ones in front.
+        let _ = told(mut session, r#"{"op":5,"d":{"user_id":"2001","ssrc":7,"speaking":1},"seq":9}"#, 1010)
+        out.clear()
+        tick(mut session, 2000, mut out)
+        assert visible(out) == [r#"{"op":3,"d":{"t":2000,"seq_ack":9}}"#]
+        receive_binary(mut session, [1, 2, 99], 2100, mut out)
+        assert session.sequence == 258
+        out.clear()
+        tick(mut session, 3000, mut out)
+        assert out == [Action.Emit(.Reconnecting), Action.Reconnect { at: 3000 }]
+    }
+}
+
+test "a dropped connection resumes and never selects the protocol twice" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let out: Vec<Action> = []
+        socket_lost(mut session, .Some(4015), 100, mut out)
+        out.clear()
+        socket_opened(mut session, mut out)
+        assert visible(out) == [
+            r#"{"op":7,"d":{"server_id":"500","session_id":"session","token":"secret-token","seq_ack":-1}}"#,
+        ]
+        assert told(mut session, r#"{"op":9,"d":null}"#, 200).is_empty()
+        assert session.link is .Up
+    }
+}
+
+test "an address found while the connection is down is sent once it is back" {
+    provide { SeededRandom } {
+        let session = new_session(test_server())?
+        let out: Vec<Action> = []
+        socket_opened(mut session, mut out)
+        receive_text(mut session, READY, 0, mut out)
+        socket_lost(mut session, .None, 0, mut out)
+        out.clear()
+        discovered(mut session, "203.0.113.9", 6000, mut out)
+        assert out.is_empty()
+        socket_opened(mut session, mut out)
+        assert told(mut session, r#"{"op":9,"d":null}"#, 200).len() == 1
+    }
+}
+
+test "close codes end the call or lead to a new try, as Discord documents them" {
+    provide { SeededRandom } {
+        let ends: Vec<(u16, CloseReason)> = [
+            (4004, .AuthenticationFailed), (4006, .SessionExpired), (4009, .SessionExpired), (4011, .SessionExpired),
+            (4014, .Disconnected), (4021, .Disconnected), (4022, .Disconnected), (4017, .Refused { code: 4017 }),
+        ]
+        for (code, reason) in ends {
+            let session = selected()?
+            let out: Vec<Action> = []
+            socket_lost(mut session, .Some(code), 0, mut out)
+            assert out == [Action.Close(reason)]
+            assert next_tick(session) == std.u64.MAX
+            socket_lost(mut session, .None, 0, mut out)
+            assert out.len() == 1
+        }
+        // Tries come after 0, 1, 2, 4 and 8 seconds, and then the call is lost.
+        let session = selected()?
+        let waits: Vec<u64> = []
+        let reason: Option<CloseReason> = .None
+        while reason is .None {
+            let out: Vec<Action> = []
+            socket_lost(mut session, .None, 0, mut out)
+            for action in out {
+                match action { .Reconnect { at } => waits.push(at), .Close(why) => reason = .Some(why), _ => () }
+            }
+        }
+        assert waits == [0, 1_000, 2_000, 4_000, 8_000] && reason == .Some(.Lost)
+    }
+}
+
+test "messages that make no sense are refused by name and change nothing" {
+    provide { SeededRandom } {
+        let session = selected()?
+        for (message, op) in [
+            (r#"{"op":4,"d":{"mode":"aead_aes256_gcm_rtpsize","secret_key":[1]}}"#, 4u8), (r#"{"op":5,"d":7}"#, 5),
+            (r#"{"op":4,"d":{"mode":"other","secret_key":[]}}"#, 4), ("[", 255), ("", 255), (r#"{"d":{}}"#, 255),
+        ] {
+            assert told(mut session, message, 0) == [Action.Emit(.MessageRefused { op })]
+        }
+        assert !can_send(session)
+        assert told(mut session, r#"{"op":99,"d":{"new":true}}"#, 0).is_empty()
+    }
+}
+
+test "nothing goes out in the clear while keys are missing, and a downgrade says so first" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let _ = told(mut session, description(1), 0)
+        let scratch = std.bytes.Bytes.new()
+        let out = std.bytes.Bytes.new()
+        assert !can_send(session)
+        assert !seal_audio(mut session, "opus", 960, mut scratch, mut out)? && out.is_empty()
+        // An unencrypted frame is refused while the call is encrypted, and let in from the moment a
+        // downgrade is announced.
+        assert !open_media(mut session.dave, 2001, "opus", 10, mut out)?
+        let prepared = told(mut session, r#"{"op":21,"d":{"transition_id":4,"protocol_version":0}}"#, 10)
+        assert visible(prepared) == [r#"{"op":23,"d":{"transition_id":4}}"#]
+        assert open_media(mut session.dave, 2001, "opus", 10, mut out)?
+        assert !can_send(session)
+        assert visible(told(mut session, r#"{"op":22,"d":{"transition_id":4}}"#, 20)) == ["code none"]
+        assert can_send(session)
+        // The upgrade: a new key package at once, encryption when the transition runs.
+        let upgraded = told(mut session, r#"{"op":24,"d":{"epoch":1,"protocol_version":1}}"#, 30)
+        assert upgraded.len() == 1 && upgraded[0] is .SendBinary(_)
+        assert can_send(session)
+        let _ = told(mut session, r#"{"op":21,"d":{"transition_id":0,"protocol_version":1}}"#, 40)
+        assert !can_send(session)
+        assert open_media(mut session.dave, 2001, "opus", 10_039, mut out)?
+        assert !open_media(mut session.dave, 2001, "opus", 10_040, mut out)?
+    }
+}
+
+test "the gateway can't add somebody who isn't in the call, and hopeless groups end it" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let _ = told(mut session, description(1), 0)
+        let gateway = mls.KeyPair.random()?
+        let out: Vec<Action> = []
+        receive_binary(mut session, gateway_message(25, mls.test_sender(gateway)), 0, mut out)
+        assert out.is_empty()
+        let (package, _) = mls.KeyPackage.new(mls.KeyPair.random()?, be_bytes(2001))?
+        let proposals = mls.test_append(mls.test_add(gateway, be_bytes(600), 0, package))
+        receive_binary(mut session, gateway_message(27, proposals), 0, mut out)
+        assert visible(out) == ["refused 27"]
+        let _ = told(mut session, r#"{"op":11,"d":{"user_ids":["2001"]}}"#, 0)
+        out.clear()
+        receive_binary(mut session, gateway_message(27, proposals), 0, mut out)
+        assert out.len() == 1 && out[0] is .SendBinary(_)
+        // The same proposal again would make every commit ambiguous.
+        out.clear()
+        receive_binary(mut session, gateway_message(27, proposals), 0, mut out)
+        assert visible(out) == ["refused 27"]
+
+        for i in 0..6 {
+            out.clear()
+            receive_binary(mut session, gateway_message(30, [0, 9, 1, 2, 3]), 0, mut out)
+            assert out[0] == (if i < 5 { Action.SendText(r#"{"op":31,"d":{"transition_id":9}}"#) } else { Action.Close(.EncryptionFailed) })
+        }
+    }
+}
+
+fn gateway_message(op: u8, payload: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0, 1, op]
+    out.push_bytes(payload)
+    out
+}
+
+test "an earlier epoch's keys open frames only until their time is up" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let old = new_opener([1; 16], 0)?
+        old.expires_at = 10_000
+        session.dave.openers.push(UserKeys { user: 2001, epochs: [old, new_opener([2; 16], 0)?] })
+        let sealer = new_sealer([1; 16])?
+        let first = sealed(mut sealer, "first")?
+        let second = sealed(mut sealer, "second")?
+        let out = std.bytes.Bytes.new()
+        assert !open_media(mut session.dave, 2002, first, 0, mut out)?
+        assert open_media(mut session.dave, 2001, first, 9_999, mut out)?
+        assert !open_media(mut session.dave, 2001, second, 10_000, mut out)?
+    }
+}
+
+test "a call sends and receives without allocating" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let _ = told(mut session, description(1), 0)
+        session.dave.sealer = .Some(new_sealer([1; 16])?)
+        session.dave.openers.push(UserKeys { user: 2001, epochs: [new_opener([1; 16], 0)?] })
+        set_speaker(mut session, 42, discord.Snowflake.new(2001))
+        let opus: [u8; 160] = [7; 160]
+        let scratch = std.bytes.Bytes.with_capacity(1_000)
+        let packet = std.bytes.Bytes.with_capacity(1_000)
+        let media = std.bytes.Bytes.with_capacity(1_000)
+        let before: u64 = 0
+        for i in 0..20 {
+            if i == 10 { before = std.perf.heap_allocs() }
+            packet.clear()
+            media.clear()
+            assert seal_audio(mut session, opus, 960, mut scratch, mut packet)?
+            assert open_audio(mut session, packet, 0, mut scratch, mut media)? == .Some(discord.Snowflake.new(2001))
+        }
+        assert std.perf.heap_allocs() == before
+        assert std.bytes.eq(media, opus)
+    }
+}
