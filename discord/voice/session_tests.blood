@@ -379,8 +379,10 @@ fn with_messages_out() -> Vec<(Session, Vec<str>)> needs { std.sys.Random } fail
     // That it talks.
     let call = in_call()?
     out.clear()
-    set_speaking(mut call.session, true, mut out)
-    cases.push((call.session, visible(out)))
+    set_speaking(mut call.session, true, 0, mut out)
+    // The heartbeat right behind it asks whether it arrived.
+    assert out.len() == 2 && visible(out)[1].starts_with("{\"op\":3,")
+    cases.push((call.session, [visible(out)[0].clone()]))
     // A commit, and then that a transition is ready.
     let call = in_call()?
     propose_user(mut call, 3000, 1, 0)?
@@ -455,16 +457,30 @@ test "what a client says about talking reaches the gateway across a reconnect" {
         // Audio from a client that never said it talks would end the session, so the first has to wait.
         assert !can_send(call.session)
         out.clear()
-        set_speaking(mut call.session, true, mut out)
+        set_speaking(mut call.session, true, 0, mut out)
         assert out.is_empty()
         let speaking = r#"{"op":5,"d":{"speaking":1,"delay":0,"ssrc":42}}"#
         assert visible(sent_again(mut call.session, 10)) == [speaking]
         assert can_send(call.session)
-        // Once it said so, audio goes on while the connection is down, and so does its end.
-        socket_lost(mut call.session, .Dropped { code: .None }, 20, mut out)
+        // If that may be lost, audio waits until it has been said again.
+        drop_connection(mut call.session, 20)
+        socket_opened(mut call.session, 20, mut out)
+        let _ = told(mut call.session, RESUMED, 20)
+        assert !can_send(call.session)
+        let _ = told(mut call.session, ANSWERED, 20)
         assert can_send(call.session)
-        set_speaking(mut call.session, false, mut out)
+        // Once the gateway is known to have heard it, audio goes on while the connection is down, and
+        // the end of it is said later.
+        send_heartbeat(mut call.session, 25, mut out)
+        let _ = told(mut call.session, ANSWERED, 25)
+        drop_connection(mut call.session, 25)
+        assert can_send(call.session)
+        set_speaking(mut call.session, false, 25, mut out)
         assert visible(sent_again(mut call.session, 30)) == [r#"{"op":5,"d":{"speaking":0,"delay":0,"ssrc":42}}"#]
+        // From then on nothing about talking can stop the audio.
+        set_speaking(mut call.session, true, 40, mut out)
+        drop_connection(mut call.session, 50)
+        assert can_send(call.session)
     }
 }
 

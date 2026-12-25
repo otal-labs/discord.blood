@@ -168,8 +168,8 @@ priv struct Session {
     speakers: Vec<Speaker> = [],
     outbox: Outbox = Outbox {},
     is_speaking: bool = false,
-    /// Whether the gateway has heard from this client that it talks. It ends the session of a client
-    /// that sends audio without.
+    /// Whether the gateway is known to have heard once that this client talks. It ends the session of a
+    /// client that sends audio without.
     is_introduced: bool = false,
     dave: Dave,
 }
@@ -303,7 +303,7 @@ priv fn handle_text(mut session: Session, message: str, now: u64, mut op: u8, mu
         6 => {
             session.is_acknowledged = true
             heartbeat_answered(mut session.outbox, mut out)
-            if session.link is .Up && session.is_speaking { session.is_introduced = true }
+            if session.is_speaking && fate_of(session.outbox, .Speaking) is .None { session.is_introduced = true }
         }
         11 => for user in data.decode<ClientsConnect>()?.user_ids {
             add_user(mut session.dave, user.value)
@@ -403,18 +403,21 @@ priv fn send_heartbeat(mut session: Session, now: u64, mut out: Vec<Action>) {
 }
 
 /// Tells the call whether this client is talking: now, or once the connection is back.
-priv fn set_speaking(mut session: Session, is_speaking: bool, mut out: Vec<Action>) {
+priv fn set_speaking(mut session: Session, is_speaking: bool, now: u64, mut out: Vec<Action>) {
     if session.is_speaking == is_speaking { return }
     session.is_speaking = is_speaking
-    if session.link is .Up { session.is_introduced = true }
     let speaking: u8 = if is_speaking { 1 } else { 0 }
     post(mut session.outbox, .Speaking, text(OP_SPEAKING, SetSpeaking { speaking, delay: 0, ssrc: session.ssrc }), mut out)
+    // Its answer tells that the introduction has arrived, or audio would have to pause if the
+    // connection dropped before the next regular one.
+    if is_speaking && !session.is_introduced && session.link is .Up && session.is_acknowledged { send_heartbeat(mut session, now, mut out) }
 }
 
 /// Whether audio sent now would arrive, encrypted as the call demands. It flows on while the
-/// WebSocket is down, but can't begin then.
+/// WebSocket is down, but can't begin then, nor before the gateway has been told again.
 priv fn can_send(session: Session) -> bool {
-    session.transport is .Some(_) && can_seal(session.dave) && (session.link is .Up || session.is_introduced)
+    session.transport is .Some(_) && can_seal(session.dave)
+        && (session.is_introduced || session.link is .Up && fate_of(session.outbox, .Speaking) != .Some(.Lost))
 }
 
 /// Whether nobody is there to hear it.

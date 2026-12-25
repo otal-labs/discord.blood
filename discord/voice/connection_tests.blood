@@ -34,9 +34,9 @@ test "cancelling the task ends next_event, whatever its deadline" {
 
 /// A resolver that takes ten seconds to find nothing.
 layer SlowLookup: http.HostLookup needs { std.sys.Clock.TestControl } {
-    fn resolve(_host: str) -> Vec<str> fails { http.FetchError } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
         std.sys.Clock.Test.advance(std.time.seconds(10))
-        []
+        fail http.FetchError.NoAddress { host: host.clone() }
     }
 }
 

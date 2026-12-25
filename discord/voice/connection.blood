@@ -481,7 +481,7 @@ priv fn play(mut call: Connection, now: u64) needs { Host } {
 }
 
 priv fn speak(mut call: Connection, is_speaking: bool, now: u64) needs { Host } {
-    set_speaking(mut call.session, is_speaking, mut call.actions)
+    set_speaking(mut call.session, is_speaking, now, mut call.actions)
     // The gateway has to know before the first packet arrives.
     perform(mut call, now)
 }

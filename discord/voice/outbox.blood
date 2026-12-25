@@ -41,6 +41,12 @@ priv fn post(mut box: Outbox, topic: Topic, message: Action, mut out: Vec<Action
 /// There is no more need to send this again.
 priv fn settle(mut box: Outbox, topic: Topic) { box.owed.retain { owed => owed.topic != topic } }
 
+/// What became of the message about `topic`, unless that is settled.
+priv fn fate_of(box: Outbox, topic: Topic) -> Option<Fate> {
+    let i = box.owed.find_index { owed => owed.topic == topic } ?? return .None
+    .Some(box.owed[i].fate)
+}
+
 priv fn has_lost(box: Outbox) -> bool { box.owed.find_index({ owed => owed.fate == .Lost }) is .Some(_) }
 
 priv fn connection_lost(mut box: Outbox) {
