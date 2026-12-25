@@ -170,20 +170,22 @@ test "a wait that ends in the moment its click comes loses and doubles nothing" 
     provide { std.sys.Host, std.tasks.PoolTasks, discord.Bot.Live, std.Log.Null } {
         let total: u64 = 4000
         let seen: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+        let all_seen = std.sync.WaitFlag.new()
         Queue.open(4, std.u64.MAX)
         scope {
             let threads = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
             for _ in 0..12 {
                 threads.push_linear(fork {
                     while Queue.next() is .Some(_) {
-                        let _ = seen.fetch_add(1, .AcqRel)
-                        for _ in 0..3 { if discord.wait_for_click(.{ seconds: 0 }, { _ => true }).is_some() { let _ = seen.fetch_add(1, .AcqRel) } }
+                        let got: u64 = 1
+                        for _ in 0..3 { if discord.wait_for_click(.{ seconds: 0 }, { _ => true }).is_some() { got += 1 } }
+                        if seen.fetch_add(got, .AcqRel) + got >= total { all_seen.notify_all() }
                         Queue.done()
                     }
                 })
             }
             for _ in 0..total { let _ = Queue.push(discord.testing.click("yes") ?? discord.testing.message("")) }
-            for _ in 0..20_000 { if seen.load(.Acquire) >= total { break }; std.sys.Clock.sleep(std.time.millis(1)) }
+            let _ = all_seen.wait_timeout(20_000_000_000)
             Queue.end()
             threads.drain_with { move thread => thread.join_ok() }
         }
@@ -253,7 +255,10 @@ test "a bot that stops doesn't wait for a rate limit to end" {
                 http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
                 discord.Rest.Live(discord.rest.Config { auth: .Bot("made-up-token"), api }),
                 discord.Bot.Live, discord.Settings.Of(discord.Config { register: false, ..bot_config() }),
-            } { discord.run<RunCommand>() { update => try on_run_update(update, go) } catch { _ => () } }
+            } {
+                let ended: Result<(), discord.Error> = try discord.run<RunCommand>() { update => try on_run_update(update, go) }
+                assert ended.is_ok()
+            }
             done.store(true, .Release)
             server.join_ok()
         }

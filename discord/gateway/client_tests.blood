@@ -399,13 +399,13 @@ test "Client.stop(true) keeps the sessions with discord.Live too" {
         let settings = discord.Config { token: "made-up-token", events: [.Ready], gateway_url: .Some("ws://127.0.0.1:$port") }
         scope {
             let gateway = fork { play_ready(listener) ?? "the gateway failed" }
-            let sessions = try {
+            let sessions: Result<Vec<SavedSession>, discord.Error> = try {
                 provide { discord.Settings.Of(move settings), discord.gateway.Client.FromSettings } {
                     run() { event => if event is .Ready(_) { discord.gateway.Client.stop(true) } } ?? []
                 }
-            } catch { _ => Vec.new<SavedSession>() }
+            }
             assert gateway.join_ok() == "close 4000"
-            assert sessions.len() == 1
+            assert sessions is .Ok(kept) && kept.len() == 1
         }
     }
 }

@@ -97,15 +97,17 @@ priv fn both(a: Call, b: Call, is_deferred: bool, order: Order) -> Outcome needs
 test "any two answers at the same time end as if one had come after the other" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let calls = Call.values()
+        let wrong: Vec<str> = []
         for a in calls {
             for b in calls {
                 for is_deferred in [false, true] {
                     let allowed = [both(a, b, is_deferred, .First), both(a, b, is_deferred, .Last)]
                     let got = both(a, b, is_deferred, .AtOnce)
-                    if got != allowed[0] && got != allowed[1] { std.r#test.fail_msg("$a and $b at once, deferred: $is_deferred: $got, but one after the other: ${allowed[0]} or ${allowed[1]}") }
+                    if got != allowed[0] && got != allowed[1] { wrong.push("$a and $b at once, deferred: $is_deferred: $got, but one after the other: ${allowed[0]} or ${allowed[1]}") }
                 }
             }
         }
+        assert wrong == []
     }
 }
 
