@@ -257,8 +257,8 @@
 }
 
 /* Two lists under a heading each, instead of one beside its heading. */
-.lists ul {
-	margin: 16px 0 0;
+.lists .prose {
+	margin-top: 16px;
 }
 
 /* On a phone the table scrolls, and its rows stay two lines high. */

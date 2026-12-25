@@ -5,6 +5,7 @@ import { DocsBody, DocsPage, EditOnGitHub } from 'fumadocs-ui/layouts/docs/page'
 import type { TOCItemType } from 'fumadocs-core/toc';
 import { docsTree, type DocsIndex } from '../../lib/docs-tree';
 import { href } from '../../lib/site';
+import { wordParts } from '../../lib/word-breaks';
 import { DocsHeader } from './DocsHeader';
 import { PageHeading, type PageHeadingProps } from './PageHeading';
 import { SearchDialog } from './SearchDialog';
@@ -23,7 +24,7 @@ interface Props {
 const noTitle = () => null;
 
 // A long name breaks between its words, not inside one.
-const breakable = (name: ReactNode) => (typeof name === 'string' ? name.split(/(?<=[_.])|(?<=[a-z\d])(?=[A-Z])/).flatMap((part, index) => (index ? [<wbr key={index} />, part] : [part])) : name);
+const breakable = (name: ReactNode) => (typeof name === 'string' ? wordParts(name).flatMap((part, index) => (index ? [<wbr key={index} />, part] : [part])) : name);
 
 export function DocsApp({ pathname, index, toc, heading, editUrl, home, children }: Props) {
 	const tree = useMemo(() => docsTree(index, pathname), [index, pathname]);

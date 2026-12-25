@@ -1,6 +1,7 @@
 import type { Element, ElementContent, Root, RootContent } from 'hast';
 import type { ShikiTransformer } from 'shiki';
 import { github } from './site';
+import { wordParts } from './word-breaks';
 
 // The commit the site is built from, so that a line number stays right.
 const commit = process.env.GITHUB_SHA ?? 'main';
@@ -47,11 +48,21 @@ const classes = (node: Element) => [node.properties.className, node.properties.c
 
 const isCodeBlock = (node: RootContent | ElementContent): node is Element => node.type === 'element' && node.tagName === 'pre' && classes(node).includes('shiki');
 
+// A heading that is a name, and a path in the text, get places to break on a phone.
+function addBreaks(node: Element) {
+	const [text, ...others] = node.children;
+	if (others.length > 0 || text?.type !== 'text') return;
+	const isName = /^h[23]$/.test(node.tagName) && /^[\w.]+$/.test(text.value);
+	const isPath = node.tagName === 'code' && text.value.includes('/');
+	if (isName || isPath) node.children = wordParts(text.value).flatMap((value, index) => [...(index ? [shape('wbr', {})] : []), { type: 'text' as const, value }]);
+}
+
 // rehypeCode puts each highlighted block back as a nested root, so the walk enters roots as well as elements.
 function walk(parent: Root | Element) {
 	parent.children = parent.children.map((child) => {
 		if (isCodeBlock(child)) return wrap(child);
 		const node = child as RootContent | Root;
+		if (node.type === 'element') addBreaks(node);
 		if (node.type === 'element' || node.type === 'root') walk(node);
 		return child;
 	}) as typeof parent.children;

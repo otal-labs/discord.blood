@@ -469,7 +469,7 @@ div:has(+ #nd-sidebar-mobile) {
 	text-wrap: balance;
 }
 
-/* A function's name or path is longer than a phone's line. */
+/* For a word that is longer than a phone's line even between its breaks (word-breaks.ts). */
 .prose :is(h2, h3, p, li) {
 	overflow-wrap: anywhere;
 }
