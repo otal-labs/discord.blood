@@ -709,3 +709,63 @@ test "a welcome leads only into a group whose members are all in the call" {
         }
     }
 }
+
+/// What kinds of messages these are: the opcode of each.
+fn opcodes(actions: Vec<Action>) -> Vec<u64> fails { std.json.Bad } {
+    let out: Vec<u64> = []
+    for action in actions {
+        match action {
+            .SendText(message) => out.push(std.json.Cursor.new(message).field("op")?.as_u64()?),
+            .SendBinary(message) => out.push(message[0].to_u64()),
+            _ => (),
+        }
+    }
+    out
+}
+
+test "what the gateway has no more use for isn't sent again" {
+    provide { SeededRandom } {
+        let cases: Vec<(Session, Vec<u64>)> = []
+        let out: Vec<Action> = []
+        // That it talks, when it has stopped since: only the last word counts.
+        let call = in_call()?
+        for is_speaking in [true, false] { set_speaking(mut call.session, is_speaking, 0, mut out) }
+        cases.push((call.session, [5]))
+        // Ready for a transition that has run.
+        let call = in_call()?
+        for op in [21u8, 22] { let _ = told(mut call.session, transition(op, 6, 1), 0) }
+        cases.push((call.session, []))
+        // A commit to a proposal that the gateway took back, or for the group of a sender it has replaced.
+        for is_replaced in [false, true] {
+            let call = Call { session: selected()?, gateway: mls.KeyPair.random()? }
+            let _ = told(mut call.session, description(1), 0)
+            let _ = says(mut call, 25, mls.test_sender(call.gateway), 0)
+            propose_user(mut call, 2001, 0, 0)?
+            if is_replaced { let _ = says(mut call, 25, mls.test_sender(mls.KeyPair.random()?), 0) } else {
+                let ids: Vec<u8> = [32]
+                ids.push_bytes(call.session.dave.proposals[0].id)
+                let payload: Vec<u8> = [1, 33]
+                payload.push_bytes(ids)
+                let _ = says(mut call, 27, payload, 0)
+            }
+            // The key package is still to be answered.
+            cases.push((call.session, [26]))
+        }
+        // A refusal of the epoch before, and everything about keys once the call goes on in the clear.
+        let call = in_call()?
+        let _ = says(mut call, 30, [0, 9, 1, 2, 3], 0)
+        let _ = told(mut call.session, r#"{"op":24,"d":{"epoch":1,"protocol_version":1}}"#, 0)
+        cases.push((call.session, [26]))
+        let session = selected(allow_unencrypted: true)?
+        let _ = told(mut session, description(1), 0)
+        for op in [21u8, 22] { let _ = told(mut session, transition(op, 4, 0), 0) }
+        cases.push((session, []))
+
+        for (session, expected) in move cases {
+            drop_connection(mut session, 0)
+            socket_opened(mut session, 10, mut out)
+            let _ = told(mut session, RESUMED, 10)
+            assert opcodes(told(mut session, ANSWERED, 20))? == expected
+        }
+    }
+}
