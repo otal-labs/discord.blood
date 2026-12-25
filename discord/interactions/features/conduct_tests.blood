@@ -97,9 +97,9 @@ test "a job that waits gives no handler a place" {
 
 test "a job that takes longer than its period skips what came round meanwhile" {
     provide { JumpClock(NINE + 5, 0, 0) } { provide { WaitingBot } {
-        let .Some(first) = wait_until_due("* * * * *") else { return }
+        let .Some(first) = wait_until_due("* * * * *") else { fail discord.Error.Cancelled }
         let _ = Jumps.pass_until(std.sys.Clock.now() + 150_000_000_000)
-        let .Some(second) = wait_until_due("* * * * *", .Some(first)) else { return }
+        let .Some(second) = wait_until_due("* * * * *", .Some(first)) else { fail discord.Error.Cancelled }
         std.test.assert_eq("seconds between", (second.unix_ms() - first.unix_ms()) / 1000, 180)
     } }
 }

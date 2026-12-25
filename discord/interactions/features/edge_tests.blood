@@ -118,7 +118,7 @@ test "a Refused text with what a user typed pings nobody" {
 
 test "a Refused never answers a bot" {
     provide { discord.testing.Offline } {
-        let .MessageCreate(m) = discord.testing.message("Don't say badword here.") else { return }
+        let .MessageCreate(m) = discord.testing.message("Don't say badword here.") else { fail discord.Error.Cancelled }
         feed(.MessageCreate(discord.Message { author: discord.User { bot: .Some(true), ..m.author.clone() }, ..m.clone() }))
         std.test.assert_eq("replies to a bot", discord.testing.replies(), [])
     }
@@ -173,7 +173,7 @@ test "help leaves out what the kind of channel doesn't allow" {
     provide { discord.testing.Offline } {
         feed(discord.testing.command("help"))
         assert !bodies().contains("/adult")
-        let .InteractionCreate(i) = discord.testing.command("help") else { return }
+        let .InteractionCreate(i) = discord.testing.command("help") else { fail discord.Error.Cancelled }
         let channel = discord.Channel.GuildChannel(discord.GuildChannel { nsfw: .Some(true), ..std.Default.default() })
         feed(.InteractionCreate(discord.Interaction { channel: .Some(discord.Boxed.new(channel)), ..i }))
         assert bodies().contains("/adult")
@@ -182,7 +182,7 @@ test "help leaves out what the kind of channel doesn't allow" {
 
 test "help in a DM leaves out what only servers have" {
     provide { discord.testing.Offline } {
-        let .InteractionCreate(i) = discord.testing.command("help") else { return }
+        let .InteractionCreate(i) = discord.testing.command("help") else { fail discord.Error.Cancelled }
         feed(.InteractionCreate(discord.Interaction { member: .None, guild_id: .None, user: .Some(discord.User { id: discord.testing.USER_ID, ..std.Default.default() }), ..i }))
         assert !bodies().contains("/mod") && bodies().contains("/roll_a")
         feed(discord.testing.command("help"))

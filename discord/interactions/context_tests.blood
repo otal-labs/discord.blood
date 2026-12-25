@@ -236,12 +236,12 @@ test "a defer that comes after the answer does nothing" {
 
 test "whatever the bot sends pings users at most, unless the author asks for more" {
     provide { discord.testing.Offline } {
-        let .InteractionCreate(i) = discord.testing.command("say") else { return }
+        let .InteractionCreate(i) = discord.testing.command("say") else { fail discord.Error.Cancelled }
         let ctx = discord.Context.new(i)
         ctx.reply("@everyone")?
         ctx.edit("@everyone")?
         let _ = ctx.follow_up("@everyone")?
-        let .MessageCreate(message) = discord.testing.message("hi") else { return }
+        let .MessageCreate(message) = discord.testing.message("hi") else { fail discord.Error.Cancelled }
         let _ = message.reply("@everyone")?
         let sent = [if one.body is .Json(json) { json.clone() } else { "" } for one in discord.RestStub.requests()]
         assert sent.len() == 4
