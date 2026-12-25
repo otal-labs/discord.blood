@@ -256,6 +256,7 @@ pub struct CreateGuildChannelRequest {
     @std.Json(omit_empty: true) pub default_forum_layout: Option<ForumLayout> = .None,
     @std.Json(omit_empty: true) pub default_tag_setting: Option<ThreadSearchTagSetting> = .None,
     @std.Json(omit_empty: true) pub available_tags: Option<Vec<CreateOrUpdateThreadTagRequest>> = .None,
+    @std.Json(omit_empty: true) pub flags: Option<ChannelFlags> = .None,
 }
 
 @derive(std.Json, std.Eq, std.Show)

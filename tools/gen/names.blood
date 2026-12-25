@@ -220,11 +220,18 @@ priv fn takes_files(operation: str) -> bool {
     }
 }
 
-/// A field that Discord adds to an object only in gateway events, so the spec doesn't have it.
-priv struct EventField { owner: str, field: str, type: str, about: str }
+/// A documented field that the spec doesn't have.
+priv struct ExtraField { owner: str, field: str, type: str, about: str }
 
-priv const EVENT_FIELDS: [EventField; 3] = [
-    EventField { owner: "Message", field: "member", type: "Boxed<GuildMember>", about: "In gateway events, the author as a member, without `user`. Missing for webhooks and outside of guilds." },
-    EventField { owner: "Message", field: "channel_type", type: "ChannelTypes", about: "Only in gateway events." },
-    EventField { owner: "Message", field: "guild_id", type: "Snowflake", about: "Only in gateway events, and missing in direct and ephemeral messages." },
+priv const EXTRA_FIELDS: [ExtraField; 10] = [
+    ExtraField { owner: "Message", field: "member", type: "Boxed<GuildMember>", about: "In gateway events, the author as a member, without `user`. Missing for webhooks and outside of guilds." },
+    ExtraField { owner: "Message", field: "channel_type", type: "ChannelTypes", about: "Only in gateway events." },
+    ExtraField { owner: "Message", field: "guild_id", type: "Snowflake", about: "Only in gateway events, and missing in direct and ephemeral messages." },
+    ExtraField { owner: "ApplicationCommandCreateRequest", field: "nsfw", type: "bool", about: "Whether the command is only for channels with an age limit" },
+    ExtraField { owner: "ApplicationCommandPatchRequestPartial", field: "nsfw", type: "bool", about: "Whether the command is only for channels with an age limit" },
+    ExtraField { owner: "GuildIncidentsData", field: "raid_detected_at", type: "Timestamp", about: "when a raid was detected" },
+    ExtraField { owner: "GuildIncidentsData", field: "dm_spam_detected_at", type: "Timestamp", about: "when spam in direct messages was detected" },
+    ExtraField { owner: "CreateGuildChannelRequest", field: "flags", type: "ChannelFlags", about: "" },
+    ExtraField { owner: "SDKMessageRequest", field: "metadata", type: "Map<str, str>", about: "" },
+    ExtraField { owner: "Entitlement", field: "subscription_id", type: "Snowflake", about: "The subscription it comes from. Only the examples in Discord's documentation have it" },
 ]

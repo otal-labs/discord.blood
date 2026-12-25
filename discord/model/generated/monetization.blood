@@ -15,6 +15,8 @@ pub struct CreateEntitlementRequestData {
 pub struct Entitlement {
     @std.Json(default: true) pub user_id: Snowflake,
     @std.Json(default: true) pub type: EntitlementTypes,
+    /// The subscription it comes from. Only the examples in Discord's documentation have it
+    pub subscription_id: Option<Snowflake>,
     pub starts_at: Option<Timestamp>,
     @std.Json(default: true) pub sku_id: Snowflake,
     pub parent_id: Option<Snowflake>,

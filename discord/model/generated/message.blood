@@ -824,6 +824,7 @@ pub struct SDKMessageRequest {
     @std.Json(omit_empty: true) pub nonce: Option<Nonce> = .None,
     @std.Json(omit_empty: true) pub enforce_nonce: Option<bool> = .None,
     @std.Json(omit_empty: true) pub tts: Option<bool> = .None,
+    @std.Json(omit_empty: true) pub metadata: Option<Map<str, str>> = .None,
 }
 
 @derive(std.Json, std.Eq, std.Show, std.Default)
