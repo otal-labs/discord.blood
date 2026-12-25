@@ -7,5 +7,5 @@ pub struct RawJson { @std.Json(raw) pub text: str = "null" }
 
 /// Reads the value as `T`.
 pub fn RawJson.decode<T: std.Json>(json: RawJson) -> T fails { std.json.Bad } {
-    std.json.decode(json.text)?
+    decode_json(json.text)?
 }

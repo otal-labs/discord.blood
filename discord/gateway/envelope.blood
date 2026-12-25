@@ -70,7 +70,8 @@ pub fn Envelope.parse(text: [u8]) -> Envelope fails { std.json.Bad } {
 /// Reads `d` as `T`.
 pub fn Envelope.decode<T: std.Json>(env: Envelope) -> T fails { std.json.Bad } {
     let at: u64 = 0
-    let value: T = std.Json.from_json_at(env.data, mut at, 1)?
+    // On its own, `d` can be read again without a `null` that's in the way.
+    let value: T = std.Json.from_json_at(env.data, mut at, 1) catch { _ => return env.raw()?.decode()? }
     after_value(env.data, at)?
     value
 }

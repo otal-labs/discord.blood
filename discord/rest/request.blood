@@ -37,7 +37,7 @@ pub fn Request.json<T: std.Json>(request: Request) -> T fails { std.json.Bad } {
 pub struct Response { pub status: u16, pub body: Vec<u8> = [] }
 
 pub fn Response.json<T: std.Json>(response: Response) -> T fails { discord.Error } {
-    std.json.decode_bytes(response.body) catch { bad => fail discord.Error.Decode { detail: bad.format() } }
+    discord.decode_json(response.body) catch { bad => fail discord.Error.Decode { detail: bad.format() } }
 }
 
 /// The answer, or `.None` if Discord sent nothing.
