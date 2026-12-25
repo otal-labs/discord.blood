@@ -32,9 +32,12 @@ pub fn enter_voice(guild_id: Snowflake, channel_id: Snowflake) -> Option<VoiceSe
         let .Ok(event) = inbox.recv_timeout(until.saturating_sub(std.sys.Clock.now())) else { return .None }
         match event {
             .VoiceStateUpdate(state) => if state.user_id == user_id {
-                server.session_id = Secret.new(state.session_id)
-                in_channel = true
-                continue
+                // It can also tell of the channel the bot is just leaving, whose session is of no use here.
+                in_channel = state.channel_id == .Some(channel_id)
+                if in_channel {
+                    server.session_id = Secret.new(state.session_id)
+                    continue
+                }
             },
             .VoiceServerUpdate(update) => {
                 server.token = Secret.new(update.token)
@@ -45,7 +48,7 @@ pub fn enter_voice(guild_id: Snowflake, channel_id: Snowflake) -> Option<VoiceSe
             },
             _ => {},
         }
-        // Somebody else in the same guild.
+        // Somebody else in the same guild, or another channel.
         Bot.hand_back(watch, move event)
     }
     .Some(server)
