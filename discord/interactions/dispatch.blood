@@ -22,7 +22,7 @@ pub fn describe(interaction: discord.Interaction) -> str {
 pub fn answer_failure(ctx: discord.Context, error: discord.Error) needs { discord.Rest, std.Log } {
     match error {
         .Refused { why } => return say(ctx, why),
-        .Cancelled => return,
+        .Cancelled => return std.Log.warn("${describe(ctx.interaction)} was cut off, because the bot stops"),
         _ => std.Log.error("${describe(ctx.interaction)} failed: $error"),
     }
     say(ctx, "Something went wrong. Try again later.")

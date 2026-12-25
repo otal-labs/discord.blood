@@ -21,9 +21,7 @@ pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
     fn end_events() { for lane in fleet.lanes { lane.close() } }
     fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
     fn finish() -> Vec<SavedSession> fails { RunError } {
-        let refusal = fleet.shared.with { mut s => s.refusal }
-        if refusal is .Some(why) { fail RunError.Refused(why) }
-        []
+        finish_fleet(fleet)?
     }
 }
 
@@ -37,6 +35,7 @@ priv fn fleet_from_settings() -> Fleet needs { std.sys.Clock, std.sys.Poll, std.
     discord.interactions.check_token(settings)?
     let events: Vec<EventKind> = [.InteractionCreate]
     for kind in settings.events { events.push(kind) }
+    if settings.cache is .Some(cached) { events.append_move(cached.events()) }
     let config = Config {
         token: settings.token.clone(),
         intents: settings.intents(),
@@ -44,6 +43,7 @@ priv fn fleet_from_settings() -> Fleet needs { std.sys.Clock, std.sys.Poll, std.
         presence: settings.presence.clone(),
         first_shard: settings.first_shard,
         end_shard: settings.end_shard,
+        sessions: settings.sessions.clone(),
     }
     if settings.gateway_url is .Some(url) {
         config.url = url.clone()

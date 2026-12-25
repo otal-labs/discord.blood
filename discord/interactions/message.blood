@@ -27,3 +27,8 @@ pub fn if_set<T: std.Clone>(value: Option<T>) -> Option<discord.Nullable<T>> { m
 pub fn missing_permissions(has: discord.Permissions, wanted: discord.Permissions) -> discord.Permissions {
     if has.contains(discord.Permissions.ADMINISTRATOR) { discord.Permissions {} } else { wanted.without(has) }
 }
+
+/// What makes Discord drop the files a message had: a list of the new ones, by their place among them.
+pub fn only_these(files: Vec<discord.rest.File>) -> Vec<discord.MessageAttachmentRequest> {
+    [discord.MessageAttachmentRequest { id: discord.Snowflake.new(i), filename: .Some(files[i].name.clone()) } for i in 0..files.len()]
+}

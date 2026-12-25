@@ -29,7 +29,7 @@ pub fn Context.need_user(ctx: Context, allowed: [Snowflake]) fails { Error } {
 
 /// Goes on once every `seconds` for each user. `name` tells the bot's cooldowns apart.
 pub fn Context.cooldown(ctx: Context, name: str, seconds: u64) needs { Bot } fails { Error } {
-    if Bot.take_turn("$name:${ctx.user().id}", seconds * 1000) is .Some(wait_ms) {
-        fail .Refused { why: "Try again in ${(wait_ms + 999) / 1000} seconds." }
+    if Bot.take_turn("$name:${ctx.user().id}", seconds.saturating_mul(1000)) is .Some(wait_ms) {
+        fail .Refused { why: "Try again in ${wait_ms.saturating_sub(1) / 1000 + 1} seconds." }
     }
 }

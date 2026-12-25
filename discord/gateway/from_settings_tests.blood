@@ -12,3 +12,26 @@ test "a bot's events choose its intents, and Discord chooses its shards" {
         assert fleet.config.events == EventSet.of([.InteractionCreate, .GuildBanAdd, .TypingStart, .ThreadMembersUpdate])
     }
 }
+
+test "the cache hears that the bot has left a guild while it was away" {
+    // Nothing but the commands and what the cache asks for itself.
+    let keep = discord.cache.Config { members: false, users: false, voice_states: false, emojis: false }
+    let config = discord.Config { token: "made-up-token", cache: .Some(keep), gateway_url: .Some("ws://127.0.0.1") }
+    assert config.intents() == Intents.GUILDS
+    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.tasks.PoolTasks, discord.Rest.Stub, discord.Settings.Of(move config), discord.cache.Cache.Memory(keep) } {
+        let fleet = fleet_from_settings()?
+        defer drop_fleet(move fleet)
+        let guild = "{\"t\":\"GUILD_CREATE\",\"s\":2,\"op\":0,\"d\":{\"id\":\"1\",\"name\":\"Acme\"}}"
+        let new_session = "{\"t\":\"READY\",\"s\":1,\"op\":0,\"d\":{\"shard\":[0,1],\"guilds\":[]}}"
+        for (text, count) in [(guild, 1u64), (new_session, 0)] {
+            let env = Envelope.parse(text)?
+            if fleet.config.events.contains(env.kind) { discord.cache.Cache.update(discord.Event.decode(env)?) }
+            assert discord.cache.Cache.guild_ids().len() == count
+        }
+    }
+}
+
+test "the cache never asks for a privileged intent by itself" {
+    let config = discord.Config { token: "", cache: .Some(discord.cache.Config {}) }
+    assert config.intents().without(Intents.PRIVILEGED) == config.intents() && config.intents().contains(Intents.GUILD_VOICE_STATES)
+}

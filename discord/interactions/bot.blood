@@ -4,28 +4,38 @@ namespace discord
 pub shareable service Bot {
     /// Takes the next turn of `key`, or says how many milliseconds are left until there is one.
     fn take_turn(key: str, every_ms: u64) -> Option<u64>
-    /// Sends events that fit `filter` to `to` from now on, instead of to the bot's handler. `wait_for` does all of
-    /// this for you.
-    fn watch(filter: interactions.Filter, move to: std.sync.Sink<Event>) -> u64
-    fn unwatch(watch: u64)
-    /// Returns an event that a watch got and doesn't want. It goes to the next one, or to the bot's handler. It's lost
-    /// if a thousand events are waiting already.
+    /// Keeps events that fit `filter` for `next_for` from now on, instead of giving them to the bot's handler. The
+    /// `wait_for_*` functions do all of this for you.
+    fn watch(filter: interactions.Filter) -> u64
+    /// The watch's next event, or `.None` once `std.sys.Clock.now` shows `until_ns`, the bot stops or the task is
+    /// cancelled.
+    fn next_for(watch: u64, until_ns: u64) -> Option<Event>
+    /// Returns an event that a watch got and doesn't want. It goes to the next one, or to the bot's handler.
     fn hand_back(watch: u64, move event: Event)
+    /// Ends a watch. Events it hasn't asked for go to the next one, or to the bot's handler.
+    fn unwatch(watch: u64)
 }
 
 /// Keeps it all in this process's memory.
-pub layer Bot.Live: Bot, interactions.Queue needs { std.sys.Clock } {
+pub layer Bot.Live: Bot, interactions.Queue needs { std.sys.Clock, std.Log } {
     let desk: interactions.Desk = interactions.open_desk()
     defer interactions.close_desk(move desk)
+    // With a lock of its own, so that it never holds up an event.
+    let cooldowns: std.sync.Mutex<interactions.Cooldowns> = interactions.new_cooldowns()
+    defer interactions.drop_cooldowns(move cooldowns)
 
-    fn take_turn(key: str, every_ms: u64) -> Option<u64> { interactions.take_turn(desk, key, every_ms, std.sys.Clock.now() / 1_000_000) }
-    fn watch(filter: interactions.Filter, move to: std.sync.Sink<Event>) -> u64 { interactions.add_watch(desk, filter, move to) }
+    fn take_turn(key: str, every_ms: u64) -> Option<u64> {
+        let now = std.sys.Clock.now() / 1_000_000
+        cooldowns.with { mut c => c.take_turn(key, every_ms, now) }
+    }
+    fn watch(filter: interactions.Filter) -> u64 { interactions.add_watch(desk, filter) }
+    fn next_for(watch: u64, until_ns: u64) -> Option<Event> { interactions.next_for_watch(desk, watch, until_ns) }
+    fn hand_back(watch: u64, move event: Event) { interactions.hand_back(desk, watch, move event) }
     fn unwatch(watch: u64) { interactions.remove_watch(desk, watch) }
-    fn hand_back(watch: u64, move event: Event) { let _ = interactions.enqueue_now(desk, move event, watch) }
 
-    fn push(move event: Event) { interactions.enqueue(desk, move event, 0) }
-    fn push_now(move event: Event) -> bool { interactions.enqueue_now(desk, move event, 0) }
-    fn open(handlers: u64, threads: u64) { interactions.open_staff(desk, handlers, threads) }
-    fn next() -> Option<Event> { interactions.next_unclaimed(desk) }
-    fn end() { interactions.end_queue(desk) }
+    fn open(handlers: u64, room: u64) { interactions.open_places(desk, handlers, room) }
+    fn push(move event: Event) -> bool { interactions.push_event(desk, move event) }
+    fn next() -> Option<Event> { interactions.next_event(desk) }
+    fn done() { interactions.finish_event(desk) }
+    fn end() { interactions.end_events(desk) }
 }

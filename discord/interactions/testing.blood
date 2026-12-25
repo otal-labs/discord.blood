@@ -82,7 +82,7 @@ priv struct Sent { content: str = "", data: SentData = SentData {} }
 @derive(std.Json)
 priv struct SentData { content: str = "" }
 
-priv fn text_of(request: discord.rest.Request) -> str {
+pub fn text_of(request: discord.rest.Request) -> str {
     let sent: Sent = request.json() ?? Sent {}
     if sent.data.content != "" { sent.data.content } else { sent.content }
 }
