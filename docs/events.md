@@ -33,6 +33,18 @@ An event this version doesn't know, or can't read, is `Event.Unknown { name, dat
 Handlers run at the same time, so two messages from one channel may be handled together. If you need each server's events one after
 another, use `discord.gateway.run`, which keeps their order and gives you the bare events.
 
+There, a handler that takes long holds back its own server and one of `Config.workers`, and nobody else: other servers go to the other
+workers, and heartbeats and the answers to `Client.members` always get through. While all workers are stuck, events wait. Two limits keep
+that from filling the memory:
+
+- One server may have 8 MB of events waiting. When more come, those 8 MB are dropped with a warning in the log, and the server goes on with
+  the newest, because a click from an hour ago is worth nothing any more. `discord.cache` misses what was dropped until Discord sends that
+  server again.
+- All servers together may have 64 MB waiting, or 256 MB while a handler waits for `Client.members`. Then the shards stop reading until
+  there is room, and nothing is lost.
+
+A shard's `Ready` is always handled before anything that came after it.
+
 ## Only a few fields of very many events
 
 `run` decodes every event it hands you, with all of its fields. A bot that looks at a word or two in millions of messages can skip that:
@@ -63,7 +75,7 @@ pub fn main() needs { std.sys.Env } fails { discord.Error, discord.gateway.RunEr
 
 `event.kind` says what happened, and `event.raw()` is its whole JSON. This is only the gateway: it doesn't register commands, `ctx` and
 `wait_for_click` don't exist here, and what the handler fails with is yours to deal with. Like `gateway.run`, it keeps each server's
-events in order, so a slow handler holds back other servers that share its thread.
+events in order.
 
 ## Talking to the gateway
 

@@ -1,0 +1,119 @@
+namespace discord.gateway
+
+/// What the test knows about one place: which of its events were pushed, and which number a worker has to see next.
+@derive(std.Copy)
+priv struct Told { pushed: u64 = 0, seen: u64 = 0 }
+
+priv const PLACES: u64 = 4
+
+/// A message with its number in front. The largest are a third of what a mailbox holds.
+priv fn numbered(n: u64, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u64_le(n)
+    out.append_move(Vec.filled(size, 0u8))
+    out
+}
+
+/// Handles up to `count` events of a batch, and says whether they were the right ones.
+priv fn handle_some(mut told: Vec<Told>, mut batch: Batch, count: u64) -> bool {
+    let stop = std.num.min(batch.next + count, batch.ends.len())
+    while batch.next < stop {
+        let n = std.bytes.load_u64_le(message_of(batch, batch.next), 0)
+        // Dropped events leave a gap, but nothing comes twice or out of order.
+        if n < told[batch.place].seen || n >= told[batch.place].pushed { return false }
+        told[batch.place].seen = n + 1
+        batch.next += 1
+    }
+    true
+}
+
+test "whatever shards and workers do, a guild's events come once, in order, and to one worker at a time" {
+    verify.property(seed: 7, trials: 1500) { mut t =>
+        let m = Mail { hopeless_bytes: 3000 }
+        // `due` is what the workers have been told of and not yet taken.
+        let (due, working): (Vec<u64>, Vec<Batch>) = ([], [])
+        let told: Vec<Told> = Vec.filled(PLACES, Told {})
+        let (dropped, handled, done): (u64, u64, u64) = (0, 0, 0)
+        let is_right = true
+        let (steps, is_ended) = (40 + t.pick(160), false)
+        let step: u64 = 0
+        while is_right && (step < steps || !m.boxes.is_empty()) {
+            step += 1
+            // After the end the workers only finish, in turns that let any sequence come to an end.
+            if step >= steps && !is_ended {
+                is_ended = true
+                if end_mail(mut m) { done += 1 }
+            }
+            match if is_ended { 2 + step % 3 } else { t.pick(5) } {
+                0 | 1 => {
+                    let place = t.pick(PLACES)
+                    let size = if t.pick(12) == 1 { 1000 } else { t.pick(200) }
+                    let pushed = push_mail(mut m, place, numbered(told[place].pushed, size))
+                    told[place].pushed += 1
+                    dropped += pushed.dropped
+                    if pushed.is_due { due.push(place) }
+                },
+                2 | 3 => if !due.is_empty() {
+                    let place = due.swap_remove(t.pick(due.len())) ?? 0
+                    is_right = working.all { b => b.place != place }
+                    working.push(take_mail(mut m, place))
+                },
+                _ => if !working.is_empty() {
+                    let batch = working.swap_remove(t.pick(working.len())) ?? Batch {}
+                    let from = batch.next
+                    is_right = handle_some(mut told, mut batch, t.pick(5) + if is_ended { 1 } else { 0 })
+                    handled += batch.next - from
+                    let place = batch.place
+                    match give_back(mut m, move batch) {
+                        .Due => due.push(place),
+                        .Empty => (),
+                        .AllDone => done += 1,
+                    }
+                },
+            }
+            // Every mailbox is known to exactly one worker, or it would never be handled, or twice at once.
+            if due.len() + working.len() != m.boxes.len() { is_right = false }
+        }
+        let pushed: u64 = 0
+        for place in told { pushed += place.pushed }
+        t.show("handled", handled)
+        is_right && handled + dropped == pushed && m.total == 0 && done == 1
+    }
+}
+
+test "a mailbox that's hopelessly full makes room for what's new, and no other mailbox notices" {
+    let m = Mail {}
+    let _ = push_mail(mut m, 1, numbered(0, 10))
+    let _ = push_mail(mut m, 2, numbered(0, 10))
+    // Its worker is stuck with the first event.
+    let stuck = take_mail(mut m, 2)
+    let (dropped, largest): (u64, u64) = (0, 0)
+    for n in 1..100 {
+        dropped += push_mail(mut m, 2, numbered(n, 1_000_000)).dropped
+        largest = std.num.max(largest, m.total)
+    }
+    assert largest <= HOPELESS_BYTES + 100
+    stuck.next = 1
+    assert give_back(mut m, move stuck) == .Due
+    let rest = take_mail(mut m, 2)
+    assert rest.ends.len() + dropped == 99
+    assert std.bytes.load_u64_le(message_of(rest, rest.ends.len() - 1), 0) == 99
+    assert take_mail(mut m, 1).ends.len() == 1
+}
+
+test "a shard waits once for a crowded mailbox, and again only when its handler got on" {
+    let m = Mail {}
+    let crowd = numbered(0, CROWDED_BYTES)
+    assert push_mail(mut m, 1, crowd).is_crowded
+    mark_slow(mut m, 1)
+    assert !push_mail(mut m, 1, crowd).is_crowded
+    let batch = take_mail(mut m, 1)
+    assert !push_mail(mut m, 1, crowd).is_crowded
+    batch.next = 1
+    let _ = give_back(mut m, move batch)
+    assert !push_mail(mut m, 1, crowd).is_crowded
+    let batch = take_mail(mut m, 1)
+    batch.next = batch.ends.len()
+    let _ = give_back(mut m, move batch)
+    assert push_mail(mut m, 1, crowd).is_crowded
+}

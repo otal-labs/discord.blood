@@ -77,7 +77,10 @@ pub shareable service Runner {
     fn shape() -> FleetShape
     fn run_shard(index: u64)
     fn next_batch(worker: u64) -> Option<Batch>
+    /// Takes the batch back. If some of it isn't handled yet, a worker gets it again later.
     fn recycle(move batch: Batch)
+    /// Whether other guilds wait for a worker.
+    fn others_wait() -> bool { false }
     fn end_events()
     fn is_stopping() -> bool
     fn finish() -> Vec<SavedSession> fails { RunError }
@@ -111,9 +114,10 @@ pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Clie
         shape_of(fleet, if fleet.config.stop_on_signal { .Some(fleet.config.keep_sessions) } else { .None })
     }
     fn run_shard(index: u64) { shard_loop(fleet, index) }
-    fn next_batch(worker: u64) -> Option<Batch> { (try fleet.lanes[worker].recv()).ok() }
-    fn recycle(move batch: Batch) { recycle_batch(fleet, move batch) }
-    fn end_events() { for lane in fleet.lanes { lane.close() } }
+    fn next_batch(_worker: u64) -> Option<Batch> { next_mail(fleet) }
+    fn recycle(move batch: Batch) { return_mail(fleet, move batch) }
+    fn others_wait() -> bool { fleet.due.len() > 0 }
+    fn end_events() { end_events(fleet) }
     fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
     fn finish() -> Vec<SavedSession> fails { RunError } {
         let (refusal, ended) = fleet.shared.with { mut s => (s.refusal, std.mem.take(mut s.ended)) }
@@ -122,6 +126,8 @@ pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Clie
     }
 }
 
+/// How long a worker stays with one guild while others wait.
+priv const TURN_NS: u64 = 5_000_000
 /// How long `run` waits for a signal before it looks whether the shards are done.
 priv const SIGNAL_WAIT_NS: u64 = 250_000_000
 
@@ -129,7 +135,9 @@ priv const SIGNAL_WAIT_NS: u64 = 250_000_000
 /// Returns the sessions if it was told to keep them.
 ///
 /// `handler` runs on several tasks at once, but the events of one guild come one after another and in order. A slow
-/// one holds back only the guilds that share its worker, never a heartbeat. It has to deal with its own failures.
+/// one holds back its own guild and one of `Config.workers`, and never a heartbeat. If a guild gets 8 MB of events
+/// behind, those are dropped with a warning in the log, and it goes on with the newest. A shard's `Ready` is handled
+/// before anything that comes after it. A handler has to deal with its own failures.
 pub fn run(handler: (discord.Event) -> () from { handler }) -> Vec<SavedSession>
     needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
     conduct(true, handler, { _ => () })?
@@ -161,7 +169,12 @@ priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_even
             workers.push_linear(fork {
                 while true {
                     let .Some(batch) = Runner.next_batch(worker) else { break }
-                    for i in 0..batch.ends.len() {
+                    let began = std.perf.now_ns()
+                    while batch.next < batch.ends.len() {
+                        let i = batch.next
+                        // Somebody else's turn, so that a long queue doesn't keep a worker while others have none.
+                        if Runner.others_wait() && std.perf.now_ns() - began > TURN_NS { break }
+                        batch.next += 1
                         // The shard has read this frame before, so it can't fail.
                         let .Ok(env) = (try Envelope.parse(message_of(batch, i))) else { continue }
                         if !is_decoded {
