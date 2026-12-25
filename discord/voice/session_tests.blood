@@ -228,7 +228,8 @@ test "a call sends and receives without allocating" {
     provide { SeededRandom } {
         let session = selected()?
         let _ = told(mut session, description(1), 0)
-        session.dave.sealer = .Some(new_sealer([1; 16])?)
+        session.dave.sealers.push(EpochSealer { epoch: 1, sealer: new_sealer([1; 16])?, code: "" })
+        session.dave.sending = .Some(1)
         session.dave.openers.push(UserKeys { user: 2001, epochs: [new_opener([1; 16], 0)?] })
         set_speaker(mut session, 42, discord.Snowflake.new(2001))
         let opus: [u8; 160] = [7; 160]
@@ -245,5 +246,69 @@ test "a call sends and receives without allocating" {
         }
         assert std.perf.heap_allocs() == before
         assert std.bytes.eq(media, opus)
+    }
+}
+
+/// A session, and the voice gateway's key for its group.
+struct Call { session: Session, gateway: mls.KeyPair }
+
+fn says(mut call: Call, op: u8, payload: [u8], now: u64) -> Vec<Action> needs { std.sys.Random } {
+    let out: Vec<Action> = []
+    receive_binary(mut call.session, gateway_message(op, payload), now, mut out)
+    out
+}
+
+/// Brings `user` into the call and proposes them to the group, which makes this client commit.
+fn propose_user(mut call: Call, user: u64, epoch: u64, now: u64) needs { std.sys.Random } fails { mls.Error } {
+    let _ = told(mut call.session, "{\"op\":11,\"d\":{\"user_ids\":[\"$user\"]}}", now)
+    let (package, _) = mls.KeyPackage.new(mls.KeyPair.random()?, be_bytes(user))?
+    let _ = says(mut call, 27, mls.test_append(mls.test_add(call.gateway, be_bytes(600), epoch, package)), now)
+}
+
+/// The gateway picks this client's newest commit, for transition `id`.
+fn announce_commit(mut call: Call, id: u8, now: u64) -> Vec<Action> needs { std.sys.Random } {
+    let payload: Vec<u8> = [0, id]
+    payload.push_bytes(call.session.dave.commits[call.session.dave.commits.len() - 1].message)
+    says(mut call, 29, payload, now)
+}
+
+/// A call in epoch 1 with user 2001, sending encrypted.
+fn in_call() -> Call needs { std.sys.Random } fails { mls.Error } {
+    let session = selected()?
+    let _ = told(mut session, description(1), 0)
+    let call = Call { session, gateway: mls.KeyPair.random()? }
+    let _ = says(mut call, 25, mls.test_sender(call.gateway), 0)
+    propose_user(mut call, 2001, 0, 0)?
+    let _ = announce_commit(mut call, 0, 0)
+    call
+}
+
+fn transition(op: u8, id: u16, version: u16) -> str { "{\"op\":$op,\"d\":{\"transition_id\":$id,\"protocol_version\":$version}}" }
+
+test "no frame number is used twice in an epoch, whatever transitions are announced" {
+    provide { SeededRandom } {
+        let call = in_call()?
+        let used: Set<u32> = Set.new()
+        let send = [
+            // The epoch in use again, at once.
+            transition(21, 0, 1),
+            // Twice more for later, and both run.
+            transition(21, 5, 1), transition(21, 6, 1), transition(22, 5, 1), transition(22, 6, 1),
+            // Announced before a downgrade and run after it, when the group is gone.
+            transition(21, 7, 0), transition(21, 8, 1), transition(22, 7, 0), transition(22, 8, 1),
+            transition(21, 0, 1),
+        ]
+        for message in send {
+            let _ = told(mut call.session, message, 10)
+            if call.session.dave.version == 0 || !can_send(call.session) { continue }
+            for _ in 0..3 {
+                let frame = std.bytes.Bytes.new()
+                assert seal_media(mut call.session.dave, "opus", mut frame)?
+                let .Some(layout) = read_layout(frame) else { assert false; return }
+                assert used.insert(layout.nonce)
+            }
+        }
+        // The downgrade itself went out in the clear and the last step has no group to send in.
+        assert used.len() == 24 && !can_send(call.session) && call.session.dave.sealers.is_empty()
     }
 }

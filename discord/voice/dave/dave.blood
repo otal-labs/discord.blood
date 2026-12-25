@@ -26,7 +26,12 @@ priv struct Dave {
     /// This client's commits in this epoch. The gateway may pick any of them.
     commits: Vec<mls.Commit> = [],
     transitions: Vec<Transition> = [],
-    sealer: Option<FrameSealer> = .None,
+    /// How often this client entered an epoch, which names the epoch it is in.
+    entered: u64 = 0,
+    /// Kept while an epoch can still be sent in. Only `enter_epoch` makes one, see there.
+    sealers: Vec<EpochSealer> = [],
+    /// The sealer in use, by its epoch's name.
+    sending: Option<u64> = .None,
     openers: Vec<UserKeys> = [],
     /// Until when frames without DAVE encryption are let in.
     passthrough_until: u64 = 0,
@@ -38,7 +43,12 @@ priv struct Dave {
 
 priv struct Joining { package: mls.KeyPackage, secrets: mls.KeyPackageSecrets }
 
-priv struct Transition { id: u16, version: u16, sealer: Option<FrameSealer>, code: str }
+/// This client's keys for one epoch, and the privacy code that belongs to it.
+priv struct EpochSealer { epoch: u64, sealer: FrameSealer, code: str }
+
+/// `epoch` names the sealer to send with from then on.
+@derive(std.Copy)
+priv struct Transition { id: u16, version: u16, epoch: Option<u64> }
 
 /// One user's keys, oldest epoch first.
 priv struct UserKeys { user: u64, epochs: Vec<FrameOpener> }
@@ -80,14 +90,38 @@ priv fn drop_joining(mut dave: Dave) {
     }
 }
 
+/// Moves into a group's epoch. This is the only place that makes a sealer, whose frame count is half of
+/// what keeps nonces apart, and each epoch is entered once: a commit leads to the next one and a
+/// welcome's epoch depends on a key package that is used up here. Transitions only pick a sealer, so
+/// however the gateway repeats or mixes them, no count starts over under the same key.
+priv fn enter_epoch(mut dave: Dave, move group: mls.Group) fails { mls.Error } {
+    let sealer = new_sealer(media_secret(group, dave.user)) catch { _ => fail mls.Error.Unsupported }
+    let code = displayable_code(group.epoch_authenticator(), 6)
+    drop_group(mut dave)
+    drop_joining(mut dave)
+    dave.entered += 1
+    dave.sealers.push(EpochSealer { epoch: dave.entered, sealer, code })
+    dave.group = .Some(group)
+}
+
+/// Forgets the sealers of epochs that nothing can send in any more.
+priv fn drop_sealers(mut dave: Dave) {
+    let used = [waiting.epoch for waiting in dave.transitions]
+    used.push(dave.sending)
+    if is_established(dave) { used.push(.Some(dave.entered)) }
+    for held in mut dave.sealers { if !used.contains(.Some(held.epoch)) { wipe_sealer(mut held.sealer) } }
+    dave.sealers.retain { held => used.contains(.Some(held.epoch)) }
+}
+
 /// Clears every secret, once the call is over.
 priv fn wipe_dave(mut dave: Dave) {
     drop_group(mut dave)
     drop_joining(mut dave)
     dave.signer.wipe()
-    dave.sealer = .None
-    dave.openers.clear()
+    dave.sending = .None
     dave.transitions.clear()
+    drop_sealers(mut dave)
+    dave.openers.clear()
 }
 
 /// Starts over as a pending member: a new key package, and a local group in case this client's
@@ -111,8 +145,6 @@ priv fn create_local_group(mut dave: Dave) needs { std.sys.Random } fails { mls.
 priv fn start_dave(mut dave: Dave, version: u16, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
     dave.version = version
     dave.passthrough_until = if version == 0 { std.u64.MAX } else { 0 }
-    dave.sealer = .None
-    dave.transitions.clear()
     if version > 0 { become_pending(mut dave, mut out)? }
 }
 
@@ -227,9 +259,7 @@ priv fn receive_commit(mut dave: Dave, message: [u8]) -> bool fails { mls.Error 
             group.apply(message, dave.proposals)?
         }
     }
-    drop_group(mut dave)
-    drop_joining(mut dave)
-    dave.group = .Some(next)
+    enter_epoch(mut dave, next)?
     true
 }
 
@@ -241,27 +271,21 @@ priv fn receive_welcome(mut dave: Dave, message: [u8]) -> bool fails { mls.Error
     for member in group.members() {
         if !dave.users.contains(user_of(member.identity)?) { fail mls.Error.NotMember }
     }
-    drop_group(mut dave)
-    drop_joining(mut dave)
-    dave.group = .Some(group)
+    enter_epoch(mut dave, group)?
     true
 }
 
 /// Gets ready for a transition: from now on frames of the new epoch or version open, and once the
 /// gateway says so this client sends them too.
 priv fn prepare(mut dave: Dave, id: u16, version: u16, now: u64, mut out: Vec<Action>) fails { mls.Error } {
-    let sealer: Option<FrameSealer> = .None
-    let code = ""
+    let epoch: Option<u64> = .None
     if version == 0 {
         dave.passthrough_until = std.u64.MAX
     } else if is_established(dave) {
         install_openers(mut dave, now)?
-        if dave.group is .Some(group) {
-            sealer = .Some(new_sealer(media_secret(group, dave.user)) catch { _ => fail mls.Error.Unsupported })
-            code = displayable_code(group.epoch_authenticator(), 6)
-        }
+        epoch = .Some(dave.entered)
     }
-    let transition = Transition { id, version, sealer, code }
+    let transition = Transition { id, version, epoch }
     if id == 0 { return apply_transition(mut dave, transition, now, mut out) }
     dave.transitions.retain { waiting => waiting.id != id }
     dave.transitions.push(transition)
@@ -270,22 +294,21 @@ priv fn prepare(mut dave: Dave, id: u16, version: u16, now: u64, mut out: Vec<Ac
 
 priv fn execute(mut dave: Dave, id: u16, now: u64, mut out: Vec<Action>) {
     let found = dave.transitions.find_index { waiting => waiting.id == id } ?? return
-    let at: u64 = 0
+    let transition = dave.transitions[found]
     // Whatever was announced before this one will not run any more.
-    for waiting in move std.mem.replace(mut dave.transitions, []) {
-        if at == found { apply_transition(mut dave, waiting, now, mut out) }
-        else if at > found { dave.transitions.push(waiting) }
-        at += 1
-    }
+    dave.transitions = [dave.transitions[i] for i in found + 1..dave.transitions.len()]
+    apply_transition(mut dave, transition, now, mut out)
 }
 
-priv fn apply_transition(mut dave: Dave, move transition: Transition, now: u64, mut out: Vec<Action>) {
+priv fn apply_transition(mut dave: Dave, transition: Transition, now: u64, mut out: Vec<Action>) {
     if transition.version == 0 { drop_group(mut dave) }
     else if dave.version == 0 { dave.passthrough_until = std.num.min(dave.passthrough_until, now + KEY_GRACE_MS) }
-    let Transition { version, sealer, code, .. } = move transition
-    dave.version = version
-    dave.sealer = sealer
-    out.push(.Emit(.EncryptionChanged { code: if code.is_empty() { .None } else { .Some(code) } }))
+    dave.version = transition.version
+    dave.sending = transition.epoch
+    drop_sealers(mut dave)
+    let code: Option<str> = .None
+    for held in dave.sealers { if dave.sending == .Some(held.epoch) { code = .Some(held.code.clone()) } }
+    out.push(.Emit(.EncryptionChanged { code }))
 }
 
 /// The gateway announces a new group or version (https://daveprotocol.com/#dave_protocol_prepare_epoch-24).
@@ -321,7 +344,7 @@ priv fn install_openers(mut dave: Dave, now: u64) fails { mls.Error } {
 }
 
 /// Whether a frame can be sent now. While keys are being agreed it can't: it would go out in the clear.
-priv fn can_seal(dave: Dave) -> bool { dave.version == 0 || dave.sealer is .Some(_) }
+priv fn can_seal(dave: Dave) -> bool { dave.version == 0 || dave.sending is .Some(_) }
 
 /// Appends the frame as this call sends it.
 priv fn seal_media(mut dave: Dave, frame: [u8], mut out: std.bytes.Bytes) -> bool fails { std.crypto.AeadError } {
@@ -329,14 +352,9 @@ priv fn seal_media(mut dave: Dave, frame: [u8], mut out: std.bytes.Bytes) -> boo
         out.push_bytes(frame)
         return true
     }
-    match move std.mem.replace(mut dave.sealer, .None) {
-        .Some(sealer) => {
-            seal_frame(mut sealer, frame, mut out)?
-            dave.sealer = .Some(sealer)
-            true
-        }
-        .None => false,
-    }
+    let i = dave.sealers.find_index { held => dave.sending == .Some(held.epoch) } ?? return false
+    seal_frame(mut dave.sealers[i].sealer, frame, mut out)?
+    true
 }
 
 /// Appends the media of a frame that `user` sent, if it is theirs and new.

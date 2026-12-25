@@ -51,6 +51,11 @@ priv fn new_sealer(base: [u8; 16]) -> FrameSealer fails { std.crypto.AeadError }
     FrameSealer { ratchet, key, count: 0 }
 }
 
+priv fn wipe_sealer(mut sealer: FrameSealer) {
+    sealer.key.wipe()
+    sealer.ratchet.secret.zeroize()
+}
+
 /// Appends the encrypted form of an Opus frame, which DAVE encrypts whole.
 priv fn seal_frame(mut sealer: FrameSealer, frame: [u8], mut out: std.bytes.Bytes) fails { std.crypto.AeadError } {
     sealer.count += 1
