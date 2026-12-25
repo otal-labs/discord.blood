@@ -336,10 +336,12 @@ priv fn add_union(mut g: Gen, spec: std.json.Value, move members: Vec<str>) -> s
 
 /// The values, as JSON, that `field` can have in this schema.
 priv fn tag_values(spec: std.json.Value, member: str, field: str) -> Vec<str> {
-    match find(spec, "components schemas $member properties $field") {
+    let values: Vec<str> = match find(spec, "components schemas $member properties $field") {
         .Some(property) => [value.encode() for value in items(property, "enum")],
         .None => [],
     }
+    for extra in EXTRA_TAGS { if extra.member == member && extra.field == field { values.push(extra.value.clone()) } }
+    values
 }
 
 /// The field that tells the members apart, or `""`.

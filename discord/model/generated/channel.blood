@@ -34,7 +34,7 @@ impl std.Json for Channel {
     }
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
         match number_tag(bytes, at, "type")? ?? -1 {
-            0 | 2 | 4 | 5 | 13 | 14 | 15 => .GuildChannel(std.Json.from_json_at(bytes, mut at, depth)?),
+            0 | 2 | 4 | 5 | 13 | 14 | 15 | 16 => .GuildChannel(std.Json.from_json_at(bytes, mut at, depth)?),
             1 => .PrivateChannel(std.Json.from_json_at(bytes, mut at, depth)?),
             3 => .PrivateGroupChannel(std.Json.from_json_at(bytes, mut at, depth)?),
             10 | 11 | 12 => .Thread(std.Json.from_json_at(bytes, mut at, depth)?),
@@ -165,6 +165,7 @@ pub enum ChannelTypes {
     GuildDirectory,
     /// Channel that can only contain threads
     GuildForum,
+    GuildMedia,
     /// A value this version has no name for.
     Unknown(i64),
 }
@@ -183,6 +184,7 @@ pub fn ChannelTypes.to_i64(x: ChannelTypes) -> i64 {
         .GuildStageVoice => 13,
         .GuildDirectory => 14,
         .GuildForum => 15,
+        .GuildMedia => 16,
         .Unknown(value) => value,
     }
 }
@@ -201,6 +203,7 @@ pub fn ChannelTypes.from_i64(value: i64) -> ChannelTypes {
         13 => .GuildStageVoice,
         14 => .GuildDirectory,
         15 => .GuildForum,
+        16 => .GuildMedia,
         _ => .Unknown(value),
     }
 }

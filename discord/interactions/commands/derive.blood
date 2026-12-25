@@ -141,6 +141,7 @@ priv fn channel_type_named(field: str, name: str) -> discord.ChannelTypes fails 
         "PrivateThread" => .PrivateThread,
         "GuildStageVoice" => .GuildStageVoice,
         "GuildForum" => .GuildForum,
+        "GuildMedia" => .GuildMedia,
         _ => fail refuse(field, "`$name` isn't a type of channel in a server from `discord.ChannelTypes`"),
     }
 }

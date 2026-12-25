@@ -18,3 +18,13 @@ test "a default has to be something a user could have typed" {
         assert (try check_default("name", .Str { value: value.clone() }, name)).is_ok() == allowed
     }
 }
+
+test "an option can ask for every kind of channel a server has" {
+    // Direct messages aren't in a server, and a directory is only in a hub.
+    for kind in 0..20i64 {
+        let type = discord.ChannelTypes.from_i64(kind)
+        if type is .Unknown(_) | .Dm | .GroupDm | .GuildDirectory { continue }
+        let name = "$type".replace("discord.ChannelTypes.", "").replace("ChannelTypes.", "")
+        assert (try channel_type_named("where", name)) is .Ok(found) && found == type
+    }
+}

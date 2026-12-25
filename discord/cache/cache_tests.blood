@@ -125,6 +125,14 @@ test "permissions come from the cached roles, overwrites, parent channel and tim
     }
 }
 
+test "a media channel is a channel, although Discord's own file doesn't know it" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        feed("GUILD_CREATE", ACME)?
+        feed("CHANNEL_CREATE", r#"{"id":"8","type":16,"name":"gallery","guild_id":"1","permission_overwrites":[{"id":"1","type":0,"allow":"0","deny":"1024"}]}"#)?
+        assert Cache.permissions(GUILD, BOB, .Some(discord.Snowflake.new(8))) == .Some(NONE)
+    }
+}
+
 test "a kind that's switched off is never stored" {
     provide { std.sys.Clock.Test, Cache.Memory(Config { channels: false, roles: false, members: false, voice_states: false, emojis: false }) } {
         feed("GUILD_CREATE", ACME)?

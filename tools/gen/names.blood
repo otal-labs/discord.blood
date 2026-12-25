@@ -93,9 +93,15 @@ priv const FLAG_TYPES: [FlagType; 15] = [
 /// Values that Discord's documentation has and the spec doesn't yet.
 priv struct ExtraValue { schema: str, title: str, value: i64 }
 
-priv const EXTRA_VALUES: [ExtraValue; 1] = [
+priv const EXTRA_VALUES: [ExtraValue; 2] = [
     ExtraValue { schema: "MessageReferenceType", title: "FORWARD", value: 1 },
+    ExtraValue { schema: "ChannelTypes", title: "GUILD_MEDIA", value: 16 },
 ]
+
+/// Values from the documentation that make an object one of a union's members, where the spec leaves them out.
+priv struct ExtraTag { member: str, field: str, value: str }
+
+priv const EXTRA_TAGS: [ExtraTag; 1] = [ExtraTag { member: "GuildChannelResponse", field: "type", value: "16" }]
 
 /// Where a type goes: the file of the first row whose word is in the type's name.
 priv struct FileOf { word: str, file: str }
