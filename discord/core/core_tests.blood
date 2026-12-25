@@ -1,0 +1,39 @@
+namespace discord
+
+test "a snowflake keeps every digit and its creation time" {
+    let id: Snowflake = std.json.decode("\"175928847299117063\"")?
+    assert id.value == 175928847299117063
+    assert id.created_at_ms() == 1462015105796
+    assert std.json.encode(id) == "\"175928847299117063\""
+    assert "$id" == "175928847299117063"
+}
+
+test "a snowflake reads the largest ID and refuses one past it" {
+    let max: Snowflake = std.json.decode("\"18446744073709551615\"")?
+    assert max.value == std.u64.MAX
+    for bad in ["\"18446744073709551616\"", "\"\"", "\"12x\"", "\"12", "null", "-1"] {
+        let read: Result<Snowflake, std.json.Bad> = try std.json.decode<Snowflake>(bad)
+        assert read.is_err()
+    }
+}
+
+test "a snowflake also reads a bare number" {
+    let id: Snowflake = std.json.decode("42")?
+    assert id.value == 42
+}
+
+@derive(std.Json)
+struct Edit {
+    @std.Json(omit_empty: true) topic: Option<Nullable<str>> = .None,
+}
+
+test "an edit can leave, clear or set a field" {
+    assert std.json.encode(Edit {}) == "{}"
+    assert std.json.encode(Edit { topic: .Some(.Null) }) == "{\"topic\":null}"
+    assert std.json.encode(Edit { topic: .Some(.Value("hi")) }) == "{\"topic\":\"hi\"}"
+}
+
+test "raw JSON survives a round trip untouched" {
+    let raw: RawJson = std.json.decode("{\"a\": [1, 2]}")?
+    assert std.json.encode(raw) == "{\"a\": [1, 2]}"
+}

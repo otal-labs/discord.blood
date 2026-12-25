@@ -1,0 +1,84 @@
+namespace discord
+
+/// Milliseconds between the Unix epoch and Discord's, the first second of 2015.
+pub const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000
+
+/// Discord's 64-bit ID. It travels as a JSON string and holds the time it was made.
+@derive(std.Copy, std.Eq, std.Ord, std.Hash)
+pub struct Snowflake { pub value: u64 }
+
+pub fn Snowflake.new(value: u64) -> Snowflake { Snowflake { value } }
+
+/// Reads a decimal ID, such as one copied from the Discord app.
+pub fn Snowflake.from_str(text: str) -> Snowflake fails { std.Malformed, std.Overflow } {
+    Snowflake { value: std.num.parse_u64(text)? }
+}
+
+/// The smallest ID made at `unix_ms`, for paging through history by time.
+pub fn Snowflake.from_unix_ms(unix_ms: u64) -> Snowflake {
+    Snowflake { value: (std.num.max(unix_ms, DISCORD_EPOCH_MS) - DISCORD_EPOCH_MS) << 22 }
+}
+
+/// When the ID was made, in milliseconds since the Unix epoch.
+pub fn Snowflake.created_at_ms(id: Snowflake) -> u64 { (id.value >> 22) + DISCORD_EPOCH_MS }
+
+/// The gateway shard that receives events for this guild.
+pub fn Snowflake.shard(guild: Snowflake, shard_count: u64) -> u64 requires shard_count > 0 {
+    (guild.value >> 22) % shard_count
+}
+
+impl std.Show for Snowflake {
+    fn show(x: Self, mut out: str) { std.text.push_u64(mut out, x.value) }
+}
+
+/// Accepts a bare number too: Discord documents that IDs may be sent as integers.
+impl std.Json for Snowflake {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "\"")
+        std.Json.to_json(x.value, mut out, mut at)
+        std.json.put(mut out, mut at, "\"")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    @overflow(wrap)
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let quoted = start < bytes.len() && bytes[start] == '"'
+        let from = if quoted { start + 1 } else { start }
+        // 19 digits always fit, so only a 20th needs checked arithmetic.
+        let value: u64 = 0
+        let i = from
+        while i < bytes.len() && i - from < 19 && bytes[i] - '0' <= 9 {
+            value = value * 10 + (bytes[i] - '0').to_u64()
+            i += 1
+        }
+        let more = i < bytes.len() && bytes[i] - '0' <= 9
+        if i == from || more { return snowflake_slow(bytes, mut at, start, quoted)? }
+        if quoted {
+            if i >= bytes.len() || bytes[i] != '"' { fail bad_snowflake(start) }
+            i += 1
+        }
+        at = i
+        Snowflake { value }
+    }
+    fn absent() -> Self fails { std.json.Bad } { Snowflake { value: 0 } }
+}
+
+priv fn bad_snowflake(at: u64) -> std.json.Bad {
+    std.json.Bad { at, field: .None, expected: "a Discord ID", found: .Other }
+}
+
+@cold
+priv fn snowflake_slow(bytes: [u8], mut at: u64, start: u64, quoted: bool) -> Snowflake fails { std.json.Bad } {
+    let at_value = start
+    if !quoted {
+        let value: u64 = std.Json.from_json_at(bytes, mut at_value, 0)?
+        at = at_value
+        return Snowflake { value }
+    }
+    let text = std.json.get_str(bytes, mut at_value)?
+    let value = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => fail bad_snowflake(start) }
+    at = at_value
+    Snowflake { value }
+}

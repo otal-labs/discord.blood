@@ -1,0 +1,23 @@
+namespace discord
+
+/// A request field that can be cleared. In an edit, `.None` leaves the field as it is,
+/// `.Some(.Null)` clears it and `.Some(.Value(x))` sets it.
+@derive(std.Eq, std.Show)
+pub enum Nullable<T> { Null, Value(T) }
+
+impl<T: std.Json> std.Json for Nullable<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Null => std.json.put(mut out, mut at, "null"),
+            .Value(value) => std.Json.to_json(value, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let read: Option<T> = std.Json.from_json_at(bytes, mut at, depth)?
+        match move read { .Some(value) => .Value(value), .None => .Null }
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Null }
+}
