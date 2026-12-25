@@ -160,3 +160,65 @@ test "a server that nobody vouches for is refused, and so is a URL in the clear"
         assert clear is .Err(.Insecure)
     }
 }
+
+/// A host with two addresses.
+priv layer TwoAddresses: http.HostLookup { fn resolve(host: str) -> Vec<str> fails { http.FetchError } { ["127.0.0.1", "127.0.0.2"] } }
+
+/// What happens each time the dial has gone on as far as it can. A silent first address costs five of its ten seconds, and
+/// then a silent second one the rest. If the first refuses, the second is asked at once, and answers without an end.
+priv fn meanwhile(server: std.os.Fd, is_silent: bool, round: u64, mut open: Vec<std.os.Fd>) needs { std.sys.Net, std.sys.Clock.TestControl } fails { std.sys.IoError } {
+    if is_silent { std.sys.Clock.TestControl.advance(std.time.seconds(5)) }
+    if is_silent && round == 0 { return }
+    let peer = std.sys.Net.accept(server)?
+    let endless: Vec<u8> = Vec.filled(MAX_HEAD_BYTES * 2, 'x')
+    if !is_silent { let _ = try std.sys.Net.send(peer, endless) }
+    open.push_linear(move peer)
+}
+
+/// Dials two addresses. The first one refuses, or its queue is full, so that the system drops whoever else comes. Returns
+/// how often the dial waited, and why it failed.
+priv fn dial_two(is_silent: bool, server: std.os.Fd, port: u16, mut open: Vec<std.os.Fd>) -> (u64, Option<Error>)
+    needs { Host, std.sys.Clock.TestControl } fails { std.sys.IoError } {
+    if is_silent {
+        open.push_linear(std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 1 })?)
+        for _ in 0..4 {
+            match std.sys.Net.connect_start(std.sys.SocketAddr.localhost(port))? { .Connected { fd } => open.push_linear(move fd), .InProgress { fd } => open.push_linear(move fd) }
+        }
+    }
+    let started = try Dialing.start("ws://two.example.com:$port", Dial { allow_insecure: true, timeout_ms: 10_000 })
+    match move started {
+        .Err(e) => (0, .Some(e)),
+        .Ok(dialing) => loop (dialing: Dialing = dialing, round: u64 = 0) {
+            match move (try dialing.step()) {
+                .Err(e) => break (round, .Some(e)),
+                .Ok(.Open { socket }) => {
+                    socket.abort()
+                    break (round, .None)
+                },
+                .Ok(.Waiting { dialing: next }) => {
+                    let gone = try meanwhile(server, is_silent, round, mut open)
+                    if gone.is_err() {
+                        next.abort()
+                        break (round, .None)
+                    }
+                    continue(next, round + 1)
+                },
+            }
+        },
+    }
+}
+
+@target(os: "linux")
+test "an address that refuses or doesn't answer gives way to the next, and a server has to answer in time and in measure" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, TwoAddresses } {
+        for is_silent in [false, true] {
+            let server = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse("127.0.0.2")?, 0), std.sys.ListenOptions { backlog: 1 })?
+            defer std.sys.Net.close_quiet(move server)
+            let port = std.sys.Net.local_port(server)?
+            let open = Vec.new_linear<std.os.Fd>()
+            let (rounds, why) = dial_two(is_silent, server, port, mut open) ?? (0, .None)
+            open.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+            assert if is_silent { rounds == 2 && why is .Some(.TimedOut) } else { rounds == 1 && why is .Some(.Refused(_)) }
+        }
+    }
+}

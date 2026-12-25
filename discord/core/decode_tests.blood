@@ -33,6 +33,35 @@ test "a value that doesn't fit is given up by itself, and what is around it stay
     assert lost == ["name", "roles[].position", "roles[]", "max_members"]
 }
 
+@derive(std.Json, std.Eq, std.Show)
+priv struct Note {
+    id: Snowflake,
+    @std.Json(default: true) texts: Map<str, str>,
+    counts: Vec<u64> = [],
+}
+
+test "only what doesn't fit goes, and its path has no text of a user's" {
+    for (text, texts, counts, paths) in [
+        // The numbers around it look different, so they stay.
+        (r#"{"id":"1","counts":[2,-1,3]}"#, 0u64, [2u64, 3].to_vec(), ["counts[]"].to_vec()),
+        // Two kinds of wrong in one place are one path.
+        (r#"{"id":"1","counts":["a",2,"b"]}"#, 0, [2], ["counts[]"]),
+        (r#"{"id":"1","texts":{"private words":5,"b":"c"}}"#, 1, [], ["texts.?"]),
+        // A null under a key with a quote in it. Nulls aren't worth a line, but here nobody can tell that it's one.
+        (r#"{"id":"1","texts":{"a\"b":null,"c":"d"}}"#, 1, [], ["texts.?"]),
+    ] {
+        let lost: Vec<str> = []
+        let note: Note = decode_json_noting(text, mut lost)?
+        assert note.texts.len() == texts && note.counts == counts && lost == [path.clone() for path in paths]
+    }
+}
+
+test "a list stays whole, however many of its items have a value of their own that doesn't fit" {
+    let items = ["{\"id\":\"$i\",\"counts\":\"$i\"}" for i in 0..100u64]
+    let notes: Vec<Note> = decode_json("[${std.text.join(items, ",")}]")?
+    assert [note.id.value for note in notes] == [i for i in 0..100u64]
+}
+
 test "an object without a readable ID is left out, and at the top it is an error" {
     let guild: Guild = decode_json(r#"{"id":"1","roles":[{"id":"two","name":"a"},{"id":"3","name":"b"}]}"#)?
     assert [role.name.clone() for role in guild.roles] == ["b"]

@@ -142,3 +142,42 @@ test "playback waits for the others to show up and for their keys, but not for a
         assert left == [10, 10, 9, 9] && wake == 3_000
     }
 }
+
+test "a stream is asked for once when it runs low, and its end is told, also with nobody there to hear it" {
+    provide { std.sys.Host, http.LiteralLookup } {
+        let call = local_call(1)?
+        link_up(mut call.session)
+        call.session.mode = .Aes256Gcm
+        receive_text(mut call.session, description(1), 0, mut call.actions)
+        call.actions.clear()
+        call.play_stream()
+        for now in [3_000u64, 3_010] { play(mut call, now) }
+        call.feed_packet([0x78, 1])
+        call.finish()
+        // One frame, five of silence, and the end.
+        for i in 0..8u64 { play(mut call, 4_000 + i * 20) }
+        let told: Vec<Event> = []
+        while call.events.pop_front() is .Some(event) { told.push(event) }
+        call.leave()
+        assert told == [Event.NeedAudio, Event.Finished]
+    }
+}
+
+test "a voice server that doesn't answer is asked five times, a second apart, and then the call ends" {
+    provide { std.sys.Host, http.LiteralLookup } {
+        let call = local_call(1)?
+        link_up(mut call.session)
+        open_udp(mut call, "127.0.0.1", 1, 42, 1_000)
+        let asked_at: Vec<u64> = []
+        let now: u64 = 1_000
+        for _ in 0..10 {
+            if !(call.session.link is .Up) || now == std.u64.MAX { break }
+            advance(mut call, now)
+            if call.session.link is .Up { asked_at.push(now) }
+            now = next_wake(call, now)
+        }
+        let end = call.events.pop_front()
+        call.leave()
+        assert asked_at == [1_000, 2_000, 3_000, 4_000, 5_000] && end == .Some(.Closed(.Lost { cause: .NoUdp }))
+    }
+}

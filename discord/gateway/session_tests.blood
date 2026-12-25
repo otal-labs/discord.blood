@@ -6,7 +6,7 @@ priv const ACK: str = "{\"t\":null,\"s\":null,\"op\":11,\"d\":null}"
 priv const READY: str = "{\"t\":\"READY\",\"s\":1,\"op\":0,\"d\":{\"v\":10,\"session_id\":\"abc\",\"resume_gateway_url\":\"wss://resume.example.com\"}}"
 
 priv fn new_session(seed: u64) -> Session {
-    let identity = Identity { token: "made-up-token", intents: Intents.GUILDS.with(Intents.GUILD_MESSAGES), shard: 1, shard_count: 4 }
+    let identity = Identity { token: "made-up-token", intents: Intents.GUILDS.with(Intents.GUILD_MESSAGES), shard: 1, shard_count: 4, large_threshold: 250 }
     Session.new(move identity, "wss://gateway.example.com/", TEST_QUERY, .None, seed, 0)
 }
 
@@ -32,7 +32,8 @@ test "a dropped shard resumes with its session, last event and resume URL" {
     s.identify_at(60_000)
     assert s.step(41_250) is .Send { text } && text == "{\"op\":1,\"d\":null}"
     let _ = s.receive(ACK, 41_300)
-    assert s.step(60_000) is .Send { text } && text == "{\"op\":2,\"d\":{\"token\":\"made-up-token\",\"properties\":{\"os\":\"linux\",\"browser\":\"discord.blood\",\"device\":\"discord.blood\"},\"large_threshold\":50,\"shard\":[1,4],\"intents\":513}}"
+    assert s.latency() == .Some(50)
+    assert s.step(60_000) is .Send { text } && text == "{\"op\":2,\"d\":{\"token\":\"made-up-token\",\"properties\":{\"os\":\"linux\",\"browser\":\"discord.blood\",\"device\":\"discord.blood\"},\"large_threshold\":250,\"shard\":[1,4],\"intents\":513}}"
     assert s.receive(READY, 60_100) is .Some(env) && env.kind == .Ready
     assert s.receive("{\"t\":\"TYPING_START\",\"s\":7,\"op\":0,\"d\":{}}", 60_200) is .Some(env) && env.kind == .TypingStart
 
@@ -104,6 +105,57 @@ test "a gateway that's down is asked less and less often, by both of its URLs" {
     assert by_resume_url >= tries / 2 - 1 && by_resume_url <= tries / 2 + 1
 }
 
+test "a replay that can't be read gives way to a new session in the end" {
+    let s = ready_session(0)
+    s.closed(.None, 0)
+    let now: u64 = 0
+    let said = ""
+    for _ in 0..6 {
+        assert s.step(now) is .Connect { .. }
+        s.opened(now)
+        let _ = s.receive(HELLO, now)
+        s.identify_at(now)
+        if s.step(now) is .Send { text } { said = text }
+        let _ = s.receive("noise", now)
+        assert s.step(now) is .Close { .. }
+        now += 120_000
+    }
+    assert said.starts_with("{\"op\":2,")
+}
+
+test "shards that start together spread their heartbeats and their returns" {
+    let (beats, returns): (Set<u64>, Set<u64>) = (Set.new(), Set.new())
+    for seed in 0..20u64 {
+        let s = new_session(seed)
+        let _ = s.step(0)
+        s.opened(0)
+        let _ = s.receive(HELLO, 0)
+        s.identify_at(60_000)
+        if s.step(0) is .Wait { until } { let _ = beats.insert(until) }
+        s.closed(.None, 0)
+        let _ = s.step(0)
+        s.closed(.None, 0)
+        if s.step(0) is .Wait { until } { let _ = returns.insert(until) }
+    }
+    assert beats.len() > 10 && returns.len() > 10
+}
+
+test "a gateway that asks for a heartbeat every 0 milliseconds gets 10 a second at most" {
+    let s = new_session(1)
+    let _ = s.step(0)
+    s.opened(0)
+    let _ = s.receive("{\"op\":10,\"d\":{\"heartbeat_interval\":0}}", 0)
+    s.identify_at(60_000)
+    let beats: u64 = 0
+    for now in 0..1000u64 {
+        if s.step(now) is .Send { .. } {
+            beats += 1
+            let _ = s.receive(ACK, now)
+        }
+    }
+    assert beats > 0 && beats <= 10
+}
+
 test "commands stop short of the send limit and leave room for heartbeats" {
     let s = ready_session(0)
     let (now, commands): (u64, u64) = (0, 0)
@@ -125,7 +177,7 @@ test "commands stop short of the send limit and leave room for heartbeats" {
     assert commands >= 500
 }
 
-test "a sixth presence waits until 20 seconds after the first, and other commands don't" {
+test "a sixth presence waits until 20 seconds after the first, also on a new connection, and other commands don't" {
     let s = ready_session(0)
     for i in 0..5 {
         assert s.presence_at() <= i * 1000
@@ -133,7 +185,9 @@ test "a sixth presence waits until 20 seconds after the first, and other command
     }
     assert s.presence_at() >= 20_000 && s.presence_at() <= 22_000
     assert s.command_at() <= 5000
-    // Going through a new connection doesn't get around it.
+    for _ in 5..COMMANDS_PER_WINDOW { let _ = s.command(.RequestChannelInfo { guild_id: discord.Snowflake.new(9) }, 5000)? }
+    assert s.command_at() > 5000
+    // Discord counts commands by connection, but presences by bot.
     s.closed(.None, 5000)
     let _ = s.step(5000)
     s.opened(5000)

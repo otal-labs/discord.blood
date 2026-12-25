@@ -614,3 +614,158 @@ test "no frame number is used twice in an epoch, whatever transitions are announ
         assert used.len() == 24 && !can_send(call.session) && call.session.dave.sealers.is_empty()
     }
 }
+
+/// A session that hears itself, as if 2001 and 2002 had sent what it sends.
+fn looped() -> Session needs { std.sys.Random } fails { mls.Error, std.crypto.AeadError } {
+    let session = selected()?
+    let _ = told(mut session, description(1), 0)
+    session.dave.sealers.push(EpochSealer { epoch: 1, sealer: new_sealer([1; 16])?, code: "" })
+    session.dave.sending = .Some(1)
+    for user in [2001u64, 2002] { session.dave.openers.push(UserKeys { user, epochs: [new_opener([1; 16], 0)?] }) }
+    session
+}
+
+test "audio belongs to whoever has its number now, and to nobody once they have left" {
+    provide { SeededRandom } {
+        let session = looped()?
+        let (scratch, packet, media) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        for (message, heard) in [
+            (r#"{"op":5,"d":{"user_id":"2001","ssrc":42,"speaking":1}}"#, Option<discord.Snowflake>.Some(discord.Snowflake.new(2001))),
+            (r#"{"op":5,"d":{"user_id":"2002","ssrc":42,"speaking":1}}"#, .Some(discord.Snowflake.new(2002))),
+            (r#"{"op":13,"d":{"user_id":"2002"}}"#, .None),
+        ] {
+            let _ = told(mut session, message, 0)
+            packet.clear()
+            assert seal_audio(mut session, "opus", 960, mut scratch, mut packet)?
+            assert open_audio(mut session, packet, 0, mut scratch, mut media)? == heard
+        }
+    }
+}
+
+test "a second session description doesn't start the packets' counter over under the same key" {
+    provide { SeededRandom } {
+        let session = looped()?
+        let counters: Set<u32> = Set.new()
+        let (scratch, packet) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        for i in 0..6 {
+            if i == 3 { let _ = told(mut session, description(1), 0) }
+            packet.clear()
+            assert seal_audio(mut session, "opus", 960, mut scratch, mut packet)?
+            assert counters.insert(std.bytes.load_u32_be(packet.view_of(), packet.len() - 4))
+        }
+    }
+}
+
+test "old frames of a user don't play again: not when an epoch is announced twice, nor after they left the group" {
+    provide { SeededRandom } {
+        let call = in_call()?
+        propose_user(mut call, 3000, 1, 0)?
+        let _ = announce_commit(mut call, 0, 0)
+        let .Some(group) = call.session.dave.group else { fail mls.Error.NotMember }
+        let index = group.members().find_index { member => member.identity == be_bytes(3000) } ?? 0
+        let sealer = new_sealer(media_secret(group, 3000))?
+        let (first, second) = (sealed(mut sealer, "first")?, sealed(mut sealer, "second")?)
+        let out = std.bytes.Bytes.new()
+        assert open_media(mut call.session.dave, 3000, first, 10, mut out)?
+        let _ = told(mut call.session, transition(21, 0, 1), 20)
+        assert !open_media(mut call.session.dave, 3000, first, 30, mut out)?
+
+        let _ = says(mut call, 27, mls.test_append(mls.test_remove(call.gateway, be_bytes(600), 2, index.to_u32())), 40)
+        let _ = announce_commit(mut call, 0, 40)
+        assert !open_media(mut call.session.dave, 3000, second, 50, mut out)?
+    }
+}
+
+test "a call survives any number of bad welcomes, as long as it recovers from each" {
+    provide { SeededRandom } {
+        let call = in_call()?
+        for _ in 0..MAX_RECOVERIES + 2 {
+            let _ = says(mut call, 30, [0, 9, 1, 2, 3], 0)
+            propose_user(mut call, 2001, 0, 0)?
+            let _ = announce_commit(mut call, 0, 0)
+            assert is_established(call.session.dave)
+        }
+    }
+}
+
+test "a welcome leads only into a group whose members are all in the call" {
+    provide { SeededRandom } {
+        for is_known in [false, true] {
+            let session = selected()?
+            let _ = told(mut session, description(1), 0)
+            let call = Call { session, gateway: mls.KeyPair.random()? }
+            let sender = mls.test_sender(call.gateway)
+            let _ = says(mut call, 25, sender, 0)
+            if is_known { let _ = told(mut call.session, r#"{"op":11,"d":{"user_ids":["2001"]}}"#, 0) }
+            let .Some(joining) = call.session.dave.joining else { fail mls.Error.NotMember }
+            let founder = mls.KeyPair.random()?
+            let group = mls.Group.create(be_bytes(600), founder, be_bytes(2001), mls.ExternalSender.from_bytes(sender)?)?
+            let at: u64 = 0
+            let commit = group.commit([group.read_proposal(mls.test_add(call.gateway, be_bytes(600), 0, joining.package), mut at)?], founder)?
+            let payload: Vec<u8> = [0, 0]
+            payload.push_bytes(commit.welcome ?? [])
+            let _ = says(mut call, 30, payload, 0)
+            assert is_established(call.session.dave) == is_known
+        }
+    }
+}
+
+/// What kinds of messages these are: the opcode of each.
+fn opcodes(actions: Vec<Action>) -> Vec<u64> fails { std.json.Bad } {
+    let out: Vec<u64> = []
+    for action in actions {
+        match action {
+            .SendText(message) => out.push(std.json.Cursor.new(message).field("op")?.as_u64()?),
+            .SendBinary(message) => out.push(message[0].to_u64()),
+            _ => (),
+        }
+    }
+    out
+}
+
+test "what the gateway has no more use for isn't sent again" {
+    provide { SeededRandom } {
+        let cases: Vec<(Session, Vec<u64>)> = []
+        let out: Vec<Action> = []
+        // That it talks, when it has stopped since: only the last word counts.
+        let call = in_call()?
+        for is_speaking in [true, false] { set_speaking(mut call.session, is_speaking, 0, mut out) }
+        cases.push((call.session, [5]))
+        // Ready for a transition that has run.
+        let call = in_call()?
+        for op in [21u8, 22] { let _ = told(mut call.session, transition(op, 6, 1), 0) }
+        cases.push((call.session, []))
+        // A commit to a proposal that the gateway took back, or for the group of a sender it has replaced.
+        for is_replaced in [false, true] {
+            let call = Call { session: selected()?, gateway: mls.KeyPair.random()? }
+            let _ = told(mut call.session, description(1), 0)
+            let _ = says(mut call, 25, mls.test_sender(call.gateway), 0)
+            propose_user(mut call, 2001, 0, 0)?
+            if is_replaced { let _ = says(mut call, 25, mls.test_sender(mls.KeyPair.random()?), 0) } else {
+                let ids: Vec<u8> = [32]
+                ids.push_bytes(call.session.dave.proposals[0].id)
+                let payload: Vec<u8> = [1, 33]
+                payload.push_bytes(ids)
+                let _ = says(mut call, 27, payload, 0)
+            }
+            // The key package is still to be answered.
+            cases.push((call.session, [26]))
+        }
+        // A refusal of the epoch before, and everything about keys once the call goes on in the clear.
+        let call = in_call()?
+        let _ = says(mut call, 30, [0, 9, 1, 2, 3], 0)
+        let _ = told(mut call.session, r#"{"op":24,"d":{"epoch":1,"protocol_version":1}}"#, 0)
+        cases.push((call.session, [26]))
+        let session = selected(allow_unencrypted: true)?
+        let _ = told(mut session, description(1), 0)
+        for op in [21u8, 22] { let _ = told(mut session, transition(op, 4, 0), 0) }
+        cases.push((session, []))
+
+        for (session, expected) in move cases {
+            drop_connection(mut session, 0)
+            socket_opened(mut session, 10, mut out)
+            let _ = told(mut session, RESUMED, 10)
+            assert opcodes(told(mut session, ANSWERED, 20))? == expected
+        }
+    }
+}

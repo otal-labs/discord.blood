@@ -28,6 +28,33 @@ test "all members come once each, over several pages" {
     }
 }
 
+/// Bans of the users 1 to 1500, and the audit log's entries 1000 to 1 about kicks.
+priv layer BansAndLog: discord.Rest {
+    fn execute(request: Request) -> Response fails { discord.Error } {
+        let limit = number_after(request.path, "limit=")
+        let body = if request.path.contains("/bans") {
+            let after = number_after(request.path, "after=")
+            let bans = ["{\"user\":{\"id\":\"$id\"}}" for id in after + 1..std.num.min(after + limit, 1500) + 1]
+            "[${std.text.join(bans, ",")}]"
+        } else {
+            let before = number_after(request.path, "before=")
+            let newest = if before == 0 { 1000 } else { before - 1 }
+            let entries = ["{\"id\":\"${newest - i}\"}" for i in 0..limit if request.path.contains("action_type=20")]
+            "{\"audit_log_entries\":[${std.text.join(entries, ",")}]}"
+        }
+        Response { status: 200, body: std.bytes.of_str(body) }
+    }
+}
+
+test "bans and the audit log go on where the last page ended" {
+    provide { BansAndLog } {
+        let bans = all_bans(discord.Snowflake.new(1))?
+        assert [ban.user.id.value for ban in bans] == [id for id in 1..1501u64]
+        let entries = recent_audit_log(discord.Snowflake.new(1), 150, .Some(.MemberKick))?
+        assert [entry.id.value for entry in entries] == [1000 - i for i in 0..150u64]
+    }
+}
+
 test "history stops at the maximum, and at the start of the channel" {
     provide { discord.Rest.Stub } {
         discord.RestStub.reply("GET /channels/{channel_id}/messages", 200, "[{\"id\":\"9\"},{\"id\":\"8\"}]")

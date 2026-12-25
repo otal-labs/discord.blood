@@ -13,6 +13,15 @@ priv struct FakeGateway {
     session: Option<str> = .None,
     sessions: u64 = 0,
     last_beat: u64 = 0,
+    opened_at: u64 = 0,
+    /// Discord has named the resume URL, and nothing has shown yet that it can't be reached.
+    is_resume_url_good: bool = false,
+    /// The last connection got ready and had a heartbeat answered, or nothing has gone wrong yet.
+    is_healthy: bool = true,
+    /// When the shard lost its connection or couldn't get one, and whether all was well until then.
+    lost: Option<(u64, bool)> = .None,
+    /// Op 9 came, which says itself how long to wait.
+    is_told_off: bool = false,
     sent: Vec<u64> = [],
     refused: bool = false,
 }
@@ -31,11 +40,19 @@ priv fn obey(mut g: FakeGateway, mut s: Session, mut t: std.Tape) -> str fails {
             .Connect { url } => {
                 if g.connected { return "connects twice" }
                 if g.refused { return "connects after a refusal" }
+                if g.lost is .Some((at, was_healthy)) {
+                    if was_healthy && g.now > at { return "waits though all was well" }
+                    if !was_healthy && g.now == at { return "hammers a gateway that's down" }
+                }
+                g.lost = .None
+                if g.is_resume_url_good && g.session.is_some() && !url.starts_with("wss://resume") { return "forgets the resume URL" }
                 if t.pick(4) == 3 {
+                    if g.session.is_some() { g.is_resume_url_good = false }
+                    note_loss(mut g)
                     s.closed(.None, g.now)
                     continue
                 }
-                g = FakeGateway { connected: true, greeted: false, authenticated: false, slot: .None, last_beat: g.now, sent: [], ..g }
+                g = FakeGateway { connected: true, greeted: false, authenticated: false, slot: .None, last_beat: g.now, opened_at: g.now, sent: [], ..g }
                 s.opened(g.now)
             },
             .Send { text } => {
@@ -68,6 +85,8 @@ priv fn obey(mut g: FakeGateway, mut s: Session, mut t: std.Tape) -> str fails {
                 if !g.connected { return "closes twice" }
                 if code == 1000 || code == 1001 { return "ends a session it may resume" }
                 g.connected = false
+                if !g.is_told_off { g.is_healthy = false }
+                g.is_told_off = false
             },
             .ReserveIdentify => {
                 g.slot = .Some(g.now + t.pick(90_000))
@@ -75,6 +94,7 @@ priv fn obey(mut g: FakeGateway, mut s: Session, mut t: std.Tape) -> str fails {
             },
             .Wait { until } => {
                 if until <= g.now { return "waits for the past" }
+                if g.connected && !g.greeted && until > g.opened_at + 60_000 { return "waits for a Hello that never comes" }
                 if g.greeted && g.connected && until > g.last_beat + 41_250 { return "plans a late heartbeat" }
                 return ""
             },
@@ -83,6 +103,11 @@ priv fn obey(mut g: FakeGateway, mut s: Session, mut t: std.Tape) -> str fails {
         }
     }
     "never waits"
+}
+
+priv fn note_loss(mut g: FakeGateway) {
+    g.lost = .Some((g.now, g.is_healthy))
+    g.is_healthy = false
 }
 
 /// Lets up to `ms` go by, but wakes the shard when it asked for it. Only right after `obey`: it drops other steps.
@@ -114,24 +139,37 @@ priv fn behave(mut g: FakeGateway, mut s: Session) {
             g.seq = 0
             let id = "session-${g.sessions}"
             g.session = .Some(id.clone())
+            g.is_resume_url_good = true
             dispatch(mut g, mut s, "READY", "{\"session_id\":\"$id\",\"resume_gateway_url\":\"wss://resume.example.com\"}")
         }
     } else {
         say(mut g, mut s, ACK)
+        if s.is_ready() { g.is_healthy = true }
     }
 }
 
 priv fn misbehave(mut g: FakeGateway, mut s: Session, mut t: std.Tape) {
     if !g.connected { return }
-    match t.pick(8) {
-        0 => say(mut g, mut s, "{\"op\":7,\"d\":null}"),
+    let late = "{\"t\":\"TYPING_START\",\"s\":${g.seq + 1},\"op\":0,\"d\":{}}"
+    match t.pick(9) {
+        0 => {
+            note_loss(mut g)
+            say(mut g, mut s, "{\"op\":7,\"d\":null}")
+            // Comes again with the resume, so it mustn't count.
+            say(mut g, mut s, late)
+        },
         1 => {
             g.session = .None
+            g.is_told_off = true
             say(mut g, mut s, "{\"op\":9,\"d\":false}")
         },
-        2 => say(mut g, mut s, "{\"op\":9,\"d\":true}"),
+        2 => {
+            g.is_told_off = true
+            say(mut g, mut s, "{\"op\":9,\"d\":true}")
+        },
         3 => {
             g.connected = false
+            note_loss(mut g)
             s.closed(.None, g.now)
         },
         4 => {
@@ -139,10 +177,16 @@ priv fn misbehave(mut g: FakeGateway, mut s: Session, mut t: std.Tape) {
             if code == 4003 || code == 4007 || code == 4009 { g.session = .None }
             g.refused = code == 4004 || code >= 4010
             g.connected = false
+            note_loss(mut g)
             s.closed(.Some(code.to_u16()), g.now)
         },
         5 => say(mut g, mut s, "{\"op\":1,\"d\":null}"),
         6 => say(mut g, mut s, "{\"op\":99}"),
+        // Cut off, so it hasn't arrived. After several of these the shard gives the session up, which has a test of its own.
+        7 => if g.is_healthy {
+            note_loss(mut g)
+            say(mut g, mut s, late[..late.len() - 2].clone())
+        },
         _ => if g.greeted { say(mut g, mut s, HELLO) },
     }
 }

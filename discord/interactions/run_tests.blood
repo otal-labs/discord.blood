@@ -154,14 +154,18 @@ test "waiting handlers get their clicks and the bot stops, however many events a
 
 @timeout(ms: 30000)
 test "what nobody takes before the bot stops is refused, and the log says so" {
-    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, discord.LogToStderr, discord.Bot.Live } {
-        Queue.open(1, 2)
+    let config = discord.Config { queued_events: 2, ..bot_config(1) }
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, discord.LogToStderr, discord.Bot.Live, std.tasks.PoolTasks, discord.Settings.Of(move config) } {
+        let _ = count_threads(1)?
         assert Queue.push(discord.testing.message("1")) && Queue.push(discord.testing.message("2"))
         assert !Queue.push(discord.testing.message("3"))
         assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("1 events were refused")
         Queue.end()
         assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("3 events were refused")
         assert Queue.next().is_none() && !Queue.push(discord.testing.message("4"))
+        // A flood of them doesn't flood the log.
+        for _ in 0..1000 { let _ = Queue.push(discord.testing.message("5")) }
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.lines().len() < 15
     }
 }
 
@@ -200,6 +204,12 @@ test "a cooldown that has ended is forgotten" {
         assert c.take_turn("daily:$i", 10, i) == .Some(10)
     }
     assert c.until.len() < 20 && c.ends.len() < 20
+    // One that started again runs on, while what is left of its first time goes.
+    let again = Cooldowns {}
+    for key in ["a", "b", "c", "d"] { let _ = again.take_turn(key, 10, 0) }
+    assert again.take_turn("a", 100, 20).is_none()
+    for key in ["e", "f", "g"] { let _ = again.take_turn(key, 1000, 30) }
+    assert again.take_turn("a", 100, 40) == .Some(80)
 }
 
 /// Tells the scripted gateway when Discord was asked something.
@@ -295,6 +305,51 @@ test "a cache that the settings don't know of is refused, since its events would
         provide { Scripted([], .None, 0) } {
             let ended: Result<(), discord.Error> = try discord.run_with_cache<RunCommand>() { _ => .Ok(()) }
             assert ended is .Err(.CannotRun { .. })
+        }
+    }
+}
+
+/// Events with every ID that a filter for this kind can name: 1 is the guild, 2 the channel, 3 the message and 4 the user.
+priv fn events_with(kind: WatchKind, ids: [u64; 5]) -> Vec<discord.Event> {
+    let (guild, channel) = (discord.Snowflake.new(ids[1]), discord.Snowflake.new(ids[2]))
+    let (message, user) = (discord.Snowflake.new(ids[3]), discord.Snowflake.new(ids[4]))
+    let author = discord.User { id: user, ..std.Default.default() }
+    match kind {
+        .Click | .Modal => [.InteractionCreate(discord.Interaction {
+            type: if kind == .Click { .MessageComponent } else { .ModalSubmit },
+            guild_id: .Some(guild), channel_id: .Some(channel), user: .Some(author),
+            message: .Some(discord.Boxed.new(discord.Message { id: message, ..std.Default.default() })),
+        })],
+        .Message => [.MessageCreate(discord.Message { guild_id: .Some(guild), channel_id: channel, author, ..std.Default.default() })],
+        .Reaction => [.MessageReactionAdd(discord.MessageReactionAdd { guild_id: .Some(guild), channel_id: channel, message_id: message, user_id: user, ..std.Default.default() })],
+        .Voice => [
+            .VoiceStateUpdate(discord.VoiceState { guild_id: .Some(guild), user_id: user, ..std.Default.default() }),
+            .VoiceServerUpdate(discord.VoiceServerUpdate { guild_id: guild, token: "", endpoint: .None }),
+        ],
+    }
+}
+
+test "a wait gets only events that fit every part of its filter" {
+    let one = discord.Snowflake.new(1)
+    let two = discord.Snowflake.new(2)
+    let (three, four) = (discord.Snowflake.new(3), discord.Snowflake.new(4))
+    // Which IDs each kind of event has: guild, channel, message, user.
+    for (kind, has) in [
+        (WatchKind.Click, [true, true, true, true]), (.Modal, [true, true, true, true]), (.Message, [true, true, false, true]),
+        (.Reaction, [true, true, true, true]), (.Voice, [true, false, false, false]),
+    ] {
+        let filter = Filter {
+            kind, guild_id: .Some(one), channel_id: if has[1] { .Some(two) } else { .None },
+            message_id: if has[2] { .Some(three) } else { .None }, user_id: if has[3] { .Some(four) } else { .None },
+        }
+        for event in events_with(kind, [0, 1, 2, 3, 4]) {
+            assert fits(filter, event)
+            assert !fits(Filter { kind: if kind == .Click { .Modal } else { .Click }, ..filter.clone() }, event)
+        }
+        for i in 1..5u64 {
+            let ids: [u64; 5] = [0, 1, 2, 3, 4]
+            ids[i] = 9
+            for event in events_with(kind, ids) { assert fits(filter, event) == !has[i - 1] }
         }
     }
 }

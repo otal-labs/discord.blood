@@ -23,6 +23,11 @@ test "a custom ID from another version of the bot is none of these" {
     }
 }
 
-test "text over its limit is an error instead of a refused message" {
+test "text that Discord wouldn't take is an error instead of a refused message" {
+    // Discord counts characters, not bytes.
+    let (long, plain) = (std.text.join(["é" for _ in 0..100u64], ""), std.text.join(["a" for _ in 0..101u64], ""))
+    for (id, is_fine) in [("", false), ("a", true), (long.clone(), true), ("${long}a", false), (plain, false)] {
+        assert (try discord.CustomId.to_custom_id(id)).is_ok() == is_fine
+    }
     assert (try discord.CustomId.to_custom_id(Click.Tag { page: 1, name: "a text that is far too long" })).is_err()
 }

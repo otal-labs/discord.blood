@@ -175,7 +175,8 @@ test "a bot identifies, resumes after a dropped connection and fetches members, 
 }
 
 priv const READY_FRAME: str = "{\"t\":\"READY\",\"s\":1,\"op\":0,\"d\":{\"session_id\":\"abc\",\"resume_gateway_url\":\"ws://127.0.0.1\"}}"
-priv const FAST_HELLO: str = "{\"op\":10,\"d\":{\"heartbeat_interval\":100}}"
+/// Fast enough for a test, and slow enough for a busy machine to answer each heartbeat before the next.
+priv const FAST_HELLO: str = "{\"op\":10,\"d\":{\"heartbeat_interval\":300}}"
 
 /// An event of `guild` with the number `n`, and `padding` to make it large.
 priv fn typing_in(guild: u64, n: u64, seq: u64, padding: str) -> str {
@@ -240,6 +241,7 @@ test "a bot whose handlers are all stuck stops reading, delays no heartbeat, and
         let handlers_may_go = std.sync.WaitFlag.new()
         let next: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new(Vec.filled(FLOOD_GUILDS, 0u64))
         let handled: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+        let unwanted: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
         let goodbye = provide { discord.gateway.Client.Live(Config { events: EventSet.of([.TypingStart]), ..test_config(port) }) } {
             scope {
                 let gateway = fork {
@@ -247,7 +249,10 @@ test "a bot whose handlers are all stuck stops reading, delays no heartbeat, and
                     play_flood(listener, handlers_may_go) ?? "the gateway failed"
                 }
                 let _ = run() { event =>
-                    let .TypingStart(typing) = event else { return }
+                    let .TypingStart(typing) = event else {
+                        let _ = unwanted.fetch_add(1, .AcqRel)
+                        return
+                    }
                     let _ = handlers_may_go.wait_timeout(20_000_000_000)
                     let guild = if typing.guild_id is .Some(id) { id.value } else { 0 }
                     // Counts only what comes in its turn.
@@ -260,6 +265,8 @@ test "a bot whose handlers are all stuck stops reading, delays no heartbeat, and
         let in_turn: u64 = 0
         for n in next.into_inner() { in_turn += n }
         assert goodbye == "close 1000" && in_turn == FLOOD
+        // The gateway sent a Ready too, which the bot didn't ask for.
+        assert unwanted.load(.Acquire) == 0
     }
 }
 
@@ -359,22 +366,23 @@ test "a presence that waits gives way to a newer one, and holds up no other comm
     }
 }
 
-/// Answers every heartbeat. Shard 0 gets ready, and after a few heartbeats an event. Shard 1 never gets ready. Returns
-/// how the bot left.
-priv fn play_one_of_two(listener: std.os.Fd) -> str
+/// Gets shard 0 ready, answers a heartbeat, and sends it an event once a command waits for shard 1, which never gets
+/// ready. Returns how the bot left.
+priv fn play_one_of_two(listener: std.os.Fd, other_is_there: std.sync.WaitFlag, command_waits: std.sync.WaitFlag) -> str
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
-    let peer = welcome(listener, .None, FAST_HELLO)?
+    let peer = welcome(listener, .None)?
     defer peer.leave()
-    let is_first = peer.hear()?.contains("\"shard\":[0,2]")
-    if is_first { peer.say("{\"t\":\"READY\",\"s\":1,\"op\":0,\"d\":{\"session_id\":\"abc\",\"resume_gateway_url\":\"ws://127.0.0.1\"}}")? }
-    let beats: u64 = 0
-    loop {
-        let text = peer.hear_any()?
-        if !text.starts_with("{\"op\":1,") { return text }
-        peer.say(ACK)?
-        beats += 1
-        if is_first && beats == 5 { peer.say("{\"t\":\"TYPING_START\",\"s\":2,\"op\":0,\"d\":{\"guild_id\":\"0\"}}")? }
+    if !peer.hear()?.contains("\"shard\":[0,2]") {
+        other_is_there.notify_all()
+        return peer.hear()?
     }
+    peer.say("{\"op\":1,\"d\":null}")?
+    while !peer.hear_any()?.starts_with("{\"op\":1,") {}
+    peer.say(ACK)?
+    peer.say(READY_FRAME)?
+    let _ = (other_is_there.wait_timeout(10_000_000_000), command_waits.wait_timeout(10_000_000_000))
+    peer.say(typing_in(0, 0, 2, ""))?
+    peer.hear()?
 }
 
 @timeout(ms: 20000)
@@ -390,21 +398,71 @@ test "a command that waits for one shard doesn't stop another from reading" {
             token: "made-up-token", intents: Intents.none(), url: "ws://127.0.0.1:$port", allow_insecure: true, compression: .None, workers: 1,
             shard_count: 2, limits: SessionLimits { max_concurrency: 2 }, stop_on_signal: false,
         }
+        let has_latency: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+        let (other_is_there, command_waits) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
         scope {
-            let one = fork { play_one_of_two(listener) ?? "the gateway failed" }
-            let other = fork { play_one_of_two(listener) ?? "the gateway failed" }
+            let one = fork { play_one_of_two(listener, other_is_there, command_waits) ?? "the gateway failed" }
+            let other = fork { play_one_of_two(listener, other_is_there, command_waits) ?? "the gateway failed" }
             provide { discord.gateway.Client.Live(move config) } {
                 let _ = run() { event =>
                     match event {
-                        .Ready(_) => discord.gateway.Client.send(.RequestChannelInfo { guild_id: discord.Snowflake.new(1 << 22) }) ?? (),
-                        .TypingStart(_) => discord.gateway.Client.stop(false),
+                        .Ready(_) => {
+                            discord.gateway.Client.send(.RequestChannelInfo { guild_id: discord.Snowflake.new(1 << 22) }) ?? ()
+                            command_waits.notify_all()
+                        },
+                        .TypingStart(_) => {
+                            has_latency.store(discord.gateway.Client.latency(0).is_some(), .Release)
+                            discord.gateway.Client.stop(false)
+                        },
                         _ => (),
                     }
                 } ?? []
             }
-            // A shard that has stopped reading would close with 4000, for want of an answer to its heartbeats.
+            // A shard that has stopped reading would never get the event that ends this.
             let goodbyes = [one.join_ok(), other.join_ok()]
-            assert goodbyes == ["close 1000", "close 1000"]
+            assert goodbyes == ["close 1000", "close 1000"] && has_latency.load(.Acquire)
+        }
+    }
+}
+
+/// Refuses shard 0 once the other one is ready, which hears how the bot leaves.
+priv fn play_refusal(listener: std.os.Fd, other_is_ready: std.sync.WaitFlag) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    let peer = welcome(listener, .None)?
+    defer peer.leave()
+    if peer.hear()?.contains("\"shard\":[0,2]") {
+        let _ = other_is_ready.wait_timeout(10_000_000_000)
+        let refusal = std.bytes.Bytes.new()
+        // 4014: an intent that isn't switched on.
+        http.ws_encode_frame_into(mut refusal, true, http.WS_OPCODE_CLOSE, [15u8, 174], .None)
+        peer.sock.write_all(refusal, std.sys.Clock.now() + PEER_TIMEOUT_NS)?
+        return "refused"
+    }
+    peer.say(READY_FRAME)?
+    other_is_ready.notify_all()
+    peer.hear()?
+}
+
+@timeout(ms: 20000)
+test "a shard that Discord refuses ends the whole bot, which says why" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let other_is_ready = std.sync.WaitFlag.new()
+        scope {
+            let one = fork { play_refusal(listener, other_is_ready) ?? "the gateway failed" }
+            let other = fork { play_refusal(listener, other_is_ready) ?? "the gateway failed" }
+            provide { discord.gateway.Client.Live(Config { shard_count: 2, limits: SessionLimits { max_concurrency: 2 }, ..test_config(port) }) } {
+                let why: Option<Refusal> = try { let _ = run({ _ => () })?; .None } catch {
+                    RunError.Refused(why) => .Some(why),
+                    RunError.NoShards | RunError.TooManyShards { .. } | RunError.OutOfDescriptors | std.sys.IoError { .. } => .None,
+                }
+                assert why == .Some(.DisallowedIntents)
+            }
+            let goodbyes = [one.join_ok(), other.join_ok()]
+            goodbyes.sort()
+            assert goodbyes == ["close 1000", "refused"]
         }
     }
 }
@@ -477,35 +535,40 @@ test "a guild with a stuck handler holds back no other guild" {
     }
 }
 
-priv fn play_new_session(listener: std.os.Fd) -> str
+/// Says so once the shard has read the guild after its Ready.
+priv fn play_new_session(listener: std.os.Fd, guild_is_read: std.sync.WaitFlag) -> str
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, .None)?
     defer peer.leave()
     let _ = peer.hear()?
     peer.say(READY_FRAME)?
     peer.say("{\"t\":\"GUILD_CREATE\",\"s\":2,\"op\":0,\"d\":{\"id\":\"2\"}}")?
+    // The heartbeat it asks for names the last event that was read.
+    peer.say("{\"op\":1,\"d\":null}")?
+    while peer.hear_any()? != "{\"op\":1,\"d\":2}" {}
+    guild_is_read.notify_all()
     peer.hear()?
 }
 
 @timeout(ms: 20000)
-test "nothing of a new session is handled before its Ready" {
+test "nothing of a new session is handled before its Ready, and what waited for it still is if the bot stops" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        let guild_came = std.sync.WaitFlag.new()
+        let (guild_came, guild_is_read) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
         let overtook: std.sync.Atomic<u64> = std.sync.Atomic.new(2u64)
         scope {
-            let gateway = fork { play_new_session(listener) ?? "" }
+            let gateway = fork { play_new_session(listener, guild_is_read) ?? "" }
             provide { discord.gateway.Client.Live(test_config(port)) } {
                 let _ = run() { event =>
                     match event {
-                        // Long enough for the other worker to get the guild, if anything lets it.
-                        .Ready(_) => overtook.store(if guild_came.wait_timeout(300_000_000) { 1 } else { 0 }, .Release),
-                        .GuildCreate(_) => {
-                            guild_came.notify_all()
+                        .Ready(_) => {
+                            let _ = guild_is_read.wait_timeout(10_000_000_000)
+                            overtook.store(if guild_came.is_set() { 1 } else { 0 }, .Release)
                             discord.gateway.Client.stop(false)
                         },
+                        .GuildCreate(_) => guild_came.notify_all(),
                         _ => (),
                     }
                 } ?? []
@@ -537,11 +600,12 @@ test "the time for an answer about members starts when the request is sent" {
     provide { std.sys.Clock.Test, std.sys.Poll.Test, std.tasks.PoolTasks } {
         let fleet = new_fleet(Config { token: "made-up-token", intents: Intents.none(), workers: 1 })
         defer drop_fleet(move fleet)
-        fleet.shared.with { mut s => s.waits.push(MembersWait { nonce: "m0" }) }
+        fleet.shared.with { mut s => for nonce in ["m0", "m1"] { s.waits.push(MembersWait { nonce: nonce.clone() }) } }
         queue_command(fleet, .RequestMembers(MemberQuery { guild_id: discord.Snowflake.new(9), nonce: "m0" }))?
         assert !fleet.shared.with { mut s => s.waits[0].is_sent }
         let _ = pop_command(fleet, 0, ready_session(0), 0)
-        assert fleet.shared.with { mut s => s.waits[0].is_sent }
+        // The other one's request is still to come.
+        assert fleet.shared.with { mut s => s.waits[0].is_sent && !s.waits[1].is_sent }
     }
 }
 
@@ -610,7 +674,13 @@ priv fn play_until(listener: std.os.Fd, stage: StuckAt, is_there: std.sync.WaitF
     // Opcode 99 means nothing, so with it no Hello has come.
     let peer = welcome(listener, .None, if stage == .Hello { "{\"op\":99}" } else { HELLO })?
     defer peer.leave()
-    if stage == .Identify || stage == .Resume { let _ = peer.hear()? }
+    if stage == .Hello {
+        // Without a Hello the bot says nothing by itself, but it answers a ping once its side is open too.
+        let ping = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut ping, true, http.WS_OPCODE_PING, b"there?", .None)
+        peer.sock.write_all(ping, std.sys.Clock.now() + PEER_TIMEOUT_NS)?
+        while peer.hear_any()? != "there?" {}
+    } else { let _ = peer.hear()? }
     is_there.notify_all()
     peer.hear()?
 }
@@ -665,13 +735,13 @@ priv fn play_resumed_shard(listener: std.os.Fd) -> str
 }
 
 @timeout(ms: 20000)
-test "16 shards resume at once, each its own session, and wait for no identify slot" {
+test "the second half of 32 shards resumes at once, each its own session, and waits for no identify slot" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        let saved = [SavedSession { shard: n, id: "s$n", resume_url: "ws://127.0.0.1:$port", seq: n * 10 } for n in 0..MANY_SHARDS]
-        let config = Config { shard_count: MANY_SHARDS, compression: .Zstd, sessions: saved.clone(), ..test_config(port) }
+        let saved = [SavedSession { shard: n, id: "s$n", resume_url: "ws://127.0.0.1:$port", seq: n * 10 } for n in MANY_SHARDS..MANY_SHARDS * 2]
+        let config = Config { shard_count: MANY_SHARDS * 2, first_shard: MANY_SHARDS, compression: .Zstd, sessions: saved.clone(), ..test_config(port) }
         let handled: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
         scope {
             let peers = Vec.new_linear<std.tasks.Task<str, std.tasks.NoError>>()

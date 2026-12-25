@@ -1,7 +1,12 @@
 namespace discord.cache
 
+priv fn event_of(name: str, data: str) -> discord.Event fails { std.json.Bad } {
+    discord.Event.decode(discord.gateway.Envelope.parse("{\"t\":\"$name\",\"s\":1,\"op\":0,\"d\":$data}")?)?
+}
+
+/// Brings an event as `discord.run_with_cache` does: only if the cache has asked for its kind.
 priv fn feed(name: str, data: str) needs { Cache } fails { std.json.Bad } {
-    Cache.update(discord.Event.decode(discord.gateway.Envelope.parse("{\"t\":\"$name\",\"s\":1,\"op\":0,\"d\":$data}")?)?)
+    if Cache.config().events().contains(discord.gateway.EventKind.from_name(name)) { Cache.update(event_of(name, data)?) }
 }
 
 priv const ACME: str = r#"{"id":"1","name":"Acme","owner_id":"100","member_count":3,"roles":[{"id":"1","name":"@everyone","permissions":"1024"},{"id":"10","name":"Red","permissions":"2048"}],"emojis":[{"id":"30","name":"wave"}],"channels":[{"id":"5","type":0,"name":"general","guild_id":"1","permission_overwrites":[]},{"id":"6","type":2,"name":"Lounge","guild_id":"1"}],"threads":[{"id":"7","type":11,"name":"plans","guild_id":"1","parent_id":"5"}],"members":[{"user":{"id":"100","username":"alice"},"roles":["10"],"deaf":true},{"user":{"id":"101","username":"bob"},"roles":[]}],"voice_states":[{"user_id":"101","channel_id":"6","session_id":"x"}]}"#
@@ -17,6 +22,10 @@ test "an outage keeps the guild, and leaving it drops everything that was only t
         feed("GUILD_DELETE", r#"{"id":"1","unavailable":true}"#)?
         assert Cache.guild(GUILD) is .Some(g) && !g.available && g.name == "Acme"
         assert Cache.member(GUILD, ALICE).is_some()
+        // Discord says it in both ways.
+        feed("GUILD_CREATE", ACME)?
+        feed("GUILD_CREATE", r#"{"id":"1","unavailable":true}"#)?
+        assert Cache.guild(GUILD) is .Some(g) && !g.available && g.name == "Acme"
         feed("GUILD_CREATE", ACME)?
         assert Cache.guild(GUILD) is .Some(g) && g.available
 
@@ -84,6 +93,8 @@ test "a member update keeps what it doesn't mention" {
         feed("GUILD_MEMBER_UPDATE", r#"{"guild_id":"1","user":{"id":"100","username":"alice2"},"roles":[],"nick":"Al"}"#)?
         assert Cache.member(GUILD, ALICE) is .Some(m) && m.deaf && m.roles.is_empty() && m.nick == .Some("Al")
         assert Cache.user(ALICE) is .Some(u) && u.username == "alice2"
+        feed("USER_UPDATE", r#"{"id":"100","username":"alice3"}"#)?
+        assert Cache.user(ALICE) is .Some(u) && u.username == "alice3"
         feed("GUILD_UPDATE", r#"{"id":"1","name":"Acme Ltd","owner_id":"101","roles":[{"id":"1"}],"emojis":[]}"#)?
         assert Cache.guild(GUILD) is .Some(g) && g.name == "Acme Ltd" && g.member_count == 3
         assert Cache.members(GUILD).len() == 2 && Cache.roles(GUILD).len() == 1 && Cache.emojis(GUILD).is_empty()
@@ -141,6 +152,8 @@ test "permissions come from the cached roles, overwrites, parent channel and tim
         assert Cache.permissions(GUILD, ALICE, .Some(GENERAL)) == .Some(NONE) && Cache.permissions(GUILD, ALICE, .Some(PLANS)) == .Some(NONE)
         feed("GUILD_MEMBER_UPDATE", r#"{"guild_id":"1","user":{"id":"100"},"roles":["10"],"communication_disabled_until":"2200-01-01T00:00:00+00:00"}"#)?
         assert Cache.permissions(GUILD, ALICE, .None) == .Some(VIEW)
+        feed("GUILD_MEMBER_UPDATE", r#"{"guild_id":"1","user":{"id":"100"},"roles":["10"],"communication_disabled_until":"1960-01-01T00:00:00+00:00"}"#)?
+        assert Cache.permissions(GUILD, ALICE, .None) == .Some(VIEW.union(SEND))
         // The bot can't see this one, so its overwrites say nothing.
         feed("CHANNEL_UPDATE", r#"{"id":"5","type":0,"name":"___hidden___","guild_id":"1","flags":131072,"permission_overwrites":[{"id":"1","type":0,"allow":"0","deny":"1024"}]}"#)?
         assert Cache.permissions(GUILD, ALICE, .Some(GENERAL)).is_none()
@@ -158,10 +171,10 @@ test "a media channel is a channel, although Discord's own file doesn't know it"
 
 test "a kind that's switched off is never stored" {
     provide { std.sys.Clock.Test, Cache.Memory(Config { channels: false, roles: false, members: false, voice_states: false, emojis: false }) } {
-        feed("GUILD_CREATE", ACME)?
-        feed("GUILD_ROLE_CREATE", r#"{"guild_id":"1","role":{"id":"12"}}"#)?
-        feed("GUILD_MEMBER_ADD", r#"{"guild_id":"1","user":{"id":"102"},"roles":[]}"#)?
-        feed("CHANNEL_CREATE", r#"{"id":"9","type":0,"guild_id":"1"}"#)?
+        Cache.update(event_of("GUILD_CREATE", ACME)?)
+        Cache.update(event_of("GUILD_ROLE_CREATE", r#"{"guild_id":"1","role":{"id":"12"}}"#)?)
+        Cache.update(event_of("GUILD_MEMBER_ADD", r#"{"guild_id":"1","user":{"id":"102"},"roles":[]}"#)?)
+        Cache.update(event_of("CHANNEL_CREATE", r#"{"id":"9","type":0,"guild_id":"1"}"#)?)
         assert Cache.guild(GUILD) is .Some(g) && g.member_count == 4
         assert Cache.channels(GUILD).is_empty() && Cache.roles(GUILD).is_empty() && Cache.members(GUILD).is_empty()
         assert Cache.voice_states(GUILD).is_empty() && Cache.emojis(GUILD).is_empty() && Cache.user(ALICE).is_none()
@@ -170,8 +183,8 @@ test "a kind that's switched off is never stored" {
 
 test "a member count at its edge stays there" {
     provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
-        feed("GUILD_CREATE", r#"{"id":"1","member_count":9223372036854775807}"#)?
-        feed("GUILD_MEMBER_ADD", r#"{"guild_id":"1","user":{"id":"5"}}"#)?
+        Cache.update(event_of("GUILD_CREATE", r#"{"id":"1","member_count":9223372036854775807}"#)?)
+        Cache.update(event_of("GUILD_MEMBER_ADD", r#"{"guild_id":"1","user":{"id":"5"}}"#)?)
         assert Cache.guild(GUILD) is .Some(g) && g.member_count == std.i64.MAX
     }
 }

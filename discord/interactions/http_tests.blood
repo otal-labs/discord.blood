@@ -20,7 +20,7 @@ test "only a fresh request with Discord's signature is taken" {
 
             assert http.call(.Post, "/interactions", "", ping).status == 401
             assert http.call(.Post, "/interactions", headers(now, ping), "{\"type\":2}").status == 401
-            assert http.call(.Post, "/interactions", headers(now - 301, ping), ping).status == 401
+            for wrong_clock in [now - 301, now + 301] { assert http.call(.Post, "/interactions", headers(wrong_clock, ping), ping).status == 401 }
             assert http.call(.Post, "/interactions", headers(now, "x"), "x").status == 400
             assert http.call(.Get, "/interactions").status == 405
         }
@@ -40,12 +40,15 @@ test "what a request had that doesn't fit is logged by name, not by content" {
     }
 }
 
-test "a command and a webhook event reach the handlers as from the gateway" {
+test "a command and a webhook event reach the handlers as from the gateway, or Discord hears that they didn't" {
     let key = std.crypto.ed25519_public(SEED)
     provide { discord.Bot.Live, std.Log.Null, std.sys.Clock.Test } {
         provide { discord.interactions.Endpoint(std.enc.hex_str(key)) } {
             let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
             let command = r#"{"type":2,"id":"1","token":"made-up-token","data":{"name":"ping","type":1}}"#
+            Queue.open(1, 0)
+            assert http.call(.Post, "/interactions", headers(now, command), command).status == 503
+            Queue.open(9, 10)
             let accepted = http.call(.Post, "/interactions", headers(now, command), command)
             assert accepted.status == 202 && accepted.body.is_empty()
             assert Queue.next() is .Some(.InteractionCreate(_))

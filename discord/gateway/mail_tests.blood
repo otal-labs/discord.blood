@@ -101,6 +101,8 @@ test "only a guild with much that has waited long loses it, and goes on with the
     assert give_back(mut m, move stuck) == .Due
     let rest = take_mail(mut m, 1)
     assert rest.ends.len() == 1 && std.bytes.load_u64_le(message_of(rest, 0), 0) == 7
+    // Its memory isn't kept for the next flood.
+    assert m.spare.all { batch => batch.text.cap() <= MAX_SPARE_BYTES }
     assert take_mail(mut m, 2).ends.len() == 1 && take_mail(mut m, 3).ends.len() == 1
 }
 
@@ -132,14 +134,125 @@ test "what a worker takes at once stays small, however much waits" {
 }
 
 test "when memory runs out, a guild that won't catch up makes room, and only without one the shards stop reading" {
-    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.tasks.PoolTasks, std.Log.Null } {
+    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.tasks.PoolTasks, std.sys.Stdio.Capture, discord.LogToStderr } {
         let fleet = new_fleet(test_config(1))
         defer drop_fleet(move fleet)
         let megabyte: Vec<u8> = Vec.filled(1_048_576, 0u8)
         for _ in 0..60 { let _ = post(fleet, 1, megabyte, 0) }
         for _ in 0..5 { let _ = post(fleet, 2, megabyte, 1) }
         assert is_overloaded(fleet, 0, HOPELESS_MS - 1)
+        // The answer about members may be behind all of it, so the shards read on for whoever waits for it.
+        let _ = fleet.waiting.fetch_add(1, .AcqRel)
+        assert !is_overloaded(fleet, 0, HOPELESS_MS - 1)
+        let _ = fleet.waiting.fetch_sub(1, .AcqRel)
         assert !is_overloaded(fleet, 0, HOPELESS_MS)
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("dropped 60 events of guild 1,")
         assert fleet.mail_bytes.load(.Acquire) == megabyte.len() * 5
+    }
+}
+
+priv fn drop_shard(move shard: Shard) needs { std.sys.Net, std.sys.Poll } {
+    drop_socket(mut shard)
+    let Shard { poll, socket, .. } = move shard
+    match move socket { .Some(old) => old.abort(), .None => () }
+    let _ = try std.sys.Poll.close(mut poll)
+}
+
+/// Everything the workers could handle at the same time now, handled.
+priv fn handle_all(fleet: Fleet) -> Vec<str> {
+    let handled: Vec<str> = []
+    let batches = [next_mail(fleet) ?? Batch {} for _ in 0..fleet.due.len()]
+    for batch in move batches {
+        for i in 0..batch.ends.len() { handled.push(std.text.from_utf8_lossy(message_of(batch, i))) }
+        batch.next = batch.ends.len()
+        return_mail(fleet, move batch)
+    }
+    handled
+}
+
+test "what comes after a Ready waits until it is handled, takes room meanwhile, and holds up nothing before it" {
+    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.sys.Net.Live, std.tasks.PoolTasks } {
+        let fleet = new_fleet(test_config(1))
+        defer drop_fleet(move fleet)
+        let .Some(poll) = fleet.pollers.with { mut p => std.mem.take(mut p[0]) } else { fail std.NotFound {} }
+        let shard = Shard { index: 0, id: 0, poll }
+        let ready_place = SHARD_PLACES
+        for (place, is_ready, text) in [(ready_place, true, "Ready 1"), (1u64, false, "guild a"), (ready_place, true, "Ready 2"), (2, false, "guild b")] {
+            deliver(fleet, mut shard, place, is_ready, text, 0)
+        }
+        assert fleet.mail_bytes.load(.Acquire) == 28
+        let rounds: Vec<Vec<str>> = []
+        for _ in 0..3 {
+            rounds.push(handle_all(fleet))
+            if shard.is_held && !is_mail_at(fleet, ready_place) { release(fleet, mut shard) }
+        }
+        assert rounds == [["Ready 1"], ["guild a", "Ready 2"], ["guild b"]] && fleet.mail_bytes.load(.Acquire) == 0
+        drop_shard(move shard)
+    }
+}
+
+test "a guild whose handler is stuck makes its shard pause once, not at every event" {
+    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.sys.Net.Live, std.tasks.PoolTasks } {
+        let fleet = new_fleet(test_config(1))
+        defer drop_fleet(move fleet)
+        let .Some(poll) = fleet.pollers.with { mut p => std.mem.take(mut p[0]) } else { fail std.NotFound {} }
+        let shard = Shard { index: 0, id: 0, poll }
+        let crowd = numbered(0, CROWDED_BYTES)
+        let paused: Vec<bool> = []
+        for _ in 0..3 {
+            let before = std.sys.Clock.now()
+            deliver(fleet, mut shard, 1, false, crowd, 0)
+            paused.push(std.sys.Clock.now() > before)
+        }
+        assert paused == [true, false, false]
+        drop_shard(move shard)
+    }
+}
+
+/// Three events of guild 1, and then one of guild 2.
+priv fn busy_fleet() -> Fleet needs { std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    let fleet = new_fleet(test_config(1))
+    for n in 0..3u64 { let _ = post(fleet, 1, typing_in(1, n, n, ""), 0) }
+    let _ = post(fleet, 2, typing_in(2, 0, 3, ""), 0)
+    fleet
+}
+
+/// A gateway with one worker, whose events have all come already.
+priv layer AllThere: Runner needs { std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    let fleet: Fleet = busy_fleet()
+    defer drop_fleet(move fleet)
+
+    fn shape() -> FleetShape { FleetShape { shards: 1, workers: 1, can_wait: true, on_signal: .None } }
+    fn run_shard(index: u64) {}
+    fn next_batch(_worker: u64) -> Option<Batch> { next_mail(fleet) }
+    fn recycle(move batch: Batch) { return_mail(fleet, move batch) }
+    fn others_wait() -> bool { fleet.due.len() > 0 }
+    fn end_events() { end_events(fleet) }
+    fn is_stopping() -> bool { false }
+    fn finish() -> Vec<SavedSession> fails { RunError } { [] }
+}
+
+/// `run` asks for it, but only a signal would use it.
+priv layer NoClient: discord.gateway.Client {
+    fn send(command: Command) fails { discord.Error } {}
+    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { discord.Error } { [] }
+    fn latency(shard: u64) -> Option<u64> { .None }
+    fn stop(keep_sessions: bool) {}
+}
+
+@timeout(ms: 20000)
+test "a guild with many events shares its worker with one that has a single event" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let order: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new(Vec.new<u64>())
+        provide { AllThere, NoClient } {
+            let _ = run() { event =>
+                let .TypingStart(typing) = event else { return }
+                // The first event alone takes longer than a turn.
+                let began = std.perf.now_ns()
+                while typing.timestamp == 0 && std.perf.now_ns() - began <= TURN_NS {}
+                order.with { mut o => o.push(if typing.guild_id is .Some(id) { id.value } else { 0 }) }
+            } ?? []
+        }
+        assert order.into_inner() == [1, 2, 1, 1]
     }
 }

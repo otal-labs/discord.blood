@@ -94,12 +94,17 @@ priv fn both(a: Call, b: Call, is_deferred: bool, order: Order) -> Outcome needs
     }
 }
 
+// A tape puts a test in the VM, where tasks are fibers and the clock moves only when all of them sleep. So two answers
+// always meet, on any machine.
 @timeout(ms: 60000)
-test "any two answers at the same time end as if one had come after the other" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+test "any two answers at the same time end as if one had come after the other" (seed: u64, mut _t: std.Tape) {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
         let calls = Call.values()
         let wrong: Vec<str> = []
-        for a in calls {
+        // The seeds share the work.
+        for i in 0..calls.len() {
+            if i % 8 != seed { continue }
+            let a = calls[i]
             for b in calls {
                 for is_deferred in [false, true] {
                     let allowed = [both(a, b, is_deferred, .First), both(a, b, is_deferred, .Last)]
@@ -112,11 +117,9 @@ test "any two answers at the same time end as if one had come after the other" {
     }
 }
 
-test "of two replies one is the answer and the other a follow-up" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        for is_deferred in [false, true] {
-            let got = both(.Reply, .Reply, is_deferred, .AtOnce)
-            assert got.a && got.b && got.screen.others.len() == 1 && got.screen.original != "" && got.screen.others[0] != got.screen.original
-        }
+test "of two replies one is the answer and the other a follow-up" (seed: u64, mut _t: std.Tape) {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let got = both(.Reply, .Reply, seed % 2 == 1, .AtOnce)
+        assert got.a && got.b && got.screen.others.len() == 1 && got.screen.original != "" && got.screen.others[0] != got.screen.original
     }
 }
