@@ -1,3 +1,4 @@
 * text=auto eol=lf
 *.blood linguist-detectable
 discord/model/generated/** linguist-generated
+discord/rest/generated/** linguist-generated

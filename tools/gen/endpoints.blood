@@ -1,0 +1,214 @@
+namespace gen
+
+/// Writes one function per operation of the spec, in a file per first part of the path.
+priv fn write_endpoints(mut g: Gen, spec: std.json.Value) -> Vec<Def> fails { Unsupported } {
+    let defs: Vec<Def> = []
+    for op in operations(spec) {
+        let name = text(op.2, "operationId")
+        if name.is_empty() { fail Unsupported { what: "an operation without a name at ${op.1}" } }
+        let file = op.1.split("/")[1].replace("-", "_")
+        let code = endpoint(mut g, spec, name, op.0, op.1, op.2)?
+        defs.push(Def { file, name, code })
+    }
+    defs
+}
+
+/// The spec's parameters of an operation, those of its path first.
+priv fn parameters(spec: std.json.Value, path: str, operation: std.json.Value, place: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if spec.get_view("paths") is .Some(paths) {
+        if paths.get_view(path) is .Some(shared) {
+            for parameter in items(shared, "parameters") { if text(parameter, "in") == place { out.push(parameter.clone()) } }
+        }
+    }
+    for parameter in items(operation, "parameters") { if text(parameter, "in") == place { out.push(parameter.clone()) } }
+    out
+}
+
+/// Names from the `discord` namespace need it in front, because these functions are in `discord.rest`.
+priv fn qualified(code: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..=code.len() {
+        let c = if i < code.len() { code.byte(i) } else { ' ' }
+        if (c | 0x20) >= 'a' && (c | 0x20) <= 'z' || c >= '0' && c <= '9' { continue }
+        let word = code[from..i].clone()
+        let is_std = word == "Vec" || word == "Map" || word == "Option"
+        if starts_upper(word) && !is_std { out.push("discord.") }
+        out.push(word)
+        if i < code.len() { out.push(code[i..i + 1]) }
+        from = i + 1
+    }
+    out
+}
+
+/// What an endpoint sends: the parameters for it, and the expression that makes the body.
+priv struct Sent { parameters: Vec<str> = [], body: str = "", files: bool = false, named_file: str = "" }
+
+priv fn sent_by(mut g: Gen, spec: std.json.Value, name: str, method: str, operation: std.json.Value) -> Sent fails { Unsupported } {
+    let sent = Sent {}
+    let .Some(schema) = body_schema(operation) else { return sent }
+    let owner = "${camel(name)}Request"
+    let place = Place { owner: owner.clone(), field: "", response: false, edit: method == "patch" }
+    let item = schema.get_view("items")
+    let is_inline_list = match item { .Some(item) => item.get_view("properties").is_some(), .None => false }
+
+    if find(operation, "requestBody content application/json").is_none() {
+        // A form of its own: the fields, then the files.
+        if has_json_field(schema) { sent.parameters.push("body: discord.$owner") }
+        let required = [field.as_str() ?? "" for field in items(schema, "required")]
+        sent.body = ".Form(form_parts(["
+        let files = ""
+        let .Some(properties) = schema.get_view("properties") else { fail Unsupported { what: "$name has a form without fields" } }
+        for field in keys(properties) {
+            let .Some(property) = properties.get_view(field) else { continue }
+            if text(property, "contentEncoding") == "binary" {
+                sent.parameters.push("$field: File")
+                files.push(".File { name: \"$field\", file: $field.clone() }, ")
+            } else {
+                let value = if required.contains(field) { ".Some(body.$field.clone())" } else { "body.$field.clone()" }
+                sent.body.push("(\"$field\", $value), ")
+            }
+        }
+        sent.body.push("], [$files]))")
+        return sent
+    }
+
+    let ty = if is_inline_list { "Vec<$owner>" }
+        else if schema.get_view("properties").is_some() { owner }
+        else { type_of(mut g, spec, schema, place)?.code }
+    sent.parameters.push("body: ${qualified(ty)}")
+    sent.body = ".Json(std.json.encode(body))"
+    if find(operation, "requestBody content multipart/form-data schema") is .Some(form) {
+        let form_text = form.encode()
+        if form_text.contains("\"files[0]\"") || takes_files(name) {
+            sent.files = true
+            sent.body = "json_with_files(body, options.files)"
+        }
+        if form_text.contains("\"target_users_file\"") {
+            sent.named_file = "target_users_file"
+            sent.body = "json_with_file(body, \"target_users_file\", options.target_users_file)"
+        }
+    }
+    sent
+}
+
+/// The type of an endpoint's answer, and the call that reads it.
+priv fn answer_of(mut g: Gen, spec: std.json.Value, operation: std.json.Value) -> (str, str) fails { Unsupported } {
+    let .Some(responses) = operation.get_view("responses") else { return ("", "") }
+    let code = ""
+    let list = false
+    let empty = responses.get_view("204").is_some()
+    for status in keys(responses) {
+        if !status.starts_with("2") { continue }
+        let .Some(content) = find(responses, "$status content") else { continue }
+        let kinds = keys(content)
+        if kinds.is_empty() { continue }
+        if kinds[0] == "text/csv" { return ("str", ".text()?") }
+        if kinds[0] != "application/json" { return ("Vec<u8>", ".body") }
+        let .Some(schema) = find(content, "application/json schema") else { continue }
+        // Where Discord also answers 202, it's a search that isn't ready.
+        if status == "202" { return ("Search<$code>", ".search()?") }
+        let ty = type_of(mut g, spec, schema, Place { owner: "Response", field: "", response: true })?
+        // It says so in words, not in JSON.
+        if ty.code == "str" { return ("str", ".text()?") }
+        code = qualified(ty.code)
+        list = ty.code.starts_with("Vec<")
+    }
+    if code.is_empty() { return ("", "") }
+    if empty { return ("Option<$code>", ".json_if_any()?") }
+    (code, if list { ".json_list()?" } else { ".json()?" })
+}
+
+priv fn endpoint(
+    mut g: Gen,
+    spec: std.json.Value,
+    name: str,
+    method: str,
+    path: str,
+    operation: std.json.Value,
+) -> str fails { Unsupported } {
+    let needed: Vec<str> = []
+    let filled = path.clone()
+    for parameter in parameters(spec, path, operation, "path") {
+        let label = text(parameter, "name")
+        let .Some(schema) = parameter.get_view("schema") else { continue }
+        let ty = type_of(mut g, spec, schema, Place { owner: name.clone(), field: "", response: false })?
+        needed.push("$label: ${qualified(ty.code)}")
+        filled = filled.replace("{$label}", if ty.code == "str" { "$${escaped($label)}" } else { "$${$label}" })
+    }
+
+    let options = ""
+    let query = ""
+    for parameter in parameters(spec, path, operation, "query") {
+        let label = text(parameter, "name")
+        // The spec repeats some path parameters here.
+        if path.contains("{$label}") { continue }
+        let .Some(schema) = parameter.get_view("schema") else { continue }
+        let ty = type_of(mut g, spec, schema, Place { owner: name.clone(), field: "", response: false })?
+        push_doc(mut options, "    ", text(parameter, "description"))
+        if parameter.get_view("required") is .Some(required) {
+            if required.as_bool() == .Some(true) {
+                needed.push("$label: ${qualified(ty.code)}")
+                query.push("    push_query(mut path, \"$label\", .Some($label.clone()))\n")
+                continue
+            }
+        }
+        if ty.code.starts_with("Vec<") {
+            options.push("    pub $label: ${qualified(ty.code)} = [],\n")
+            let push = if schema.get_view("oneOf").is_some() { "push_query_joined" } else { "push_query_each" }
+            query.push("    $push(mut path, \"$label\", options.$label)\n")
+        } else {
+            options.push("    pub $label: Option<${qualified(ty.code)}> = .None,\n")
+            query.push("    push_query(mut path, \"$label\", options.$label)\n")
+        }
+    }
+
+    let sent = sent_by(mut g, spec, name, method, operation)?
+    needed.append_move(sent.parameters.clone())
+    let reason = takes_reason(name)
+    if sent.named_file.len() > 0 { options.push("    pub ${sent.named_file}: Option<File> = .None,\n") }
+    let shared = if options.len() > 0 { "" }
+        else if reason && !sent.files { "Reason" }
+        else if sent.files && !reason { "Files" }
+        else { "" }
+    let code = ""
+    if shared.len() > 0 {
+        needed.push("options: $shared = $shared {}")
+    } else if options.len() > 0 || reason || sent.files {
+        if sent.files { options.push("    pub files: Vec<File> = [],\n") }
+        if reason { options.push("    /// What the audit log shows for it.\n    pub reason: Option<str> = .None,\n") }
+        let own = "${camel(name)}Options"
+        code.push("pub struct $own {\n$options}\n\n")
+        needed.push("options: $own = $own {}")
+    }
+
+    let route = "${method.upper()} $path"
+    let (answer, read) = answer_of(mut g, spec, operation)?
+    if text(operation, "description").len() > 0 {
+        push_doc(mut code, "", text(operation, "description"))
+        code.push("///\n")
+    }
+    code.push("/// `$route`\npub fn $name(")
+    let one_line = std.text.join(needed, ", ")
+    if one_line.len() + name.len() < 60 { code.push(one_line) } else {
+        code.push("\n")
+        for one in needed { code.push("    $one,\n") }
+    }
+    let result = if answer.is_empty() { "" } else { " -> $answer" }
+    code.push(")$result needs { discord.Rest } fails { discord.Error } {\n")
+
+    let fields = "method: .${camel(method)}, route: \"$route\", "
+    if query.is_empty() { fields.push("path: \"$filled\"") } else {
+        code.push("    let path = \"$filled\"\n$query")
+        fields.push("path")
+    }
+    if sent.body.len() > 0 { fields.push(", body: ${sent.body}") }
+    if reason { fields.push(", reason: options.reason.clone()") }
+    // Webhooks and interactions show who may use them with the token in their path.
+    if path.contains("_token}") { fields.push(", authorized: false") }
+    code.push("    let request = Request { $fields }\n")
+    if answer.is_empty() { code.push("    let _ = discord.Rest.execute(request)?\n}\n") }
+    else { code.push("    discord.Rest.execute(request)?$read\n}\n") }
+    code
+}

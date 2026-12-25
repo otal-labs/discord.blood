@@ -1,0 +1,122 @@
+/// The addresses of Discord's images.
+namespace discord.cdn
+
+priv const HOST: str = "https://cdn.discordapp.com"
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Format { Png, Jpeg, Webp, Avif, Gif }
+
+pub struct ImageOptions {
+    /// A GIF if the image is animated, and otherwise a PNG, unless this says something else.
+    pub format: Option<Format> = .None,
+    /// A power of two from 16 to 4096.
+    pub size: Option<u64> = .None,
+}
+
+/// The user's avatar, or the one Discord gives to those without.
+pub fn avatar(user: discord.User, options: ImageOptions = ImageOptions {}) -> str {
+    match user.avatar {
+        .Some(hash) => image("avatars/${user.id}/$hash", hash, options),
+        .None => default_avatar(user),
+    }
+}
+
+pub fn default_avatar(user: discord.User) -> str {
+    // Accounts that still have a discriminator use it, all others their ID.
+    let old = std.num.parse_u64(user.discriminator) ?? 0
+    let index = if old > 0 { old % 5 } else { (user.id.value >> 22) % 6 }
+    "$HOST/embed/avatars/$index.png"
+}
+
+pub fn user_banner(user_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("banners/$user_id/$hash", hash, options)
+}
+
+pub fn member_avatar(guild_id: discord.Snowflake, user_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("guilds/$guild_id/users/$user_id/avatars/$hash", hash, options)
+}
+
+pub fn member_banner(guild_id: discord.Snowflake, user_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("guilds/$guild_id/users/$user_id/banners/$hash", hash, options)
+}
+
+pub fn avatar_decoration(asset: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("avatar-decoration-presets/$asset", "", options)
+}
+
+pub fn guild_icon(guild_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("icons/$guild_id/$hash", hash, options)
+}
+
+pub fn guild_banner(guild_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("banners/$guild_id/$hash", hash, options)
+}
+
+pub fn guild_splash(guild_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("splashes/$guild_id/$hash", "", options)
+}
+
+pub fn guild_discovery_splash(guild_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("discovery-splashes/$guild_id/$hash", "", options)
+}
+
+pub fn guild_tag_badge(guild_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("guild-tag-badges/$guild_id/$hash", "", options)
+}
+
+pub fn role_icon(role_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("role-icons/$role_id/$hash", "", options)
+}
+
+pub fn scheduled_event_cover(event_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("guild-events/$event_id/$hash", "", options)
+}
+
+/// An application's icon or cover image.
+pub fn application_icon(application_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("app-icons/$application_id/$hash", "", options)
+}
+
+pub fn application_asset(application_id: discord.Snowflake, asset_id: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("app-assets/$application_id/$asset_id", "", options)
+}
+
+pub fn store_asset(application_id: discord.Snowflake, asset_id: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("app-assets/$application_id/store/$asset_id", "", options)
+}
+
+pub fn team_icon(team_id: discord.Snowflake, hash: str, options: ImageOptions = ImageOptions {}) -> str {
+    image("team-icons/$team_id/$hash", "", options)
+}
+
+/// A custom emoji. Discord recommends WebP, which also has the animated ones.
+pub fn emoji(emoji_id: discord.Snowflake, options: ImageOptions = ImageOptions { format: .Some(.Webp) }) -> str {
+    image("emojis/$emoji_id", "", options)
+}
+
+/// The picture of a sticker, or for a Lottie sticker its animation as JSON.
+pub fn sticker(sticker_id: discord.Snowflake, format: discord.StickerFormatTypes) -> str {
+    match format {
+        .Gif => "https://media.discordapp.net/stickers/$sticker_id.gif",
+        .Lottie => "$HOST/stickers/$sticker_id.json",
+        .Png | .Apng | .Unknown(_) => "$HOST/stickers/$sticker_id.png",
+    }
+}
+
+pub fn sticker_pack_banner(banner_asset_id: discord.Snowflake, options: ImageOptions = ImageOptions {}) -> str {
+    image("app-assets/710982414301790216/store/$banner_asset_id", "", options)
+}
+
+/// `hash` is empty for the kinds that are never animated.
+priv fn image(path: str, hash: str, options: ImageOptions) -> str {
+    let format = options.format ?? if hash.starts_with("a_") { .Gif } else { .Png }
+    let extension = match format { .Png => "png", .Jpeg => "jpg", .Webp => "webp", .Avif => "avif", .Gif => "gif" }
+    match options.size {
+        .Some(size) => "$HOST/$path.$extension?size=$size",
+        .None => "$HOST/$path.$extension",
+    }
+}
+
+/// An image as the text that fields such as `avatar`, `icon` and `image` take. `content_type` is `image/png`,
+/// `image/jpeg` or `image/gif`.
+pub fn image_data(content_type: str, data: [u8]) -> str { "data:$content_type;base64,${std.enc.base64_str(data, .Standard)}" }
