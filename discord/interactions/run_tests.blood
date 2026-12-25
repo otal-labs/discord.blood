@@ -28,9 +28,13 @@ priv layer Scripted(move script: Vec<discord.Event>, move again: Option<discord.
     fn finish() -> Vec<discord.gateway.SavedSession> fails { discord.gateway.RunError } { [] }
 }
 
-/// The event as the gateway sends it. The script holds only interactions.
+/// The event as the gateway sends it. Besides interactions, a script holds only `Unknown` ones with their JSON.
 priv fn batch_of(event: discord.Event) -> discord.gateway.Batch {
-    let (name, data) = if event is .InteractionCreate(interaction) { ("INTERACTION_CREATE", std.json.encode(interaction)) } else { ("RESUMED", "{}") }
+    let (name, data) = match event {
+        .InteractionCreate(interaction) => ("INTERACTION_CREATE", std.json.encode(interaction)),
+        .Unknown { name, data } => (name.clone(), data.text.clone()),
+        _ => ("RESUMED", "{}"),
+    }
     let batch = discord.gateway.Batch.new()
     batch.push("{\"t\":\"$name\",\"s\":1,\"op\":0,\"d\":$data}")
     batch
@@ -194,4 +198,98 @@ test "a cooldown that has ended is forgotten" {
         assert c.take_turn("daily:$i", 10, i) == .Some(10)
     }
     assert c.until.len() < 20 && c.ends.len() < 20
+}
+
+/// Tells the scripted gateway when Discord was asked something.
+priv shareable service Asked {
+    fn note()
+    fn wait() -> bool
+}
+
+priv layer AskedFlag: Asked {
+    let flag: std.sync.WaitFlag = std.sync.WaitFlag.new()
+
+    fn note() { flag.notify_all() }
+    fn wait() -> bool { flag.wait_timeout(10_000_000_000) }
+}
+
+/// Discord with a rate limit that lasts for an hour.
+priv layer Limited: http.App needs { Asked } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Post, "/interactions/{id}/{token}/callback", 1)? }
+    fn handle(mut req: http.Request) -> http.Response {
+        Asked.note()
+        http.Response.text(429, "{\"retry_after\":3600}")
+    }
+}
+
+/// Sends one command, and stops once Discord has been asked something.
+priv layer StopsWhenAsked: discord.gateway.Runner needs { Asked } {
+    let sent: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn shape() -> discord.gateway.FleetShape { discord.gateway.FleetShape { shards: 1, workers: 1, can_wait: true, on_signal: .None } }
+    fn run_shard(index: u64) {}
+    fn next_batch(worker: u64) -> Option<discord.gateway.Batch> {
+        if sent.fetch_add(1, .AcqRel) == 0 { return .Some(batch_of(discord.testing.command("go"))) }
+        let _ = Asked.wait()
+        .None
+    }
+    fn recycle(move batch: discord.gateway.Batch) {}
+    fn end_events() {}
+    fn is_stopping() -> bool { false }
+    fn finish() -> Vec<discord.gateway.SavedSession> fails { discord.gateway.RunError } { [] }
+}
+
+@timeout(ms: 20000)
+test "a bot that stops doesn't wait for a rate limit to end" {
+    let go = std.sync.WaitFlag.new()
+    let done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, AskedFlag, Limited, std.Log.Null, NoGateway, StopsWhenAsked } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let api = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        scope {
+            let server = fork { http.serve_on(listener, http.ServeOptions { tick_ms: .Some(5), drain_ms: 50 }, { _ => if done.load(.Acquire) { .Stop } else { .Continue } }) ?? () }
+            provide {
+                http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
+                discord.Rest.Live(discord.rest.Config { auth: .Bot("made-up-token"), api }),
+                discord.Bot.Live, discord.Settings.Of(discord.Config { register: false, ..bot_config() }),
+            } { discord.run<RunCommand>() { update => try on_run_update(update, go) } catch { _ => () } }
+            done.store(true, .Release)
+            server.join_ok()
+        }
+        assert Asked.wait()
+    }
+}
+
+priv fn on_cached_update(update: discord.Update<RunCommand>) needs { discord.Rest, discord.cache.Cache } fails { discord.Error } {
+    match update {
+        .Command { ctx, .. } => ctx.reply("${discord.cache.Cache.guild_ids().len()} guilds")?,
+        _ => { let _ = discord.rest.create_message(discord.Snowflake.new(1), discord.MessageCreateRequest { content: .Some("not for me") })? },
+    }
+}
+
+@timeout(ms: 30000)
+test "with a cache, the handler finds the guild and isn't bothered with the cache's own events" {
+    let config = discord.Config { cache: .Some(discord.cache.Config {}), ..bot_config() }
+    let script: Vec<discord.Event> = [discord.Event.Unknown { name: "GUILD_CREATE", data: discord.RawJson { text: "{\"id\":\"1\",\"name\":\"Acme\"}" } }, discord.testing.command("go")]
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, std.Log.Null, NoGateway,
+        discord.Settings.Of(move config), discord.cache.Cache.Memory(discord.cache.Config {}),
+    } {
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")
+        provide { Scripted(script, .None, 4) } { discord.run_with_cache<RunCommand>() { update => try on_cached_update(update) }? }
+        assert discord.testing.replies() == ["1 guilds"]
+    }
+}
+
+test "a cache that the settings don't know of is refused, since its events would be missing" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, std.Log.Null, NoGateway,
+        discord.Settings.Of(discord.Config { register: false, ..bot_config() }), discord.cache.Cache.Memory(discord.cache.Config {}),
+    } {
+        provide { Scripted([], .None, 0) } {
+            let ended: Result<(), discord.Error> = try discord.run_with_cache<RunCommand>() { _ => .Ok(()) }
+            assert ended is .Err(.CannotRun { .. })
+        }
+    }
 }

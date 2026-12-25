@@ -15,24 +15,14 @@ priv layer VoiceGateway: discord.gateway.Client needs { Queue } {
     fn stop(keep_sessions: bool) {}
 }
 
-@timeout(ms: 30000)
 test "entering a voice channel gathers the bot's own session and the final server" {
-    provide { std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, std.Log.Null, VoiceGateway } {
+    provide { std.sys.Clock.Test, discord.Rest.Stub, discord.Bot.Live, std.Log.Null, VoiceGateway } {
         discord.RestStub.reply("GET /users/@me", 200, "{\"id\":\"1\"}")
-        scope {
-            // Stands in for the bot's handlers, and keeps what nobody waits for.
-            let handlers = fork {
-                let left: Vec<discord.Event> = []
-                while Queue.next() is .Some(event) { left.push(move event) }
-                left
-            }
-            let server = discord.enter_voice(discord.testing.GUILD_ID, discord.testing.CHANNEL_ID) ?? .None
-            Queue.end()
-            let others = handlers.join_ok()
-            let .Some(server) = server else { fail std.NotFound {} }
-            assert server.session_id.expose() == "mine" && server.token.expose() == "new" && server.endpoint == "voice.example.com"
-            assert !"$server".contains("new")
-            assert others.len() == 1
-        }
+        let .Some(server) = discord.enter_voice(discord.testing.GUILD_ID, discord.testing.CHANNEL_ID)? else { fail std.NotFound {} }
+        assert server.session_id.expose() == "mine" && server.token.expose() == "new" && server.endpoint == "voice.example.com"
+        assert !"$server".contains("new")
+        // What isn't about the bot goes to its handler.
+        let .Some(.VoiceStateUpdate(other)) = Queue.next() else { fail std.NotFound {} }
+        assert other.session_id == "bobs"
     }
 }

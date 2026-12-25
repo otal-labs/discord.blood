@@ -5,6 +5,9 @@ namespace discord
 pub shareable service Rest {
     /// Waits for the rate limits, sends the request, and answers if it worked.
     fn execute(request: discord.rest.Request) -> discord.rest.Response fails { Error }
+    /// While it's on, a request that can't go at once fails with `Cancelled` instead of waiting for its turn, and so do
+    /// those that wait already. `discord.run` turns it on when the bot stops. A layer around another passes it on.
+    fn hurry(is_on: bool) {}
 }
 
 /// Talks to Discord over `http.Client`, which keeps its connections open. Requests can run at the same time: those
@@ -17,6 +20,7 @@ pub layer Rest.Live(move config: discord.rest.Config): Rest needs { http.Client,
     fn execute(request: discord.rest.Request) -> discord.rest.Response fails { Error } {
         discord.rest.send(line, config, request)?
     }
+    fn hurry(is_on: bool) { discord.rest.hurry_line(line, is_on) }
 }
 
 /// Steers `Rest.Stub` in a test.
