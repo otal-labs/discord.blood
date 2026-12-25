@@ -1,0 +1,33 @@
+---
+import { docUrl, type DocsIndex } from '../../lib/docs-tree';
+
+interface Props {
+	index: DocsIndex;
+}
+
+const { index } = Astro.props;
+const groups = [...index.guides, ...index.reference.map((group) => ({ ...group, label: `Reference: ${group.label}` }))];
+const id = (label: string) => `group-${label.toLowerCase().replace(/\W+/g, '-')}`;
+---
+
+<div class="not-prose mt-10 flex flex-col gap-10">
+	{
+		groups.map((group) => (
+			<section aria-labelledby={id(group.label)}>
+				<h2 id={id(group.label)} class="docs-group-label">
+					{group.label}
+				</h2>
+				<ul class="docs-index-list">
+					{group.pages.map((page) => (
+						<li>
+							<a href={docUrl(page.id)} class="docs-index-row">
+								<span class="docs-index-title">{page.title}</span>
+								<span class="docs-index-description">{page.description}</span>
+							</a>
+						</li>
+					))}
+				</ul>
+			</section>
+		))
+	}
+</div>

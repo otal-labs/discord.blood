@@ -1,0 +1,15 @@
+---
+import SiteLayout from '../layouts/SiteLayout.astro';
+import { href, siteName } from '../lib/site';
+---
+
+<SiteLayout title={`Page not found · ${siteName}`} description="This page does not exist.">
+	<section class="wrap not-found">
+		<h1 class="type-display">Page not found</h1>
+		<p>The address may be mistyped, or the page moved.</p>
+		<p class="actions">
+			<a class="button button-primary" href={href('docs/')}>Open the docs</a>
+			<a class="button" href={href()}>Home</a>
+		</p>
+	</section>
+</SiteLayout>
