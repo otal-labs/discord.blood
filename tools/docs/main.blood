@@ -1,0 +1,102 @@
+/// Copies the code of the README and the guides into `examples/from_docs_tests.blood`, where `blood check` and
+/// `blood test` find what doesn't work. Most of it is a part of something, so it gets what it leaves out around it.
+namespace docs
+
+priv const OUT: str = "examples/from_docs_tests.blood"
+
+/// What the guides' code may use without showing it.
+priv const COMMAND: str = r#"
+@derive(discord.Commands)
+enum Command {
+    /// Rolls a die
+    Roll {
+        /// How many sides
+        sides: u64 = 6,
+    },
+    /// Shows when somebody joined Discord
+    Since {
+        /// Whose account
+        who: discord.User,
+    },
+}
+
+fn on_update(update: discord.Update<Command>) needs { discord.Rest, std.sys.Clock } fails { discord.Error } {
+    if update is .Command { ctx, command: _ } { ctx.reply("You rolled ${std.sys.Clock.now() % 1 + 1}.")? }
+}
+"#
+
+priv const CLICK: str = r#"
+@derive(discord.CustomId)
+enum Click { Tea { cups: u64 }, Page { number: u64, @discord.CustomId(max_length: 40) search: str }, Drink, Feedback }
+"#
+
+priv const HANDLER: str = r#"
+fn matching_tags(text: str) -> Vec<discord.ChoiceDefinition> { [] }
+
+fn handler(update: discord.Update<Command>, ctx: discord.Context, guild_id: discord.Snowflake, channel_id: discord.Snowflake,
+    user_id: discord.Snowflake, message_id: discord.Snowflake, owner_id: discord.Snowflake, body: discord.MessageCreateRequest, name: str,
+    user: discord.User, guild: discord.Guild, emoji_id: discord.Snowflake, hash: str, bytes: Vec<u8>)
+    needs { discord.Rest, discord.RestStub, discord.Bot, discord.gateway.Client, discord.cache.Cache, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+    fails { discord.Error } {
+"#
+
+priv fn main_around(code: str) -> str { "pub fn main() needs { std.sys.Env } fails { discord.Error } {\n$code}\n" }
+
+/// A whole program around `code`, or `.None` for a part of a package.blood.
+priv fn complete(code: str) -> Option<str> {
+    if code.starts_with("Package {") || code.starts_with("Dep {") { return .None }
+    if code.starts_with("namespace ") { return .Some(code[code.find("\n") ?? 0..].clone()) }
+    let around = ""
+    if !code.contains("enum Command") { around.push(COMMAND) }
+    if !code.contains("enum Click") { around.push(CLICK) }
+    if code.starts_with("@discord.Commands(") {
+        around.push("\n@derive(discord.Commands)\nenum Menus {\n$code}\n")
+    } else if code.starts_with("@") || code.starts_with("fn ") || code.starts_with("pub fn ") || code.starts_with("test ") {
+        around.push("\n$code")
+    } else if code.contains("\nprovide {") {
+        around.push("\n${main_around(code)}")
+    } else if code.starts_with(".") {
+        around.push("${HANDLER}match update {\n${code}_ => {},\n}\n}\n")
+    } else if code.ends_with(",\n") {
+        // A field of the bot's settings.
+        around.push("${HANDLER}let config = discord.Config {\n${code}..discord.Config.from_env()\n}\n}\n")
+    } else {
+        // The last line may have a value, which the handler doesn't return.
+        around.push("$HANDLER$code()\n}\n")
+    }
+    .Some(around)
+}
+
+/// The Blood code in a Markdown file, with the line each piece starts on.
+priv fn blocks(markdown: str) -> Vec<(u64, str)> {
+    let found: Vec<(u64, str)> = []
+    let open: Option<(u64, str)> = .None
+    let number: u64 = 0
+    for line in markdown.lines() {
+        number += 1
+        if std.mem.take(mut open) is .Some(block) {
+            if line == "```" { found.push(block) } else { open = .Some((block.0, "${block.1}$line\n")) }
+        } else if line == "```blood" { open = .Some((number + 1, "")) }
+    }
+    found
+}
+
+priv fn collect() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let files: Vec<str> = ["README.md", "discord/voice/README.md"]
+    for entry in std.sys.Fs.list("docs")? { files.push("docs/${entry.name}") }
+    files.sort()
+    let out = "// Written by tools/docs from the guides. Don't edit.\n"
+    let count: u64 = 0
+    for file in files {
+        for block in blocks(std.sys.Fs.read_text(file)?) {
+            if complete(block.1) is .Some(program) {
+                count += 1
+                out.push("\n// $file, line ${block.0}\nnamespace examples.from_docs.block_$count\n$program")
+            }
+        }
+    }
+    std.sys.write_text(OUT, out)?
+    std.sys.Stdio.eprintln("$count pieces of code are in $OUT")
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } { provide { std.sys.Host } { collect()? } }

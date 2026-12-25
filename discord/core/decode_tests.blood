@@ -1,0 +1,30 @@
+namespace discord
+
+test "a null reads as the field's default, in answers and in events" {
+    provide { Rest.Stub } {
+        RestStub.reply("GET /guilds/{guild_id}", 200, "{\"id\":\"1\",\"region\":null,\"name\":\"Acme\",\"roles\":[{\"id\":\"2\",\"name\":null},{\"name\":null,\"id\":\"3\"}]}")
+        let guild = rest.get_guild(Snowflake.new(1))?
+        assert guild.region == "" && guild.name == "Acme"
+        assert [role.id.value for role in guild.roles] == [2, 3]
+    }
+    let create = "{\"t\":\"GUILD_CREATE\",\"s\":1,\"op\":0,\"d\":{\"id\":\"1\",\"region\":null,\"channels\":[{\"type\":0,\"id\":null,\"name\":null}]}}"
+    let event = Event.decode(gateway.Envelope.parse(create)?)?
+    let .GuildCreate(created) = event else { fail std.NotFound {} }
+    let .GuildChannel(channel) = created.channels[0] else { fail std.NotFound {} }
+    assert created.guild.id.value == 1 && channel.name == ""
+}
+
+test "leaving out a null keeps the nulls that mean something, and text that looks like one" {
+    let raw = RawJson { text: r#"{"name":null,"tags":{"premium_subscriber":null},"icon":"\"name\":null, \"name","id":"7"}"# }
+    let role: GuildRole = raw.decode()?
+    assert role.name == "" && role.id.value == 7
+    assert role.icon == .Some("\"name\":null, \"name")
+    let .Some(tags) = role.tags else { fail std.NotFound {} }
+    assert tags.premium_subscriber.set
+}
+
+test "what is wrong for another reason still fails" {
+    for text in ["{\"name\":5}", "{\"name\":null", "null", "{\"name\":null,\"id\":[]}"] {
+        assert (try RawJson { text: text.clone() }.decode<GuildRole>()).is_err()
+    }
+}

@@ -1,0 +1,58 @@
+/// Run them with `blood bench -k bench_`.
+namespace discord.rest
+
+priv const BENCH_MESSAGE: str = r#"{"type":0,"tts":false,"timestamp":"2024-05-01T12:34:56.789000+00:00","pinned":false,"mentions":[{"username":"bob","public_flags":0,"id":"80351110224678913","global_name":"Bob","discriminator":"0","avatar_decoration_data":null,"avatar":"d5efa99b3eeaa7dd43acca82f5692432"}],"mention_roles":[],"mention_everyone":false,"id":"1100000000000000000","flags":0,"embeds":[],"edited_timestamp":null,"content":"hey <@80351110224678913>, the build is green again, shipping it after lunch","components":[],"channel_id":"290926798999357250","author":{"username":"alice","public_flags":64,"id":"80351110224678912","global_name":"Alice","discriminator":"0","avatar_decoration_data":null,"avatar":"a_d5efa99b3eeaa7dd43acca82f5692432"},"attachments":[]}"#
+
+pub fn bench_decode_message(mut b: std.perf.Bencher) -> u64 {
+    let sum: u64 = 0
+    while b.step() {
+        let message: discord.Message = std.json.decode(BENCH_MESSAGE) ?? std.Default.default()
+        sum = sum.wrapping_add(message.id.value)
+    }
+    sum
+}
+
+pub fn bench_encode_message_create(mut b: std.perf.Bencher) -> u64 {
+    let body = discord.MessageCreateRequest {
+        content: .Some("The build is green again."),
+        embeds: .Some([discord.RichEmbed { title: .Some("Build 1204"), color: .Some(5814783), description: .Some("All 312 tests passed.") }]),
+        flags: .Some(discord.MessageFlags.SUPPRESS_NOTIFICATIONS),
+    }
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(std.json.encode(body).len()) }
+    sum
+}
+
+pub fn bench_limiter(mut b: std.perf.Bencher) -> u64 {
+    let l = Limiter.new(50)
+    let reply = warm_reply()
+    let now: u64 = 1
+    let sum: u64 = 0
+    while b.step() {
+        now += 30
+        let ticket = l.enter("POST /channels/{channel_id}/messages", Major { id: now % 7 }, true, now)
+        if l.poll(mut ticket, now) == .Send { sum = sum.wrapping_add(1) }
+        l.finish(ticket, reply, now)
+        l.wake.clear()
+    }
+    sum
+}
+
+priv fn warm_reply() -> Reply {
+    Reply { status: 200, bucket: "80c17d2f203122d936070c88c8d10f33", limit: 5, remaining: 4, reset_after_ms: 20 }
+}
+
+test "a request in a known lane takes no memory" {
+    let l = Limiter.new(50)
+    let reply = warm_reply()
+    let before: u64 = 0
+    for i in 0..200u64 {
+        // The first ones make the lane, the ring of sent requests and the lists.
+        if i == 100 { before = std.perf.heap_allocs() }
+        let ticket = l.enter("GET /a", Major { id: 1 }, true, i * 30)
+        assert l.poll(mut ticket, i * 30) == .Send
+        l.finish(ticket, reply, i * 30)
+        l.wake.clear()
+    }
+    assert std.perf.heap_allocs() == before
+}

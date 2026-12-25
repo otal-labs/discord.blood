@@ -1,0 +1,38 @@
+namespace discord
+
+/// What a button, menu or modal carries, so that the bot knows what a click is about without a database. Derive it on
+/// an enum:
+///
+/// ```blood
+/// @derive(discord.CustomId)
+/// enum Click { Vote { poll: discord.Snowflake, yes: bool }, Close }
+/// ```
+///
+/// `Click.Vote { .. }` travels as `Vote:1100000000000000000:1`. Discord allows 100 characters. Anybody can read it,
+/// but only Discord can send it back, and only as it was. Text needs a limit, `@discord.CustomId(max_length: 20)`, so
+/// that the compiler can see that everything fits.
+///
+/// A plain `str` works too.
+@deriver(
+    discord.interactions.derive_custom_id,
+    attrs: discord.interactions.CustomIdAttrs,
+    uses: [discord.interactions.IdPart, discord.interactions.push_part, discord.interactions.push_text,
+        discord.interactions.id_parts, discord.interactions.part, discord.interactions.id_name],
+)
+pub trait CustomId {
+    fn to_custom_id(x: Self) -> str from {} fails { Error };
+    /// `.None` if it's not one of these, such as one from an older version of the bot.
+    fn from_custom_id(text: str) -> Option<Self> from {};
+}
+
+impl CustomId for str {
+    fn to_custom_id(x: Self) -> str fails { Error } {
+        let n = x.len()
+        // Bytes are never fewer than characters.
+        if n == 0 || (n > 100 && interactions.count_chars(x) > 100) {
+            fail .Invalid { detail: "a custom ID needs 1 to 100 characters" }
+        }
+        x.clone()
+    }
+    fn from_custom_id(text: str) -> Option<Self> { .Some(text.clone()) }
+}

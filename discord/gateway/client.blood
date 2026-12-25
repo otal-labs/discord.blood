@@ -1,0 +1,202 @@
+namespace discord.gateway
+
+pub struct Config {
+    /// The bot's token, without "Bot ".
+    pub token: str,
+    pub intents: Intents,
+    /// Set it to a `ws://` URL, together with `allow_insecure`, for a gateway of your own.
+    pub url: str = "wss://gateway.discord.gg",
+    /// Allows `ws://` and private addresses. The token then travels in the clear.
+    pub allow_insecure: bool = false,
+    pub compression: Compression = .Zstd,
+    /// How many shards the bot has, in all of its processes together.
+    pub shard_count: u64 = 1,
+    /// This process runs the shards from `first_shard` up to, but not including, `end_shard`. `.None` is the last one.
+    /// Processes don't know of each other's identifies, so start them one after another.
+    pub first_shard: u64 = 0,
+    pub end_shard: Option<u64> = .None,
+    pub limits: SessionLimits = SessionLimits {},
+    pub presence: Option<Presence> = .None,
+    /// From 50 to 250.
+    pub large_threshold: u64 = 50,
+    pub events: EventSet = EventSet.all(),
+    /// How many events may be handled at once. A guild's events, or a direct channel's, always keep their order and
+    /// never overlap. 0 means one for each processor.
+    pub workers: u64 = 0,
+    /// Sessions that `run` returned earlier, to continue instead of starting over.
+    pub sessions: Vec<SavedSession> = [],
+    /// Whether SIGINT and SIGTERM end `run` as `Client.stop` does.
+    pub stop_on_signal: bool = true,
+    /// Whether a signal keeps the sessions, for a bot that's about to start again.
+    pub keep_sessions: bool = false,
+}
+
+/// Takes the URL, the shard count and the session limits from the answer to Get Gateway Bot.
+pub fn Config.with_info(move config: Config, info: discord.GatewayBot) -> Config {
+    let start = info.session_start_limit
+    Config {
+        url: info.url.clone(),
+        shard_count: std.num.clamp(info.shards, 1, 1_000_000).to_u64(),
+        limits: SessionLimits {
+            max_concurrency: std.num.clamp(start.max_concurrency, 1, 10_000).to_u64(),
+            remaining: std.num.max(start.remaining, 0).to_u64(),
+            reset_after_ms: std.num.clamp(start.reset_after, 0, 86_400_000).to_u64(),
+            total: std.num.clamp(start.total, 1, 1_000_000_000).to_u64(),
+        },
+        ..config
+    }
+}
+
+/// Talks to the gateway from anywhere in the bot. It's safe to use from several tasks.
+pub shareable service discord.gateway.Client {
+    /// Queues `command` for the shard of its guild. A presence goes to every shard. It's sent once the shard is
+    /// ready and Discord's send limit allows it. It fails if the command is too long, or if another process runs the
+    /// guild's shard.
+    fn send(command: Command) fails { discord.Error }
+    /// Asks for members and waits for all of them. For a very large guild, `send` a `Command.RequestMembers` and
+    /// handle each `GuildMembersChunk` instead, which doesn't hold everybody in memory.
+    /// Discord allows a request for all members of a guild every 30 seconds, and it fails with `RateLimited` before.
+    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { discord.Error }
+    /// How long the shard's last heartbeat took to be answered, in milliseconds.
+    fn latency(shard: u64) -> Option<u64>
+    /// Ends `run`. With `keep_sessions`, Discord holds the sessions for a few minutes, and `run` returns them.
+    fn stop(keep_sessions: bool)
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum RunError {
+    Refused(Refusal),
+    /// The system allows fewer threads than there are shards and workers. Split the shards over more processes.
+    TooManyShards { limit: u64 },
+    /// The system has no file descriptors left, of which each shard takes four.
+    OutOfDescriptors,
+}
+
+/// What `run` needs from the layer that holds the state. Only `run` calls it.
+pub shareable service Runner {
+    fn shape() -> FleetShape
+    fn run_shard(index: u64)
+    fn next_batch(worker: u64) -> Option<Batch>
+    fn recycle(move batch: Batch)
+    fn end_events()
+    fn is_stopping() -> bool
+    fn finish() -> Vec<SavedSession> fails { RunError }
+}
+
+@derive(std.Copy)
+pub struct FleetShape {
+    shards: u64,
+    workers: u64,
+    /// Whether every shard got what it needs to wait for its socket.
+    can_wait: bool,
+    /// Whether signals stop it, and if so, whether that keeps the sessions.
+    on_signal: Option<bool>,
+}
+
+/// Provide it around everything that uses `Client`, and call `run` inside it. Lost connections go to `std.Log`: provide
+/// `std.Log.Null` if nobody should hear of them.
+pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Client, Runner
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.Log } {
+    let fleet: Fleet = new_fleet(move config)
+    defer drop_fleet(move fleet)
+
+    fn send(command: Command) fails { discord.Error } { queue_command(fleet, command)? }
+    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { discord.Error } {
+        fetch_members(fleet, query)?
+    }
+    fn latency(shard: u64) -> Option<u64> { shard_latency(fleet, shard) }
+    fn stop(keep_sessions: bool) { stop_fleet(fleet, if keep_sessions { STOP_AND_KEEP } else { STOP }) }
+
+    fn shape() -> FleetShape {
+        shape_of(fleet, if fleet.config.stop_on_signal { .Some(fleet.config.keep_sessions) } else { .None })
+    }
+    fn run_shard(index: u64) { shard_loop(fleet, index) }
+    fn next_batch(worker: u64) -> Option<Batch> { (try fleet.lanes[worker].recv()).ok() }
+    fn recycle(move batch: Batch) { recycle_batch(fleet, move batch) }
+    fn end_events() { for lane in fleet.lanes { lane.close() } }
+    fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
+    fn finish() -> Vec<SavedSession> fails { RunError } {
+        let (refusal, ended) = fleet.shared.with { mut s => (s.refusal, std.mem.take(mut s.ended)) }
+        if refusal is .Some(why) { fail RunError.Refused(why) }
+        ended
+    }
+}
+
+/// How long `run` waits for a signal before it looks whether the shards are done.
+priv const SIGNAL_WAIT_NS: u64 = 250_000_000
+
+/// Connects this process's shards and hands every event to `handler`, until `Client.stop`, a signal, or a refusal.
+/// Returns the sessions if it was told to keep them.
+///
+/// `handler` runs on several tasks at once, but the events of one guild come one after another and in order. A slow
+/// one holds back only the guilds that share its worker, never a heartbeat. It has to deal with its own failures.
+pub fn run(handler: (discord.Event) -> () from { handler }) -> Vec<SavedSession>
+    needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
+    conduct(true, handler, { _ => () })?
+}
+
+/// As `run`, for a bot that needs few of an event's fields and wants to pay only for those: `handler` gets the event
+/// undecoded, and `env.decode()` reads it as a struct of the bot's own that derives `std.Json`. Leave the kinds it
+/// doesn't look at out of `Config.events`.
+pub fn run_envelopes(handler: (Envelope) -> () from { handler }) -> Vec<SavedSession>
+    needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
+    conduct(false, { _ => () }, handler)?
+}
+
+/// Two handlers and a switch, because a worker can't take a handler wrapped in another.
+priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_event }, on_envelope: (Envelope) -> () from { on_envelope }) -> Vec<SavedSession>
+    needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
+    let shape = Runner.shape()
+    let limit = std.tasks.Tasks.carrier_limit()
+    // The caller has a thread too.
+    if shape.shards + shape.workers >= limit { fail RunError.TooManyShards { limit } }
+    if !shape.can_wait { fail RunError.OutOfDescriptors }
+    // Before any thread starts, because a thread takes over which signals are blocked.
+    let watched: Vec<std.sys.Signal> = if shape.on_signal is .Some(_) { [.Int, .Term] } else { [] }
+    let signals = std.sys.Signals.open(watched)?
+    let running: std.sync.Atomic<u64> = std.sync.Atomic.new(shape.shards)
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for worker in 0..shape.workers {
+            workers.push_linear(fork {
+                while true {
+                    let .Some(batch) = Runner.next_batch(worker) else { break }
+                    for i in 0..batch.ends.len() {
+                        // The shard has read this frame before, so it can't fail.
+                        let .Ok(env) = (try Envelope.parse(message_of(batch, i))) else { continue }
+                        if !is_decoded {
+                            on_envelope(env)
+                        } else if (try discord.Event.decode(env)) is .Ok(event) {
+                            // One that isn't even JSON has nothing to show.
+                            on_event(event)
+                        }
+                    }
+                    Runner.recycle(move batch)
+                }
+            })
+        }
+        let shards = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for index in 0..shape.shards {
+            shards.push_linear(fork {
+                Runner.run_shard(index)
+                let _ = running.fetch_sub(1, .Release)
+            })
+        }
+        while shape.on_signal is .Some(keep_sessions) && running.load(.Acquire) > 0 {
+            match (try std.sys.Signals.wait(signals, .Some(SIGNAL_WAIT_NS))) {
+                .Ok(.None) => (),
+                .Ok(.Some(_)) => {
+                    discord.gateway.Client.stop(keep_sessions)
+                    break
+                },
+                .Err(_) => break,
+            }
+        }
+        // From here on a second Ctrl-C ends the process at once, should a handler never finish.
+        signals.close() ?? ()
+        shards.drain_with { move shard => shard.join_ok() }
+        Runner.end_events()
+        workers.drain_with { move worker => worker.join_ok() }
+    }
+    Runner.finish()?
+}

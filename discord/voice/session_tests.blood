@@ -1,0 +1,430 @@
+namespace discord.voice
+
+const HELLO: str = r#"{"op":8,"d":{"heartbeat_interval":1000.5,"v":8}}"#
+const READY: str = r#"{"op":2,"d":{"ssrc":42,"ip":"192.0.2.1","port":5000,"modes":["aead_xchacha20_poly1305_rtpsize","new","aead_aes256_gcm_rtpsize"],"experiments":[]}}"#
+
+fn description(dave: u16) -> str {
+    let key = Vec.filled(32, 5u8)
+    let d = SessionDescription { mode: "aead_aes256_gcm_rtpsize", secret_key: key, dave_protocol_version: dave }
+    std.json.encode(Outgoing { op: 4, d })
+}
+
+/// Gives a session one message and returns what it asks for.
+fn told(mut session: Session, message: str, now: u64) -> Vec<Action> needs { std.sys.Random } {
+    let out: Vec<Action> = []
+    receive_text(mut session, message, now, mut out)
+    out
+}
+
+/// A session with its address discovered and its protocol selected.
+fn selected(options: Options = .{}) -> Session needs { std.sys.Random } fails { mls.Error } {
+    let session = new_session(test_server(), options)?
+    let out: Vec<Action> = []
+    socket_opened(mut session, mut out)
+    receive_text(mut session, HELLO, 0, mut out)
+    receive_text(mut session, READY, 0, mut out)
+    discovered(mut session, "203.0.113.9", 6000, mut out)
+    session
+}
+
+test "a new session identifies, finds its address and selects AES" {
+    provide { SeededRandom } {
+        let session = new_session(test_server(), .{})?
+        assert gateway_url(session) == "wss://voice.example.com:443/?v=8"
+        let out: Vec<Action> = []
+        socket_opened(mut session, mut out)
+        assert visible(out) == [
+            r#"{"op":0,"d":{"server_id":"500","user_id":"1001","session_id":"session","token":"secret-token","max_dave_protocol_version":1}}"#,
+        ]
+        assert told(mut session, HELLO, 0).is_empty()
+        assert told(mut session, READY, 0) == [Action.Discover { ip: "192.0.2.1", port: 5000, ssrc: 42 }]
+        out.clear()
+        discovered(mut session, "203.0.113.9", 6000, mut out)
+        assert visible(out) == [
+            r#"{"op":1,"d":{"protocol":"udp","data":{"address":"203.0.113.9","port":6000,"mode":"aead_aes256_gcm_rtpsize"}}}"#,
+        ]
+        assert !can_send(session)
+        let started = told(mut session, description(1), 0)
+        assert started.len() == 3 && started[2] is .SendBinary(_)
+        assert started[0..2] == [Action.Emit(.Connected), Action.Emit(.EncryptionChanged(.Waiting))]
+    }
+}
+
+test "heartbeats acknowledge the last numbered message, and silence means the connection is dead" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let out: Vec<Action> = []
+        tick(mut session, 999, mut out)
+        assert out.is_empty() && next_tick(session) == 1000
+        tick(mut session, 1000, mut out)
+        assert visible(out) == [r#"{"op":3,"d":{"t":1000,"seq_ack":-1}}"#]
+        assert told(mut session, r#"{"op":6,"d":{"t":1000}}"#, 1010).is_empty()
+        // Text messages carry their number inside, binary ones in front.
+        let _ = told(mut session, r#"{"op":5,"d":{"user_id":"2001","ssrc":7,"speaking":1},"seq":9}"#, 1010)
+        out.clear()
+        tick(mut session, 2000, mut out)
+        assert visible(out) == [r#"{"op":3,"d":{"t":2000,"seq_ack":9}}"#]
+        receive_binary(mut session, [1, 2, 99], 2100, mut out)
+        assert session.sequence == 258
+        out.clear()
+        tick(mut session, 3000, mut out)
+        assert out == [Action.Emit(.Reconnecting), Action.Reconnect { at: 3000 }]
+    }
+}
+
+test "a dropped connection resumes and never selects the protocol twice" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let out: Vec<Action> = []
+        socket_lost(mut session, .Dropped { code: .Some(4015) }, 100, mut out)
+        out.clear()
+        socket_opened(mut session, mut out)
+        assert visible(out) == [
+            r#"{"op":7,"d":{"server_id":"500","session_id":"session","token":"secret-token","seq_ack":-1}}"#,
+        ]
+        assert told(mut session, r#"{"op":9,"d":null}"#, 200).is_empty()
+        assert session.link is .Up
+    }
+}
+
+test "an address found while the connection is down is sent once it is back" {
+    provide { SeededRandom } {
+        let session = new_session(test_server(), .{})?
+        let out: Vec<Action> = []
+        socket_opened(mut session, mut out)
+        receive_text(mut session, READY, 0, mut out)
+        socket_lost(mut session, .Dropped { code: .None }, 0, mut out)
+        out.clear()
+        discovered(mut session, "203.0.113.9", 6000, mut out)
+        assert out.is_empty()
+        socket_opened(mut session, mut out)
+        assert told(mut session, r#"{"op":9,"d":null}"#, 200).len() == 1
+    }
+}
+
+test "close codes end the call or lead to a new try, as Discord documents them" {
+    provide { SeededRandom } {
+        let ends: Vec<(u16, CloseReason)> = [
+            (4004, .AuthenticationFailed), (4006, .SessionExpired), (4009, .SessionExpired), (4011, .SessionExpired),
+            (4014, .Disconnected), (4021, .Disconnected), (4022, .Disconnected), (4017, .Refused { code: 4017 }),
+        ]
+        for (code, reason) in move ends {
+            let session = selected()?
+            let out: Vec<Action> = []
+            socket_lost(mut session, .Dropped { code: .Some(code) }, 0, mut out)
+            assert out == [Action.Close(reason)]
+            assert next_tick(session) == std.u64.MAX
+            socket_lost(mut session, .Dropped { code: .None }, 0, mut out)
+            assert out.len() == 1
+        }
+        // Tries come after 0, 1, 2, 4 and 8 seconds, and then the call is lost.
+        let session = selected()?
+        let waits: Vec<u64> = []
+        let reason: Option<CloseReason> = .None
+        while reason is .None {
+            let out: Vec<Action> = []
+            // The last failure is the one to report.
+            socket_lost(mut session, if waits.len() < 5 { .Dropped { code: .None } } else { .Unreachable }, 0, mut out)
+            for action in out {
+                match action { .Reconnect { at } => waits.push(at), .Close(why) => reason = .Some(why.clone()), _ => () }
+            }
+        }
+        assert waits == [0, 1_000, 2_000, 4_000, 8_000] && reason == .Some(.Lost { cause: .Unreachable })
+    }
+}
+
+test "messages that make no sense are refused by name and change nothing" {
+    provide { SeededRandom } {
+        let session = selected()?
+        for (message, op) in [
+            (r#"{"op":4,"d":{"mode":"aead_aes256_gcm_rtpsize","secret_key":[1]}}"#, 4u8), (r#"{"op":5,"d":7}"#, 5),
+            (r#"{"op":4,"d":{"mode":"other","secret_key":[]}}"#, 4), ("[", 255), ("", 255), (r#"{"d":{}}"#, 255),
+        ] {
+            assert told(mut session, message, 0) == [Action.Emit(.MessageRefused { op })]
+        }
+        assert !can_send(session)
+        assert told(mut session, r#"{"op":99,"d":{"new":true}}"#, 0).is_empty()
+    }
+}
+
+test "a call without end-to-end encryption ends, unless the bot allows one" {
+    provide { SeededRandom } {
+        // A gateway that leaves the version out means the same as one that says 0.
+        let unversioned = description(0).replace(",\"dave_protocol_version\":0", "")
+        assert !unversioned.contains("dave")
+        for message in [description(0), unversioned] {
+            let session = selected()?
+            assert told(mut session, message, 0) == [Action.Close(.Unencrypted)]
+            assert !can_send(session)
+            let open = selected(allow_unencrypted: true)?
+            assert told(mut open, message, 0) == [Action.Emit(.Connected), Action.Emit(.EncryptionChanged(.Off))]
+            assert can_send(open)
+        }
+        // Halfway through a call too, before a single frame in the clear is let in.
+        for id in [0u16, 9] {
+            let call = in_call()?
+            assert told(mut call.session, transition(21, id, 0), 10) == [Action.Close(.Unencrypted)]
+            let out = std.bytes.Bytes.new()
+            assert !open_media(mut call.session.dave, 2001, "opus", 10, mut out)?
+        }
+    }
+}
+
+test "nothing goes out in the clear while keys are missing, and a downgrade says so first" {
+    provide { SeededRandom } {
+        let session = selected(allow_unencrypted: true)?
+        let _ = told(mut session, description(1), 0)
+        let scratch = std.bytes.Bytes.new()
+        let out = std.bytes.Bytes.new()
+        assert !can_send(session)
+        assert !seal_audio(mut session, "opus", 960, mut scratch, mut out)? && out.is_empty()
+        // An unencrypted frame is refused while the call is encrypted, and let in from the moment a
+        // downgrade is announced.
+        assert !open_media(mut session.dave, 2001, "opus", 10, mut out)?
+        let prepared = told(mut session, r#"{"op":21,"d":{"transition_id":4,"protocol_version":0}}"#, 10)
+        assert visible(prepared) == [r#"{"op":23,"d":{"transition_id":4}}"#]
+        assert open_media(mut session.dave, 2001, "opus", 10, mut out)?
+        assert !can_send(session)
+        assert visible(told(mut session, r#"{"op":22,"d":{"transition_id":4}}"#, 20)) == ["no encryption"]
+        assert can_send(session)
+        // The upgrade: a new key package at once, encryption when the transition runs.
+        let upgraded = told(mut session, r#"{"op":24,"d":{"epoch":1,"protocol_version":1}}"#, 30)
+        assert upgraded.len() == 1 && upgraded[0] is .SendBinary(_)
+        assert can_send(session)
+        let _ = told(mut session, r#"{"op":21,"d":{"transition_id":0,"protocol_version":1}}"#, 40)
+        assert !can_send(session)
+        assert open_media(mut session.dave, 2001, "opus", 10_039, mut out)?
+        assert !open_media(mut session.dave, 2001, "opus", 10_040, mut out)?
+    }
+}
+
+test "the gateway can't add somebody who isn't in the call, and hopeless groups end it" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let _ = told(mut session, description(1), 0)
+        let gateway = mls.KeyPair.random()?
+        let out: Vec<Action> = []
+        receive_binary(mut session, gateway_message(25, mls.test_sender(gateway)), 0, mut out)
+        assert out.is_empty()
+        let (package, _) = mls.KeyPackage.new(mls.KeyPair.random()?, be_bytes(2001))?
+        let proposals = mls.test_append(mls.test_add(gateway, be_bytes(600), 0, package))
+        receive_binary(mut session, gateway_message(27, proposals), 0, mut out)
+        assert visible(out) == ["refused 27"]
+        let _ = told(mut session, r#"{"op":11,"d":{"user_ids":["2001"]}}"#, 0)
+        out.clear()
+        receive_binary(mut session, gateway_message(27, proposals), 0, mut out)
+        assert out.len() == 1 && out[0] is .SendBinary(_)
+        // The same proposal again would make every commit ambiguous.
+        out.clear()
+        receive_binary(mut session, gateway_message(27, proposals), 0, mut out)
+        assert visible(out) == ["refused 27"]
+
+        for i in 0..6 {
+            out.clear()
+            receive_binary(mut session, gateway_message(30, [0, 9, 1, 2, 3]), 0, mut out)
+            assert out[0] == (if i < 5 { Action.SendText(r#"{"op":31,"d":{"transition_id":9}}"#) } else { Action.Close(.EncryptionFailed) })
+        }
+    }
+}
+
+fn gateway_message(op: u8, payload: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0, 1, op]
+    out.push_bytes(payload)
+    out
+}
+
+test "an earlier epoch's keys open frames only until their time is up" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let old = new_opener([1; 16], 0)?
+        old.expires_at = 10_000
+        session.dave.openers.push(UserKeys { user: 2001, epochs: [old, new_opener([2; 16], 0)?] })
+        let sealer = new_sealer([1; 16])?
+        let first = sealed(mut sealer, "first")?
+        let second = sealed(mut sealer, "second")?
+        let out = std.bytes.Bytes.new()
+        assert !open_media(mut session.dave, 2002, first, 0, mut out)?
+        assert open_media(mut session.dave, 2001, first, 9_999, mut out)?
+        assert !open_media(mut session.dave, 2001, second, 10_000, mut out)?
+    }
+}
+
+test "a call sends and receives without allocating" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let _ = told(mut session, description(1), 0)
+        session.dave.sealers.push(EpochSealer { epoch: 1, sealer: new_sealer([1; 16])?, code: "" })
+        session.dave.sending = .Some(1)
+        session.dave.openers.push(UserKeys { user: 2001, epochs: [new_opener([1; 16], 0)?] })
+        set_speaker(mut session, 42, discord.Snowflake.new(2001))
+        let opus: [u8; 160] = [7; 160]
+        let scratch = std.bytes.Bytes.with_capacity(1_000)
+        let packet = std.bytes.Bytes.with_capacity(1_000)
+        let media = std.bytes.Bytes.with_capacity(1_000)
+        let before: u64 = 0
+        for i in 0..20 {
+            if i == 10 { before = std.perf.heap_allocs() }
+            packet.clear()
+            media.clear()
+            assert seal_audio(mut session, opus, 960, mut scratch, mut packet)?
+            assert open_audio(mut session, packet, 0, mut scratch, mut media)? == .Some(discord.Snowflake.new(2001))
+        }
+        assert std.perf.heap_allocs() == before
+        assert std.bytes.eq(media, opus)
+    }
+}
+
+test "a downgrade that never runs lets frames in the clear in for ten seconds only" {
+    provide { SeededRandom } {
+        let call = in_call(allow_unencrypted: true)?
+        let out = std.bytes.Bytes.new()
+        assert !open_media(mut call.session.dave, 2001, "opus", 100, mut out)?
+        let _ = told(mut call.session, transition(21, 9, 0), 100)
+        assert open_media(mut call.session.dave, 2001, "opus", 10_099, mut out)?
+        assert !open_media(mut call.session.dave, 2001, "opus", 10_100, mut out)?
+        // Nor does it stay open when another transition overtakes it.
+        let _ = told(mut call.session, transition(21, 9, 0), 20_000)
+        let _ = told(mut call.session, transition(21, 10, 1), 20_000)
+        let _ = told(mut call.session, transition(22, 10, 1), 20_000)
+        assert !open_media(mut call.session.dave, 2001, "opus", 30_000, mut out)?
+    }
+}
+
+test "a silent user's old keys are gone soon after the epoch, and all keys once the call ends" {
+    provide { SeededRandom } {
+        let call = in_call()?
+        for i in 0..4 {
+            let now = (i + 1) * 3_600_000
+            propose_user(mut call, 3000 + i, i + 1, now)?
+            let _ = announce_commit(mut call, 0, now)
+        }
+        // User 2001 has been there all along and never sent a frame.
+        assert call.session.dave.openers[0].user == 2001 && call.session.dave.openers[0].epochs.len() == 2
+        let out: Vec<Action> = []
+        call.session.heartbeat_at = 4 * 3_600_000 + KEY_GRACE_MS
+        tick(mut call.session, 4 * 3_600_000 + KEY_GRACE_MS, mut out)
+        assert call.session.dave.openers[0].epochs.len() == 1
+        assert call.session.dave.sealers.len() == 1
+        close_session(mut call.session, .Left, mut out)
+        assert call.session.dave.openers.is_empty() && call.session.dave.sealers.is_empty()
+    }
+}
+
+test "somebody who left before the commit arrives is not let into the group" {
+    provide { SeededRandom } {
+        let call = in_call()?
+        propose_user(mut call, 3000, 1, 0)?
+        let _ = told(mut call.session, r#"{"op":13,"d":{"user_id":"3000"}}"#, 0)
+        // No new commit goes out for them either.
+        let commits = call.session.dave.commits.len()
+        propose_user(mut call, 3001, 1, 0)?
+        assert call.session.dave.commits.len() == commits
+        assert visible(announce_commit(mut call, 6, 0))[0] == r#"{"op":31,"d":{"transition_id":6}}"#
+        assert !is_established(call.session.dave)
+        assert call.session.dave.openers.find_index({ keys => keys.user == 3000 }) is .None
+    }
+}
+
+test "the same external sender again keeps the group whose commit is out, and another starts over" {
+    provide { SeededRandom } {
+        for is_same in [true, false] {
+            let session = selected()?
+            let _ = told(mut session, description(1), 0)
+            let call = Call { session, gateway: mls.KeyPair.random()? }
+            let _ = says(mut call, 25, mls.test_sender(call.gateway), 0)
+            propose_user(mut call, 2001, 0, 0)?
+            let commit: Vec<u8> = [0, 0]
+            commit.push_bytes(call.session.dave.commits[0].message)
+            let sender = if is_same { call.gateway } else { mls.KeyPair.random()? }
+            let _ = says(mut call, 25, mls.test_sender(sender), 0)
+            let _ = says(mut call, 29, commit, 0)
+            assert is_established(call.session.dave) == is_same
+        }
+    }
+}
+
+test "what a client says about talking reaches the gateway across a reconnect" {
+    provide { SeededRandom } {
+        let call = in_call()?
+        let out: Vec<Action> = []
+        socket_lost(mut call.session, .Dropped { code: .None }, 0, mut out)
+        // Audio from a client that never said it talks would end the session, so the first has to wait.
+        assert !can_send(call.session)
+        out.clear()
+        set_speaking(mut call.session, true, mut out)
+        assert out.is_empty()
+        let speaking = r#"{"op":5,"d":{"speaking":1,"delay":0,"ssrc":42}}"#
+        assert visible(told(mut call.session, r#"{"op":9,"d":null}"#, 10)) == [speaking]
+        assert can_send(call.session)
+        // Once it said so, audio goes on while the connection is down, and so does its end.
+        socket_lost(mut call.session, .Dropped { code: .None }, 20, mut out)
+        assert can_send(call.session)
+        set_speaking(mut call.session, false, mut out)
+        let resumed = visible(told(mut call.session, r#"{"op":9,"d":null}"#, 30))
+        assert resumed == [r#"{"op":5,"d":{"speaking":0,"delay":0,"ssrc":42}}"#]
+    }
+}
+
+/// A session, and the voice gateway's key for its group.
+struct Call { session: Session, gateway: mls.KeyPair }
+
+fn says(mut call: Call, op: u8, payload: [u8], now: u64) -> Vec<Action> needs { std.sys.Random } {
+    let out: Vec<Action> = []
+    receive_binary(mut call.session, gateway_message(op, payload), now, mut out)
+    out
+}
+
+/// Brings `user` into the call and proposes them to the group, which makes this client commit.
+fn propose_user(mut call: Call, user: u64, epoch: u64, now: u64) needs { std.sys.Random } fails { mls.Error } {
+    let _ = told(mut call.session, "{\"op\":11,\"d\":{\"user_ids\":[\"$user\"]}}", now)
+    let (package, _) = mls.KeyPackage.new(mls.KeyPair.random()?, be_bytes(user))?
+    let _ = says(mut call, 27, mls.test_append(mls.test_add(call.gateway, be_bytes(600), epoch, package)), now)
+}
+
+/// The gateway picks this client's newest commit, for transition `id`.
+fn announce_commit(mut call: Call, id: u8, now: u64) -> Vec<Action> needs { std.sys.Random } {
+    let payload: Vec<u8> = [0, id]
+    payload.push_bytes(call.session.dave.commits[call.session.dave.commits.len() - 1].message)
+    says(mut call, 29, payload, now)
+}
+
+/// A call in epoch 1 with user 2001, sending encrypted.
+fn in_call(options: Options = .{}) -> Call needs { std.sys.Random } fails { mls.Error } {
+    let session = selected(options)?
+    let _ = told(mut session, description(1), 0)
+    let call = Call { session, gateway: mls.KeyPair.random()? }
+    let _ = says(mut call, 25, mls.test_sender(call.gateway), 0)
+    propose_user(mut call, 2001, 0, 0)?
+    let _ = announce_commit(mut call, 0, 0)
+    call
+}
+
+fn transition(op: u8, id: u16, version: u16) -> str { "{\"op\":$op,\"d\":{\"transition_id\":$id,\"protocol_version\":$version}}" }
+
+test "no frame number is used twice in an epoch, whatever transitions are announced" {
+    provide { SeededRandom } {
+        let call = in_call(allow_unencrypted: true)?
+        let used: Set<u32> = Set.new()
+        let send = [
+            // The epoch in use again, at once.
+            transition(21, 0, 1),
+            // Twice more for later, and both run.
+            transition(21, 5, 1), transition(21, 6, 1), transition(22, 5, 1), transition(22, 6, 1),
+            // Announced before a downgrade and run after it, when the group is gone.
+            transition(21, 7, 0), transition(21, 8, 1), transition(22, 7, 0), transition(22, 8, 1),
+            transition(21, 0, 1),
+        ]
+        for message in send {
+            let _ = told(mut call.session, message, 10)
+            if call.session.dave.version == 0 || !can_send(call.session) { continue }
+            for _ in 0..3 {
+                let frame = std.bytes.Bytes.new()
+                assert seal_media(mut call.session.dave, "opus", mut frame)?
+                let .Some(layout) = read_layout(frame) else { assert false; return }
+                assert used.insert(layout.nonce)
+            }
+        }
+        // The downgrade itself went out in the clear and the last step has no group to send in.
+        assert used.len() == 24 && !can_send(call.session) && call.session.dave.sealers.is_empty()
+    }
+}

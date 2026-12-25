@@ -1,0 +1,78 @@
+namespace discord.cache
+
+/// Every permission this version knows, which is what the owner and administrators have.
+pub const ALL_PERMISSIONS: discord.Permissions = discord.Permissions { bits: ((1 << 53) - 1) & ~(1 << 47) }
+
+/// What a member keeps while timed out.
+priv const TIMED_OUT: discord.Permissions = discord.Permissions { bits: discord.Permissions.VIEW_CHANNEL.bits | discord.Permissions.READ_MESSAGE_HISTORY.bits }
+
+/// Useless without being able to send.
+priv const NEEDS_SENDING: discord.Permissions = discord.Permissions {
+    bits: discord.Permissions.MENTION_EVERYONE.bits
+        | discord.Permissions.SEND_TTS_MESSAGES.bits
+        | discord.Permissions.ATTACH_FILES.bits
+        | discord.Permissions.EMBED_LINKS.bits,
+}
+
+/// What can be left without being able to connect to a voice or stage channel. Someone who is in it already may still
+/// set its status.
+priv const WITHOUT_CONNECTING: discord.Permissions = discord.Permissions {
+    bits: discord.Permissions.VIEW_CHANNEL.bits | discord.Permissions.SET_VOICE_CHANNEL_STATUS.bits,
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Place { Text, Voice, Thread }
+
+/// Whom permissions are worked out for.
+pub struct Subject {
+    pub guild_id: discord.Snowflake,
+    pub user_id: discord.Snowflake,
+    pub is_owner: bool = false,
+    pub roles: Vec<discord.Snowflake> = [],
+    pub timed_out: bool = false,
+}
+
+/// What `who` may do in the whole guild. `roles` holds at least their roles and @everyone.
+pub fn guild_permissions(who: Subject, roles: [Role]) -> discord.Permissions {
+    let base = base_permissions(who, roles)
+    if who.timed_out && base != ALL_PERMISSIONS { base.intersect(TIMED_OUT) } else { base }
+}
+
+/// What `who` may do in a channel with these overwrites. For a thread, pass those of its parent.
+///
+/// It also takes away what the rest makes useless: everything if they can't see the channel, almost everything if they
+/// can't connect to a voice channel, and mentions, links and files if they can't send.
+pub fn channel_permissions(who: Subject, roles: [Role], overwrites: [discord.ChannelPermissionOverwrite], place: Place) -> discord.Permissions {
+    let may = base_permissions(who, roles)
+    if may == ALL_PERMISSIONS { return may }
+    // @everyone's role has the guild's ID.
+    for o in overwrites { if o.type is .Role && o.id == who.guild_id { may = may.without(o.deny).union(o.allow) } }
+    let allow = discord.Permissions {}
+    let deny = discord.Permissions {}
+    for o in overwrites {
+        if o.type is .Role && o.id != who.guild_id && who.roles.contains(o.id) {
+            allow = allow.union(o.allow)
+            deny = deny.union(o.deny)
+        }
+    }
+    may = may.without(deny).union(allow)
+    for o in overwrites { if o.type is .Member && o.id == who.user_id { may = may.without(o.deny).union(o.allow) } }
+    if who.timed_out { may = may.intersect(TIMED_OUT) }
+    if !may.contains(discord.Permissions.VIEW_CHANNEL) { return discord.Permissions {} }
+    if place == .Voice && !may.contains(discord.Permissions.CONNECT) { return may.intersect(WITHOUT_CONNECTING) }
+    // Threads have a permission of their own for sending.
+    if place == .Thread { may = may.without(discord.Permissions.SEND_MESSAGES) }
+    let sends = if place == .Thread { discord.Permissions.SEND_MESSAGES_IN_THREADS } else { discord.Permissions.SEND_MESSAGES }
+    if may.contains(sends) { may } else { may.without(NEEDS_SENDING) }
+}
+
+priv fn base_permissions(who: Subject, roles: [Role]) -> discord.Permissions {
+    if who.is_owner { return ALL_PERMISSIONS }
+    let base = discord.Permissions {}
+    for role in roles { if role.id == who.guild_id || who.roles.contains(role.id) { base = base.union(role.permissions) } }
+    if base.contains(discord.Permissions.ADMINISTRATOR) { ALL_PERMISSIONS } else { base }
+}
+
+priv fn discord.Permissions.intersect(a: discord.Permissions, b: discord.Permissions) -> discord.Permissions {
+    discord.Permissions { bits: a.bits & b.bits }
+}

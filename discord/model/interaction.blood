@@ -1,0 +1,197 @@
+namespace discord
+
+/// Something a user did with the app: a command, a click, a choice or a submitted modal.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Interaction {
+    pub id: Snowflake = Snowflake { value: 0 },
+    pub application_id: Snowflake = Snowflake { value: 0 },
+    pub type: InteractionTypes = .Unknown(-1),
+    /// Missing only on a ping.
+    pub data: Option<InteractionData> = .None,
+    pub guild: Option<InteractionGuild> = .None,
+    pub guild_id: Option<Snowflake> = .None,
+    pub channel: Option<Boxed<Channel>> = .None,
+    pub channel_id: Option<Snowflake> = .None,
+    /// Who did it, in a guild. Elsewhere it's `user`.
+    pub member: Option<Boxed<PrivateGuildMember>> = .None,
+    pub user: Option<User> = .None,
+    /// Answers the interaction, for 15 minutes.
+    pub token: Secret = Secret {},
+    pub version: i64 = 1,
+    /// The message whose component this is.
+    pub message: Option<Boxed<Message>> = .None,
+    /// What the app may do where this happened.
+    pub app_permissions: Permissions = Permissions {},
+    /// The user's language.
+    pub locale: Option<str> = .None,
+    pub guild_locale: Option<str> = .None,
+    pub entitlements: Vec<Entitlement> = [],
+    /// The guild or user that installed the app, by `ApplicationIntegrationType` as a number in text.
+    pub authorizing_integration_owners: Map<str, Snowflake> = Map.new(),
+    pub context: Option<InteractionContextType> = .None,
+    /// In bytes, for each file of the answer.
+    pub attachment_size_limit: i64 = 0,
+}
+
+/// The user, wherever the interaction happened. This copies it.
+pub fn Interaction.author(interaction: Interaction) -> Option<User> {
+    match interaction.member {
+        .Some(member) => .Some(member.view().user.clone()),
+        .None => interaction.user.clone(),
+    }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct InteractionGuild {
+    pub id: Snowflake = Snowflake { value: 0 },
+    pub locale: Option<str> = .None,
+    pub features: Vec<GuildFeatures> = [],
+}
+
+@derive(std.Eq, std.Show)
+pub enum InteractionData {
+    Command(CommandData),
+    Component(ComponentData),
+    Modal(ModalData),
+    /// A kind this version has no type for.
+    Unknown(RawJson),
+}
+
+/// The interaction's type stands outside its data, so the fields tell the kinds apart.
+impl std.Json for InteractionData {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Command(data) => std.Json.to_json(data, mut out, mut at),
+            .Component(data) => std.Json.to_json(data, mut out, mut at),
+            .Modal(data) => std.Json.to_json(data, mut out, mut at),
+            .Unknown(data) => std.Json.to_json(data, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let data = std.json.Cursor.new(bytes[at..])
+        if data.get_field("component_type")?.is_some() { return .Component(std.Json.from_json_at(bytes, mut at, depth)?) }
+        if data.get_field("components")?.is_some() { return .Modal(std.Json.from_json_at(bytes, mut at, depth)?) }
+        if data.get_field("name")?.is_some() { return .Command(std.Json.from_json_at(bytes, mut at, depth)?) }
+        .Unknown(raw_at(bytes, mut at, depth)?)
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
+}
+
+/// A command somebody ran, or is still typing when the interaction is an autocomplete.
+@derive(std.Json, std.Eq, std.Show)
+pub struct CommandData {
+    pub id: Snowflake = Snowflake { value: 0 },
+    pub name: str = "",
+    pub type: ApplicationCommandType = .Unknown(-1),
+    pub resolved: ResolvedData = ResolvedData {},
+    pub options: Vec<CommandDataOption> = [],
+    /// The guild the command belongs to, if it isn't global.
+    pub guild_id: Option<Snowflake> = .None,
+    /// The user or message a command from the context menu is for.
+    pub target_id: Option<Snowflake> = .None,
+}
+
+/// A filled in option, or a subcommand or group with more `options` in it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct CommandDataOption {
+    pub name: str = "",
+    pub type: ApplicationCommandOptionType = .Unknown(-1),
+    pub value: Option<InputValue> = .None,
+    pub options: Vec<CommandDataOption> = [],
+    /// Whether the user is typing this one, in an autocomplete.
+    pub focused: bool = false,
+}
+
+/// What a user typed or chose. A user, role, channel or attachment is its ID as text.
+@derive(std.Eq, std.Show)
+pub enum InputValue { Text(str), Integer(i64), Number(f64), Bool(bool) }
+
+impl std.Json for InputValue {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(text) => std.json.put_str(mut out, mut at, text),
+            .Integer(n) => std.Json.to_json(n, mut out, mut at),
+            .Number(n) => std.Json.to_json(n, mut out, mut at),
+            .Bool(b) => std.Json.to_json(b, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let first = if start < bytes.len() { bytes[start] } else { 0 }
+        if first == '"' { return .Text(std.Json.from_json_at(bytes, mut at, depth)?) }
+        if first == 't' || first == 'f' { return .Bool(std.Json.from_json_at(bytes, mut at, depth)?) }
+        let end = at
+        let number: f64 = std.Json.from_json_at(bytes, mut end, depth)?
+        for i in start..end {
+            if bytes[i] == '.' || bytes[i] | 0x20 == 'e' { at = end; return .Number(number) }
+        }
+        .Integer(std.Json.from_json_at(bytes, mut at, depth)?)
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Text("") }
+}
+
+/// A used button or select menu.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ComponentData {
+    pub custom_id: str = "",
+    pub component_type: MessageComponentTypes = .Unknown(-1),
+    pub id: i64 = 0,
+    /// What was chosen in a select menu: the options' values, or IDs.
+    pub values: Vec<str> = [],
+    pub resolved: ResolvedData = ResolvedData {},
+}
+
+/// A submitted modal.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ModalData {
+    pub custom_id: str = "",
+    pub components: Vec<SubmittedComponent> = [],
+    pub resolved: ResolvedData = ResolvedData {},
+}
+
+/// The input whose `custom_id` this is, in a label or an action row.
+pub fn ModalData.input(data: ModalData, custom_id: str) -> Option<view SubmittedInput> {
+    for component in data.components {
+        if component.component is .Some(input) { if input.custom_id == custom_id { return .Some(input) } }
+        for input in component.components { if input.custom_id == custom_id { return .Some(input) } }
+    }
+    .None
+}
+
+/// A label holds one input in `component`, an action row several in `components`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct SubmittedComponent {
+    pub type: MessageComponentTypes = .Unknown(-1),
+    pub id: i64 = 0,
+    pub component: Option<SubmittedInput> = .None,
+    pub components: Vec<SubmittedInput> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SubmittedInput {
+    pub type: MessageComponentTypes = .Unknown(-1),
+    pub id: i64 = 0,
+    pub custom_id: str = "",
+    /// From a text input, radio group, checkbox or color picker. It's `.None` if nothing was chosen.
+    pub value: Option<InputValue> = .None,
+    /// From a select menu, checkbox group or file upload.
+    pub values: Vec<str> = [],
+}
+
+/// The objects behind the IDs in an interaction's data, by ID in text.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ResolvedData {
+    pub users: Map<str, User> = Map.new(),
+    /// Without `user`, `mute` and `deaf`: the user is in `users`.
+    pub members: Map<str, PrivateGuildMember> = Map.new(),
+    pub roles: Map<str, GuildRole> = Map.new(),
+    pub channels: Map<str, Channel> = Map.new(),
+    pub messages: Map<str, Message> = Map.new(),
+    pub attachments: Map<str, Attachment> = Map.new(),
+}

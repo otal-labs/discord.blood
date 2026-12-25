@@ -1,0 +1,98 @@
+/// Endpoints that Discord's documentation has and its OpenAPI file hasn't.
+namespace discord.rest
+
+/// `GET /applications/{application_id}/skus`
+pub fn list_skus(application_id: discord.Snowflake) -> Vec<discord.Sku> needs { discord.Rest } fails { discord.Error } {
+    let request = Request { method: .Get, route: "GET /applications/{application_id}/skus", path: "/applications/$application_id/skus" }
+    discord.Rest.execute(request)?.json_list()?
+}
+
+/// The first update makes the identity, if the user has authorized the scope `application_identities.write`. Discord
+/// answers later ones with nothing.
+///
+/// `PATCH /applications/{application_id}/users/{user_id}/identities/{provider_issued_user_id}/profile`
+pub fn update_application_identity_profile(
+    application_id: discord.Snowflake,
+    user_id: discord.Snowflake,
+    provider_issued_user_id: str,
+    body: discord.UpdateApplicationIdentityProfileRequest,
+) -> Option<discord.ApplicationIdentityProfile> needs { discord.Rest } fails { discord.Error } {
+    let request = Request {
+        method: .Patch,
+        route: "PATCH /applications/{application_id}/users/{user_id}/identities/{provider_issued_user_id}/profile",
+        path: "/applications/$application_id/users/$user_id/identities/${escaped(provider_issued_user_id)}/profile",
+        body: .Json(std.json.encode(body)),
+    }
+    discord.Rest.execute(request)?.json_if_any()?
+}
+
+/// `GET /applications/{application_id}/users/{user_id}/identities/{provider_issued_user_id}/profile`
+pub fn get_application_identity_profile(
+    application_id: discord.Snowflake,
+    user_id: discord.Snowflake,
+    provider_issued_user_id: str,
+) -> discord.ApplicationIdentityProfile needs { discord.Rest } fails { discord.Error } {
+    let request = Request {
+        method: .Get,
+        route: "GET /applications/{application_id}/users/{user_id}/identities/{provider_issued_user_id}/profile",
+        path: "/applications/$application_id/users/$user_id/identities/${escaped(provider_issued_user_id)}/profile",
+    }
+    discord.Rest.execute(request)?.json()?
+}
+
+@derive(std.Json)
+priv struct Identities { identities: Vec<discord.ApplicationIdentity> = [] }
+
+/// `GET /users/{user_id}/application-identities/{application_id}`
+pub fn list_user_application_identities(
+    user_id: discord.Snowflake,
+    application_id: discord.Snowflake,
+) -> Vec<discord.ApplicationIdentity> needs { discord.Rest } fails { discord.Error } {
+    let request = Request {
+        method: .Get,
+        route: "GET /users/{user_id}/application-identities/{application_id}",
+        path: "/users/$user_id/application-identities/$application_id",
+    }
+    discord.Rest.execute(request)?.json<Identities>()?.identities
+}
+
+/// `provider_id` tells accounts apart that have the same type and ID.
+pub struct ProviderId { pub provider_id: Option<str> = .None }
+
+/// Finds the Discord user behind an account in the application's own system.
+///
+/// `GET /applications/{application_id}/application-identities/{provider_type}/{provider_issued_user_id}`
+pub fn list_application_identities(
+    application_id: discord.Snowflake,
+    provider_type: str,
+    provider_issued_user_id: str,
+    options: ProviderId = ProviderId {},
+) -> Vec<discord.ApplicationIdentity> needs { discord.Rest } fails { discord.Error } {
+    let path = "/applications/$application_id/application-identities/${escaped(provider_type)}/${escaped(provider_issued_user_id)}"
+    push_query(mut path, "provider_id", options.provider_id)
+    let route = "GET /applications/{application_id}/application-identities/{provider_type}/{provider_issued_user_id}"
+    discord.Rest.execute(Request { method: .Get, route, path })?.json<Identities>()?.identities
+}
+
+@derive(std.Json)
+priv struct DeleteIdentity { @std.Json(omit_empty: true) provider_id: Option<str> }
+
+/// Also deletes the profile that belongs to the identity.
+///
+/// `POST /users/{user_id}/application-identities/{application_id}/{provider_type}/{provider_issued_user_id}/delete`
+pub fn delete_application_identity(
+    user_id: discord.Snowflake,
+    application_id: discord.Snowflake,
+    provider_type: str,
+    provider_issued_user_id: str,
+    options: ProviderId = ProviderId {},
+) needs { discord.Rest } fails { discord.Error } {
+    let account = "${escaped(provider_type)}/${escaped(provider_issued_user_id)}"
+    let request = Request {
+        method: .Post,
+        route: "POST /users/{user_id}/application-identities/{application_id}/{provider_type}/{provider_issued_user_id}/delete",
+        path: "/users/$user_id/application-identities/$application_id/$account/delete",
+        body: .Json(std.json.encode(DeleteIdentity { provider_id: options.provider_id.clone() })),
+    }
+    let _ = discord.Rest.execute(request)?
+}

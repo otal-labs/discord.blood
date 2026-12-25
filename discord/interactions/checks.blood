@@ -1,0 +1,35 @@
+namespace discord
+
+/// Goes on only if the user has all of these permissions in the channel. Discord has worked them out, with the
+/// channel's own rules, so this costs no request.
+pub fn Context.need_permissions(ctx: Context, wanted: Permissions) fails { Error } {
+    let has = if ctx.interaction.member is .Some(member) { member.view().permissions ?? Permissions {} } else { Permissions {} }
+    let missing = interactions.missing_permissions(has, wanted)
+    if missing.bits != 0 { fail .Refused { why: "You need these permissions for that: ${interactions.permission_words(missing)}." } }
+}
+
+/// Goes on only if the bot itself has all of these permissions in the channel.
+pub fn Context.need_bot_permissions(ctx: Context, wanted: Permissions) fails { Error } {
+    let missing = interactions.missing_permissions(ctx.interaction.app_permissions, wanted)
+    if missing.bits != 0 { fail .Refused { why: "I need these permissions for that: ${interactions.permission_words(missing)}." } }
+}
+
+/// Goes on only in a server, and returns its ID.
+pub fn Context.need_guild(ctx: Context) -> Snowflake fails { Error } {
+    let .Some(guild) = ctx.interaction.guild_id else { fail .Refused { why: "That only works in a server." } }
+    guild
+}
+
+/// Goes on only for these users, such as the bot's owners.
+pub fn Context.need_user(ctx: Context, allowed: [Snowflake]) fails { Error } {
+    let user = ctx.user().id
+    for id in allowed { if id == user { return } }
+    fail .Refused { why: "That isn't for you." }
+}
+
+/// Goes on once every `seconds` for each user. `name` tells the bot's cooldowns apart.
+pub fn Context.cooldown(ctx: Context, name: str, seconds: u64) needs { Bot } fails { Error } {
+    if Bot.take_turn("$name:${ctx.user().id}", seconds * 1000) is .Some(wait_ms) {
+        fail .Refused { why: "Try again in ${(wait_ms + 999) / 1000} seconds." }
+    }
+}

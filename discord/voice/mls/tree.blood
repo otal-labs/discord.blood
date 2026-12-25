@@ -1,0 +1,312 @@
+namespace discord.voice.mls
+
+// The ratchet tree as RFC 9420 appendix C lays it out: leaves at even indices, parents between
+// them, always `2^(d+1) - 1` nodes long.
+
+/// More leaves than any Discord call has. It bounds the work a hostile tree can cause.
+priv const MAX_LEAVES: u64 = 4096
+
+@derive(std.Eq)
+priv struct ParentNode { key: Point, parent_hash: Vec<u8> = [], unmerged: Vec<u32> = [] }
+
+priv enum Node { Blank, Leaf(LeafNode), Parent(ParentNode) }
+
+priv struct Tree { nodes: Vec<Node> }
+
+/// A node on a member's way to the root, and its child on the other side.
+@derive(std.Copy, std.Eq, std.Show)
+priv struct Step { node: u64, copath: u64 }
+
+/// How far `x` is above the leaves.
+priv fn level(x: u64) -> u64 { (~x).trailing_zeros() }
+
+priv fn left(x: u64) -> u64 requires x & 1 == 1 { x ^ (1 << (level(x) - 1)) }
+
+priv fn right(x: u64) -> u64 requires x & 1 == 1 { x ^ (3 << (level(x) - 1)) }
+
+priv fn parent(x: u64) -> u64 {
+    let k = level(x)
+    (x | (1 << k)) & ~(1 << (k + 1))
+}
+
+/// Whether `x` is `top` or below it.
+priv fn is_under(x: u64, top: u64) -> bool {
+    let reach = (1 << level(top)) - 1
+    x + reach >= top && x <= top + reach
+}
+
+priv fn root_of(tree: Tree) -> u64 { tree.nodes.len() / 2 }
+
+/// The leaf at `index`, if a member sits there.
+priv fn leaf_at(tree: Tree, index: u32) -> Option<view LeafNode> from { tree } {
+    let node = index.to_u64() * 2
+    if node >= tree.nodes.len() { return .None }
+    match tree.nodes[node] { .Leaf(leaf) => .Some(leaf), _ => .None }
+}
+
+/// The steps from a leaf's node up to the root.
+priv fn direct_path(tree: Tree, leaf: u64) -> Vec<Step> {
+    let out: Vec<Step> = []
+    let x = leaf
+    while x != root_of(tree) {
+        let up = parent(x)
+        out.push(Step { node: up, copath: if x < up { right(up) } else { left(up) } })
+        x = up
+    }
+    out
+}
+
+/// The direct path without the nodes that have nobody on the other side (RFC 9420 §4.1.2).
+priv fn filtered_path(tree: Tree, leaf: u64) -> Vec<Step> {
+    [step for step in direct_path(tree, leaf) if resolution(tree, step.copath).len() > 0]
+}
+
+/// The fewest nodes whose keys together reach everyone under `x` (RFC 9420 §4.1.1).
+priv fn resolution(tree: Tree, x: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    push_resolution(tree, x, mut out)
+    out
+}
+
+priv fn push_resolution(tree: Tree, x: u64, mut out: Vec<u64>) {
+    match tree.nodes[x] {
+        .Leaf(_) => out.push(x),
+        .Parent(node) => {
+            out.push(x)
+            for index in node.unmerged { out.push(index.to_u64() * 2) }
+        }
+        .Blank => if x & 1 == 1 {
+            push_resolution(tree, left(x), mut out)
+            push_resolution(tree, right(x), mut out)
+        },
+    }
+}
+
+priv fn edit_parent(mut tree: Tree, x: u64, edit: (mut ParentNode) -> () from { edit }) {
+    match std.mem.replace(mut tree.nodes[x], .Blank) {
+        .Parent(node) => {
+            edit(mut node)
+            tree.nodes[x] = .Parent(node)
+        }
+        other => tree.nodes[x] = other,
+    }
+}
+
+/// Puts a new member in the leftmost free leaf and returns its index (RFC 9420 §12.1.1).
+priv fn add_leaf(mut tree: Tree, move leaf: LeafNode) -> u32 fails { Error } {
+    let at: u64 = 0
+    while at < tree.nodes.len() && !(tree.nodes[at] is .Blank) { at += 2 }
+    if at >= tree.nodes.len() {
+        if at / 2 >= MAX_LEAVES { fail Error.Unsupported }
+        for _ in 0..=tree.nodes.len() { tree.nodes.push(.Blank) }
+    }
+    let index = (at / 2).to_u32()
+    for step in direct_path(tree, at) {
+        edit_parent(mut tree, step.node) { mut node =>
+            node.unmerged.push(index)
+            node.unmerged.sort()
+        }
+    }
+    tree.nodes[at] = .Leaf(leaf)
+    index
+}
+
+/// Takes a member out, blanks its direct path and drops the empty right half (RFC 9420 §12.1.3).
+priv fn remove_leaf(mut tree: Tree, index: u32) fails { Error } {
+    if leaf_at(tree, index) is .None { fail Error.NotMember }
+    let at = index.to_u64() * 2
+    tree.nodes[at] = .Blank
+    blank_path(mut tree, at)
+    while tree.nodes.len() > 1 && resolution(tree, right(root_of(tree))).is_empty() {
+        tree.nodes.truncate(tree.nodes.len() / 2)
+    }
+}
+
+priv fn blank_path(mut tree: Tree, leaf: u64) {
+    for step in direct_path(tree, leaf) { tree.nodes[step.node] = .Blank }
+}
+
+priv fn push_parent(mut out: std.bytes.Bytes, node: ParentNode, without: Vec<u32>) {
+    push_opaque(mut out, node.key.bytes)
+    push_opaque(mut out, node.parent_hash)
+    let kept = [index for index in node.unmerged if !without.contains(index)]
+    push_len(mut out, kept.len() * 4)
+    for index in kept { out.push_u32_be(index) }
+}
+
+priv fn tree_hash(tree: Tree) -> [u8; 32] { subtree_hash(tree, root_of(tree), []) }
+
+/// The hash of everything under `x` (RFC 9420 §7.8), as if the leaves in `without` were blank.
+priv fn subtree_hash(tree: Tree, x: u64, without: Vec<u32>) -> [u8; 32] {
+    let out = std.bytes.Bytes.with_capacity(400)
+    if x & 1 == 0 {
+        let index = (x / 2).to_u32()
+        out.push_byte(1)
+        out.push_u32_be(index)
+        match tree.nodes[x] {
+            .Leaf(leaf) if !without.contains(index) => {
+                out.push_byte(1)
+                out.push_bytes(leaf.raw)
+            }
+            _ => out.push_byte(0),
+        }
+        return hash(out)
+    }
+    out.push_byte(2)
+    match tree.nodes[x] {
+        .Parent(node) => {
+            out.push_byte(1)
+            push_parent(mut out, node, without)
+        }
+        _ => out.push_byte(0),
+    }
+    push_opaque(mut out, subtree_hash(tree, left(x), without))
+    push_opaque(mut out, subtree_hash(tree, right(x), without))
+    hash(out)
+}
+
+/// The hash that ties the node below `parent` to it (RFC 9420 §7.9). `sibling` is `parent`'s
+/// child on the other side.
+priv fn parent_hash(tree: Tree, parent: ParentNode, sibling: u64) -> [u8; 32] {
+    let out = std.bytes.Bytes.with_capacity(140)
+    push_opaque(mut out, parent.key.bytes)
+    push_opaque(mut out, parent.parent_hash)
+    push_opaque(mut out, subtree_hash(tree, sibling, parent.unmerged))
+    hash(out)
+}
+
+/// Fills in the parent hashes along a fresh path, from the root down, and returns the one its
+/// leaf must carry.
+priv fn hash_path(mut tree: Tree, path: [Step]) -> Vec<u8> {
+    let above: Vec<u8> = []
+    let i = path.len
+    while i > 0 {
+        i -= 1
+        let step = path[i]
+        edit_parent(mut tree, step.node) { mut node => node.parent_hash = above.clone() }
+        if tree.nodes[step.node] is .Parent(node) { above = parent_hash(tree, node, step.copath).to_vec() }
+    }
+    above
+}
+
+/// Writes the ratchet_tree extension (RFC 9420 §12.4.3.3).
+priv fn push_tree(mut out: std.bytes.Bytes, tree: Tree) {
+    let body = std.bytes.Bytes.with_capacity(tree.nodes.len() * 200)
+    let end = tree.nodes.len()
+    while end > 1 && tree.nodes[end - 1] is .Blank { end -= 1 }
+    for x in 0..end {
+        match tree.nodes[x] {
+            .Blank => body.push_byte(0),
+            .Leaf(leaf) => {
+                body.push_u16_be(0x0101)
+                body.push_bytes(leaf.raw)
+            }
+            .Parent(node) => {
+                body.push_u16_be(0x0102)
+                push_parent(mut body, node, [])
+            }
+        }
+    }
+    push_opaque(mut out, body)
+}
+
+priv fn read_parent(data: [u8], mut at: u64) -> ParentNode fails { Error } {
+    let key = read_point(data, mut at)?
+    let parent_hash = read_opaque(data, mut at)?.to_vec()
+    let list = read_opaque(data, mut at)?
+    let i: u64 = 0
+    let unmerged: Vec<u32> = []
+    while i < list.len {
+        let index = read_u32(list, mut i)?
+        if !unmerged.is_empty() && unmerged[unmerged.len() - 1] >= index { fail Error.BadTree }
+        unmerged.push(index)
+    }
+    ParentNode { key, parent_hash, unmerged }
+}
+
+priv fn read_tree(data: [u8], mut at: u64) -> Tree fails { Error } {
+    let list = read_opaque(data, mut at)?
+    let i: u64 = 0
+    let nodes: Vec<Node> = []
+    while i < list.len {
+        if nodes.len() >= MAX_LEAVES * 2 - 1 { fail Error.Unsupported }
+        nodes.push(match read_u8(list, mut i)? {
+            0 => Node.Blank,
+            1 => match (read_u8(list, mut i)?, nodes.len() & 1) {
+                (1, 0) => Node.Leaf(read_leaf(list, mut i)?),
+                (2, 1) => Node.Parent(read_parent(list, mut i)?),
+                _ => fail Error.BadTree,
+            },
+            _ => fail Error.Malformed,
+        })
+    }
+    if nodes.is_empty() || nodes[nodes.len() - 1] is .Blank { fail Error.BadTree }
+    let full: u64 = 1
+    while full < nodes.len() { full = full * 2 + 1 }
+    while nodes.len() < full { nodes.push(.Blank) }
+    Tree { nodes }
+}
+
+/// Everything RFC 9420 §12.4.3.1 asks a new member to check about the tree it is handed.
+priv fn check_tree(tree: Tree, group_id: [u8]) fails { Error } {
+    // Resolutions index the tree by these lists, so all of them have to be sound before any parent
+    // hash is looked at.
+    for x in 0..tree.nodes.len() {
+        if tree.nodes[x] is .Parent(node) { check_unmerged(tree, x, node.unmerged)? }
+    }
+    let keys: Set<Vec<u8>> = Set.new()
+    let signers: Set<Vec<u8>> = Set.new()
+    for x in 0..tree.nodes.len() {
+        match tree.nodes[x] {
+            .Blank => (),
+            .Leaf(leaf) => {
+                if !keys.insert(leaf.key.bytes.to_vec()) || !signers.insert(leaf.signature_key.bytes.to_vec()) {
+                    fail Error.BadTree
+                }
+                check_leaf(leaf, group_id, (x / 2).to_u32())?
+            }
+            .Parent(node) => {
+                if !keys.insert(node.key.bytes.to_vec()) { fail Error.BadTree }
+                if !is_chained(tree, x, node, left(x), right(x)) && !is_chained(tree, x, node, right(x), left(x)) {
+                    fail Error.BadTree
+                }
+            }
+        }
+    }
+}
+
+/// An unmerged leaf is a member below the node, and every node between lists it too.
+priv fn check_unmerged(tree: Tree, x: u64, unmerged: [u32]) fails { Error } {
+    for index in unmerged {
+        let leaf = index.to_u64() * 2
+        if leaf_at(tree, index) is .None || !is_under(leaf, x) { fail Error.BadTree }
+        let between = parent(leaf)
+        while between != x {
+            if tree.nodes[between] is .Parent(node) {
+                if !node.unmerged.contains(index) { fail Error.BadTree }
+            }
+            between = parent(between)
+        }
+    }
+}
+
+/// Whether a node under `child` was set by the same path as `node`, its parent hash proving it
+/// (RFC 9420 §7.9.2).
+priv fn is_chained(tree: Tree, x: u64, node: ParentNode, child: u64, sibling: u64) -> bool {
+    let want = parent_hash(tree, node, sibling)
+    let below = resolution(tree, child)
+    let unmerged = [index.to_u64() * 2 for index in node.unmerged if is_under(index.to_u64() * 2, child)]
+    for d in below {
+        let matches = match tree.nodes[d] {
+            .Parent(lower) => std.bytes.eq(want, lower.parent_hash),
+            .Leaf(leaf) => if leaf.source is .Commit { parent_hash: carried } { std.bytes.eq(want, carried) } else { false },
+            .Blank => false,
+        }
+        if matches {
+            let rest = [other for other in below if other != d]
+            rest.sort()
+            return rest == unmerged
+        }
+    }
+    false
+}

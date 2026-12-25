@@ -1,0 +1,122 @@
+namespace discord.voice
+
+fn opens(mut opener: FrameOpener, frame: [u8], now: u64) -> Option<str> fails { std.crypto.AeadError } {
+    let .Some(layout) = read_layout(frame) else { return .None }
+    let scratch = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    if open_frame(mut opener, frame, layout, now, mut scratch, mut out)? { .Some(out.to_str() ?? "") } else { .None }
+}
+
+fn sealed(mut sealer: FrameSealer, text: str) -> Vec<u8> fails { std.crypto.AeadError } {
+    let out = std.bytes.Bytes.new()
+    seal_frame(mut sealer, text, mut out)?
+    out.into_vec()
+}
+
+test "a frame opens once, in any order, however far behind it is" {
+    let sealer = new_sealer([3; 16])?
+    let opener = new_opener([3; 16], 0)?
+    let frames: Vec<Vec<u8>> = []
+    for i in 0..2_500 { frames.push(sealed(mut sealer, "frame $i")?) }
+    // Forward in steps, leaving gaps, then the gaps.
+    for i in 0..2_500 { if i % 3 != 0 { assert opens(mut opener, frames[i], 0)? == .Some("frame $i") } }
+    for i in 0..2_500 {
+        let opened = opens(mut opener, frames[i], 0)?
+        if i % 3 == 0 && i > 1_538 { assert opened == .Some("frame $i") } else { assert opened is .None }
+    }
+    for frame in frames { assert opens(mut opener, frame, 0)? is .None }
+}
+
+test "a changed frame and another sender's key are refused and don't use up the real frame" {
+    let sealer = new_sealer([3; 16])?
+    let opener = new_opener([3; 16], 0)?
+    let stranger = new_opener([4; 16], 0)?
+    let frame = sealed(mut sealer, "hello")?
+    assert opens(mut stranger, frame, 0)? is .None
+    for i in 0..frame.len() {
+        for bit in [1u8, 128] {
+            let changed = frame.clone()
+            changed[i] = changed[i] ^ bit
+            assert opens(mut opener, changed, 0)? is .None
+        }
+        assert opens(mut opener, frame[0..i], 0)? is .None
+    }
+    assert opens(mut opener, frame, 0)? == .Some("hello")
+}
+
+/// A sealer that has already sent this many frames.
+fn sealer_at(count: u64) -> FrameSealer fails { std.crypto.AeadError } {
+    let sealer = new_sealer([3; 16])?
+    while sealer.ratchet.generation <= count >> 24 { sealer.key = next_key(mut sealer.ratchet)? }
+    sealer.count = count
+    sealer
+}
+
+test "keys move on every 2^24 frames, and the old one lasts ten seconds more" {
+    // Late enough that a client could have sent that many.
+    let now: u64 = 200_000_000
+    let opener = new_opener([3; 16], 0)?
+    let sealer = sealer_at((1 << 24) - 3)?
+    let last = sealed(mut sealer, "last")?
+    let later = sealed(mut sealer, "later")?
+    let first = sealed(mut sealer, "first of the next")?
+    assert opens(mut opener, last, now)? == .Some("last")
+    assert opens(mut opener, first, now)? == .Some("first of the next")
+    assert opens(mut opener, later, now + 9_999)? == .Some("later")
+    let opener = new_opener([3; 16], 0)?
+    assert opens(mut opener, last, now)? == .Some("last")
+    assert opens(mut opener, first, now)? == .Some("first of the next")
+    assert opens(mut opener, later, now + 10_000)? is .None
+    // The same frame soon after the epoch began can only be a forgery, and costs no key derivation.
+    let fresh = new_opener([3; 16], 0)?
+    assert opens(mut fresh, first, 60_000)? is .None
+}
+
+test "the key generation goes on past the nonce's 32 bits" {
+    let opener = new_opener([3; 16], 0)?
+    // Four years, in which 2^32 frames fit.
+    let now: u64 = 126_000_000_000
+    let sealer = sealer_at((1 << 32) - 2)?
+    assert opens(mut opener, sealed(mut sealer, "255")?, now)? == .Some("255")
+    let wrapped = sealed(mut sealer, "256")?
+    // The nonce starts over at zero, under a key it was never used with.
+    let .Some(layout) = read_layout(wrapped) else { assert false; return }
+    assert layout.nonce == 0
+    // By then the first key is long gone, or the nonce's low byte would mean that one.
+    assert opens(mut opener, wrapped, now + KEY_GRACE_MS)? == .Some("256")
+    assert opener.ratchet.generation == 257
+}
+
+test "footers that lie about their contents are not frames" (seed: u64) {
+    let noise = std.rand.stream_bytes(seed, 4_000)
+    let scratch = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let opener = new_opener([3; 16], 0)?
+    for i in 0..200 {
+        let frame = noise[i * 20..i * 20 + (i % 20)].to_vec()
+        // Give the footer a size and marker that let it be read further.
+        frame.push(std.num.max(11, frame.len() + 3).to_u8())
+        frame.push_u16_be(FRAME_MARKER)
+        if read_layout(frame) is .Some(layout) { assert !open_frame(mut opener, frame, layout, 0, mut scratch, mut out)? }
+    }
+    assert out.is_empty()
+    // Ranges that overlap, run backwards or leave the frame.
+    let tail: [u8; 9] = [0; 9]
+    for ranges in [[0u8, 3, 2, 1], [2, 1, 0, 1], [0, 1, 3, 2], [0, 0x80, 0x80, 0x80]] {
+        let frame: Vec<u8> = [1, 2, 3, 4]
+        frame.push_bytes(tail)
+        frame.push_bytes(ranges)
+        frame.push(16)
+        frame.push_u16_be(FRAME_MARKER)
+        assert read_layout(frame) is .None
+    }
+}
+
+test "wiping clears the keys, not only the list of them" {
+    let sealer = new_sealer([3; 16])?
+    wipe_sealer(mut sealer)
+    assert sealer.key.is_wiped() && sealer.ratchet.secret.is_empty()
+    let opener = new_opener([3; 16], 0)?
+    wipe_opener(mut opener)
+    assert opener.keys[0].key.is_wiped() && opener.ratchet.secret.is_empty() && opener.base == [0; 16]
+}

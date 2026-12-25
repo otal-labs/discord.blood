@@ -1,0 +1,198 @@
+/// Short ways to write messages' components and modals. Each returns one of Discord's objects, whose other fields you
+/// can still set.
+namespace discord.ui
+
+/// Up to 5 buttons next to each other.
+pub fn row(move buttons: Vec<discord.ActionRowItem>) -> discord.MessageComponent {
+    .ActionRow(discord.ActionRowComponentForMessageRequest { components: buttons })
+}
+
+pub struct ButtonOptions {
+    pub style: discord.ButtonStyleTypes = .Primary,
+    pub emoji: Option<discord.ComponentEmojiForRequest> = .None,
+    pub disabled: bool = false,
+}
+
+/// A button that sends the bot `id`: a `str`, or an enum with `@derive(discord.CustomId)`.
+pub fn button<I: discord.CustomId>(id: I, label: str, options: ButtonOptions = ButtonOptions {}) -> discord.ActionRowItem fails { discord.Error } {
+    .Button(discord.ButtonComponentForMessageRequest {
+        custom_id: .Some(I.to_custom_id(id)?),
+        style: options.style,
+        label: text_or_none(label),
+        emoji: options.emoji.clone(),
+        disabled: if options.disabled { .Some(true) } else { .None },
+    })
+}
+
+/// A button that opens a page. The bot doesn't hear of the click.
+pub fn link(url: str, label: str) -> discord.ActionRowItem {
+    .Button(discord.ButtonComponentForMessageRequest { style: .Link, url: .Some(url.clone()), label: text_or_none(label) })
+}
+
+/// A button that sells one of the app's SKUs.
+pub fn premium(sku_id: discord.Snowflake) -> discord.ActionRowItem {
+    .Button(discord.ButtonComponentForMessageRequest { style: .Premium, sku_id: .Some(sku_id) })
+}
+
+/// An emoji everybody has, such as `ui.emoji("🎲")`.
+pub fn emoji(text: str) -> discord.ComponentEmojiForRequest { discord.ComponentEmojiForRequest { name: text.clone() } }
+
+/// What a select menu offers.
+pub enum Pick {
+    Text(Vec<discord.StringSelectOptionForRequest>),
+    Users,
+    Roles,
+    /// Users and roles.
+    Mentionables,
+    /// Channels of these types, or of all types if there are none.
+    Channels(Vec<discord.ChannelTypes>),
+}
+
+/// An option of a select menu. `value` is what the bot gets.
+pub fn choice(value: str, label: str, description: str = "") -> discord.StringSelectOptionForRequest {
+    discord.StringSelectOptionForRequest { value: value.clone(), label: label.clone(), description: text_or_none(description) }
+}
+
+pub struct SelectOptions {
+    pub placeholder: str = "",
+    /// How many have to be picked.
+    pub min: i64 = 1,
+    pub max: i64 = 1,
+    pub disabled: bool = false,
+}
+
+/// A select menu, which takes a row of its own.
+pub fn select<I: discord.CustomId>(id: I, pick: Pick, options: SelectOptions = SelectOptions {}) -> discord.MessageComponent fails { discord.Error } {
+    let custom_id = I.to_custom_id(id)?
+    let placeholder = text_or_none(options.placeholder)
+    let (min_values, max_values): (Option<i64>, Option<i64>) = (.Some(options.min), .Some(options.max))
+    let disabled: Option<bool> = if options.disabled { .Some(true) } else { .None }
+    row([match pick {
+        .Text(choices) => .StringSelect(discord.StringSelectComponentForMessageRequest { custom_id, placeholder, min_values, max_values, disabled, options: choices.clone() }),
+        .Users => .UserSelect(discord.UserSelectComponentForMessageRequest { custom_id, placeholder, min_values, max_values, disabled }),
+        .Roles => .RoleSelect(discord.RoleSelectComponentForMessageRequest { custom_id, placeholder, min_values, max_values, disabled }),
+        .Mentionables => .MentionableSelect(discord.MentionableSelectComponentForMessageRequest { custom_id, placeholder, min_values, max_values, disabled }),
+        .Channels(types) => .ChannelSelect(discord.ChannelSelectComponentForMessageRequest { custom_id, placeholder, min_values, max_values, disabled, channel_types: list_or_none(types) }),
+    }])
+}
+
+/// Text with Markdown, as a component.
+pub fn text(content: str) -> discord.MessageComponent { .TextDisplay(discord.TextDisplayComponentForMessageRequest { content: content.clone() }) }
+
+/// Up to 3 texts with a picture or button beside them.
+pub fn section(texts: Vec<str>, move beside: discord.SectionAccessoryRequest) -> discord.MessageComponent {
+    let components = [discord.TextDisplayComponentForMessageRequest { content: one.clone() } for one in texts]
+    .Section(discord.SectionComponentForMessageRequest { components, accessory: beside })
+}
+
+/// A small picture for a `section`. `url` may be `attachment://` and a file's name.
+pub fn thumbnail(url: str, description: str = "") -> discord.SectionAccessoryRequest {
+    .Thumbnail(discord.ThumbnailComponentForMessageRequest { media: media(url), description: text_or_none(description) })
+}
+
+/// Up to 10 pictures or videos.
+pub fn gallery(urls: Vec<str>) -> discord.MessageComponent {
+    .MediaGallery(discord.MediaGalleryComponentForMessageRequest {
+        items: [discord.MediaGalleryItemForMessageRequest { media: media(url) } for url in urls],
+    })
+}
+
+/// One of the message's files, by its name.
+pub fn file(name: str) -> discord.MessageComponent {
+    .File(discord.FileComponentForMessageRequest { file: discord.UnfurledMediaRequestWithAttachmentReferenceRequired { url: "attachment://$name" } })
+}
+
+/// A line between two components.
+pub fn separator() -> discord.MessageComponent { .Separator(discord.SeparatorComponentForMessageRequest {}) }
+
+/// A box around components, with a colored edge, such as `0x5865F2`.
+pub fn container(move components: Vec<discord.MessageComponent>, color: Option<i64> = .None) -> discord.MessageComponent {
+    .Container(discord.ContainerComponentForMessageRequest { components, accent_color: color })
+}
+
+/// A form in a window. Show it with `Context.show_modal`.
+@derive(std.Eq, std.Show)
+pub struct Modal {
+    pub title: str,
+    /// From `ui.field` and `ui.note`, up to 5.
+    pub fields: Vec<discord.ModalComponent>,
+}
+
+/// An input with the text above it.
+pub fn field(label: str, move input: discord.LabelItem, description: str = "") -> discord.ModalComponent {
+    .Label(discord.LabelComponentForModalRequest { label: label.clone(), description: text_or_none(description), component: input })
+}
+
+/// Text in a modal.
+pub fn note(content: str) -> discord.ModalComponent { .TextDisplay(discord.TextDisplayComponentForModalRequest { content: content.clone() }) }
+
+pub struct InputOptions {
+    /// Several lines instead of one.
+    pub long: bool = false,
+    pub required: bool = true,
+    /// What's already filled in.
+    pub value: str = "",
+    pub placeholder: str = "",
+    pub min_length: Option<i64> = .None,
+    pub max_length: Option<i64> = .None,
+}
+
+/// `id` names the input when the modal comes back: `modal.text("name")`.
+pub fn text_input(id: str, options: InputOptions = InputOptions {}) -> discord.LabelItem {
+    .TextInput(discord.TextInputComponentForModalRequest {
+        custom_id: id.clone(),
+        style: if options.long { .Paragraph } else { .Short },
+        required: .Some(options.required),
+        value: text_or_none(options.value),
+        placeholder: text_or_none(options.placeholder),
+        min_length: options.min_length,
+        max_length: options.max_length,
+    })
+}
+
+/// A select menu in a modal. With `min: 0` it may stay empty.
+pub fn picker(id: str, pick: Pick, options: SelectOptions = SelectOptions {}) -> discord.LabelItem {
+    let custom_id = id.clone()
+    let placeholder = text_or_none(options.placeholder)
+    let (min_values, max_values): (Option<i64>, Option<i64>) = (.Some(options.min), .Some(options.max))
+    let required: Option<bool> = .Some(options.min > 0)
+    match pick {
+        .Text(choices) => .StringSelect(discord.StringSelectComponentForModalRequest { custom_id, placeholder, min_values, max_values, required, options: choices.clone() }),
+        .Users => .UserSelect(discord.UserSelectComponentForModalRequest { custom_id, placeholder, min_values, max_values, required }),
+        .Roles => .RoleSelect(discord.RoleSelectComponentForModalRequest { custom_id, placeholder, min_values, max_values, required }),
+        .Mentionables => .MentionableSelect(discord.MentionableSelectComponentForModalRequest { custom_id, placeholder, min_values, max_values, required }),
+        .Channels(types) => .ChannelSelect(discord.ChannelSelectComponentForModalRequest { custom_id, placeholder, min_values, max_values, required, channel_types: list_or_none(types) }),
+    }
+}
+
+/// Lets the user upload up to `max` files.
+pub fn upload(id: str, min: i64 = 1, max: i64 = 1) -> discord.LabelItem {
+    .FileUpload(discord.FileUploadComponentForModalRequest { custom_id: id.clone(), min_values: .Some(min), max_values: .Some(max), required: .Some(min > 0) })
+}
+
+pub fn checkbox(id: str, checked: bool = false) -> discord.LabelItem {
+    .Checkbox(discord.CheckboxComponentForModalRequest { custom_id: id.clone(), default: .Some(checked) })
+}
+
+/// Any number of `choices`.
+pub fn checkboxes(id: str, choices: Vec<discord.StringSelectOptionForRequest>, required: bool = false) -> discord.LabelItem {
+    let options = [discord.CheckboxGroupOptionForRequest { label: one.label.clone(), value: one.value.clone(), description: one.description.clone() } for one in choices]
+    .CheckboxGroup(discord.CheckboxGroupComponentForModalRequest { custom_id: id.clone(), options, required: .Some(required) })
+}
+
+/// One of `choices`.
+pub fn radio(id: str, choices: Vec<discord.StringSelectOptionForRequest>, required: bool = true) -> discord.LabelItem {
+    let options = [discord.RadioGroupOptionForRequest { label: one.label.clone(), value: one.value.clone(), description: one.description.clone() } for one in choices]
+    .RadioGroup(discord.RadioGroupComponentForModalRequest { custom_id: id.clone(), options, required: .Some(required) })
+}
+
+/// A color as a number, such as `0x5865F2`.
+pub fn color(id: str, required: bool = true) -> discord.LabelItem {
+    .ColorPicker(discord.ColorPickerComponentForModalRequest { custom_id: id.clone(), required: .Some(required) })
+}
+
+priv fn media(url: str) -> discord.UnfurledMediaRequest { discord.UnfurledMediaRequest { url: url.clone() } }
+
+priv fn text_or_none(text: str) -> Option<str> { if text.is_empty() { .None } else { .Some(text.clone()) } }
+
+priv fn list_or_none<T: std.Clone>(items: Vec<T>) -> Option<Vec<T>> { if items.is_empty() { .None } else { .Some(items.clone()) } }

@@ -1,0 +1,109 @@
+namespace discord.gateway
+
+/// Text that tries to pass for the frame: nested keys with its names, quotes, braces and escapes.
+priv const VALUES: [str; 9] = [
+    "null", "{}", "[]", "-1.5e3", "\"plain\"", "\"\\\"op\\\":7,\\\\\"", "{\"op\":9,\"s\":8,\"t\":\"READY\",\"d\":{\"op\":[1,{\"t\":\"}\"}]}}",
+    "[\"}\",\"{\",{\"d\":null}]", "{ \"a\" : \"\\u00e9 \u{1f600}\" , \"b\":[ true , false ] }",
+]
+priv const NAMES: [str; 5] = ["null", "\"MESSAGE_CREATE\"", "\"READY\"", "\"SOMETHING_NEW\"", "\"\""]
+priv const KEYS: [str; 5] = ["\"op\"", "\"s\"", "\"t\"", "\"d\"", "\"extra\""]
+priv const SPACE: [str; 4] = ["", "", " ", "\n\t"]
+
+priv fn message(mut t: std.Tape) -> str {
+    let order: Vec<u64> = [0, 1, 2, 3, 4]
+    let out = "{"
+    while order.len() > 0 {
+        let key = order.swap_remove(t.pick(order.len())) ?? 0
+        // `op` always comes, any other key may be missing.
+        if key != 0 && t.pick(8) == 0 { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push(SPACE[t.pick(4)])
+        out.push(KEYS[key])
+        out.push(SPACE[t.pick(4)])
+        out.push(":")
+        out.push(SPACE[t.pick(4)])
+        match key {
+            0 => out.push_u64(t.pick(50)),
+            1 => if t.pick(3) == 0 { out.push("null") } else { out.push_u64(t.pick(1_000_000)) },
+            2 => out.push(NAMES[t.pick(5)]),
+            _ => out.push(VALUES[t.pick(9)]),
+        }
+        out.push(SPACE[t.pick(4)])
+    }
+    out.push("}")
+    out
+}
+
+priv fn agrees_with_full_parse(text: str) -> bool fails { std.json.Bad } {
+    let whole = std.json.Value.parse(text)?
+    let env = Envelope.parse(text)?
+    let name = if whole.get_view("t") is .Some(t) { t.as_str() ?? "" } else { "" }
+    let seq: Option<u64> = if whole.get_view("s") is .Some(s) { s.as_u64() } else { .None }
+    let op: Option<u64> = if whole.get_view("op") is .Some(o) { o.as_u64() } else { .None }
+    let data = if whole.get_view("d") is .Some(d) { d.encode() } else { "null" }
+    op == .Some(env.op) && seq == env.seq && std.bytes.eq(env.name, name)
+        && std.json.Value.parse(env.raw()?.text)?.encode() == data
+}
+
+test "an envelope says what a full parse says, whatever the order, spacing and nesting" {
+    verify.property(seed: 1, trials: 5000) { mut t =>
+        let text = message(mut t)
+        t.show("message", text)
+        agrees_with_full_parse(text) ?? false
+    }
+}
+
+test "a message cut short never hands over half of its data" {
+    verify.property(seed: 2, trials: 5000) { mut t =>
+        let text = message(mut t)
+        let cut = text.floor_char_boundary(t.pick(text.len()))
+        t.show("message", text[..cut])
+        let whole = Envelope.parse(text)?.raw()?
+        let read = try { Envelope.parse(text[..cut])?.raw()? }
+        match read { .Ok(data) => data == whole, .Err(_) => true }
+    }
+}
+
+test "scanning an event allocates nothing" {
+    let text = "{\"t\":\"MESSAGE_CREATE\",\"s\":42,\"op\":0,\"d\":{\"id\":\"1\"}}"
+    let before = std.perf.heap_allocs()
+    let env = Envelope.parse(text)?
+    assert std.perf.heap_allocs() == before
+    assert env.kind == .MessageCreate
+}
+
+test "an event's place is its guild, or else its channel, wherever Discord puts them" {
+    for (kind, data, place) in [
+        ("MESSAGE_CREATE", r#"{"channel_id":"5","message_reference":{"guild_id":"8"},"guild_id":"9"}"#, Option<u64>.Some(9)),
+        ("MESSAGE_CREATE", r#"{"guild_id":"9","channel_id":"5"}"#, .Some(9)),
+        ("MESSAGE_CREATE", r#"{"channel_id":"5","message_reference":{"guild_id":"8"}}"#, .Some(5)),
+        ("MESSAGE_CREATE", r#"{"channel_id":"5","content":"\"guild_id\":\"8"}"#, .Some(5)),
+        ("MESSAGE_CREATE", r#"{"channel_id":"5","guild_id":"18446744073709551615"}"#, .Some(std.u64.MAX)),
+        ("MESSAGE_CREATE", r#"{"channel_id":"5","guild_id":null}"#, .Some(5)),
+        ("GUILD_CREATE", r#"{"channels":[{"id":"5","guild_id":"8"}],"id":"9"}"#, .Some(9)),
+        ("READY", "{}", .None),
+    ] {
+        let env = Envelope.parse("{\"t\":\"$kind\",\"s\":1,\"op\":0,\"d\":$data}")?
+        assert env.place() == place
+    }
+}
+
+test "an event nobody wants allocates nothing between the socket's buffer and the next one" {
+    let s = ready_session(0)
+    let wanted = EventSet.of([.MessageCreate])
+    let frames = discord.ws.Frames.new(MAX_MESSAGE_BYTES)
+    let chunk = std.bytes.Bytes.new()
+    for _ in 0..100 { http.ws_encode_frame_into(mut chunk, true, http.WS_OPCODE_TEXT, b"{\"t\":\"TYPING_START\",\"s\":2,\"op\":0,\"d\":{\"guild_id\":\"9\"}}", .None) }
+    let ignored: u64 = 0
+    // The first round grows the buffer.
+    let before: u64 = 0
+    for round in 0..4 {
+        if round == 1 { before = std.perf.heap_allocs() }
+        frames.push(chunk)
+        while frames.next()? is .Message { at, .. } {
+            if s.receive(frames.view(at), 0) is .Some(env) && !wanted.contains(env.kind) { ignored += 1 }
+        }
+        assert s.step(0) is .Wait { .. }
+    }
+    assert std.perf.heap_allocs() == before && ignored == 400
+}

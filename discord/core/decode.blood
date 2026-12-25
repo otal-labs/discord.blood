@@ -1,0 +1,76 @@
+namespace discord
+
+/// Reads JSON from Discord as `T`. Discord sends `null` in places its own OpenAPI file rules out, so a `null` a field
+/// can't hold counts as missing, and the field gets its default. Plain `std.json.decode` fails on it.
+pub fn decode_json<T: std.Json>(bytes: [u8]) -> T fails { std.json.Bad } {
+    std.json.decode_bytes(bytes) catch { bad => decode_without_nulls(bytes, bad)? }
+}
+
+/// The second try after `bad`. `std.Json` can't be told to accept a `null`, so this leaves out the nulls of the field
+/// that failed and reads again, until it works or something else is wrong. JSON without such a `null` never gets here.
+/// `at` in a later error is a position in the shortened text.
+@cold
+priv fn decode_without_nulls<T: std.Json>(bytes: [u8], bad: std.json.Bad) -> T fails { std.json.Bad } {
+    let text = bytes.to_vec()
+    let error = bad.clone()
+    loop {
+        // Only a field that isn't nullable fails, so the nulls that mean something stay.
+        let .Some(key) = null_member(text, error.at) else { fail error }
+        text = without_nulls(text, key)
+        match try std.json.decode_bytes<T>(text) {
+            .Ok(value) => return value,
+            .Err(next) => error = next,
+        }
+    }
+}
+
+/// The key, with its quotes, whose value is a `null` at `at`.
+priv fn null_member(text: [u8], at: u64) -> Option<Vec<u8>> {
+    let value = std.json.skip_ws(text, std.num.min(at, text.len()))
+    if !is_null_at(text, value) { return .None }
+    let end = before_ws(text, value)
+    if end == 0 || text[end - 1] != ':' { return .None }
+    end = before_ws(text, end - 1)
+    if end == 0 || text[end - 1] != '"' { return .None }
+    let start = end - 1
+    while start > 0 && text[start - 1] != '"' { start -= 1 }
+    if start == 0 || (start > 1 && text[start - 2] == '\\') { return .None }
+    .Some(text[start - 1..end].to_vec())
+}
+
+/// `text` without the members that have this key and a `null`.
+priv fn without_nulls(text: [u8], key: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let from: u64 = 0
+    let look: u64 = 0
+    while true {
+        let start = std.bytes.find(text, look, text.len(), key)
+        if start == text.len() { break }
+        look = start + key.len()
+        let colon = std.json.skip_ws(text, look)
+        // In a string the quote before it would have a backslash, and after a value there's no colon.
+        if start > 0 && text[start - 1] == '\\' || colon >= text.len() || text[colon] != ':' { continue }
+        let value = std.json.skip_ws(text, colon + 1)
+        if !is_null_at(text, value) { continue }
+        let end = std.json.skip_ws(text, value + 4)
+        out.push_bytes(text[from..start])
+        if end < text.len() && text[end] == ',' { end += 1 } else {
+            // The last member takes the comma before it along.
+            let kept = before_ws(out, out.len())
+            if kept > 0 && out.view_of()[kept - 1] == ',' { out.truncate(kept - 1) }
+        }
+        from = end
+        look = end
+    }
+    out.push_bytes(text[from..text.len()])
+    out.into_vec()
+}
+
+priv fn is_null_at(text: [u8], at: u64) -> bool { at + 4 <= text.len() && std.bytes.eq(text[at..at + 4], "null") }
+
+/// The end of what comes before the whitespace that ends at `end`.
+priv fn before_ws(text: [u8], end: u64) -> u64 {
+    let at = end
+    while at > 0 && std.json.is_ws(text[at - 1]) { at -= 1 }
+    at
+}

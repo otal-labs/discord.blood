@@ -1,0 +1,231 @@
+namespace discord.rest
+
+priv const USER_AGENT: str = "DiscordBot (https://github.com/otal-labs/discord.blood, 0.1.0)"
+
+/// How often a request that failed on the way is sent in all.
+priv const MAX_TRIES: u64 = 4
+
+/// How often one request may get a 429. The limiter avoids them, so more than a few mean that waiting doesn't help, and
+/// Discord bans addresses that collect too many.
+priv const MAX_LIMITED: u64 = 5
+
+/// Who the requests are from. It has no `Show`, so that the token can't end up in a log.
+pub enum Auth { Bot(str), Bearer(str), None }
+
+pub struct Config {
+    pub auth: Auth,
+    pub api: str = "https://discord.com/api/v10",
+    /// Discord raises this for very large bots.
+    pub requests_per_second: u64 = 50,
+}
+
+/// The requests that wait and the limits they wait for. Only `Rest.Live` uses it.
+pub linear struct Line {
+    limiter: Limiter,
+    waiters: Vec<Waiter>,
+    /// Whether Discord has refused the token.
+    refused: bool,
+}
+
+/// A task that sleeps until its request may ask again.
+priv linear struct Waiter { id: u64, bell: std.sync.Shared<std.sync.WaitFlag> }
+
+pub fn open_line(config: Config) -> std.sync.Mutex<Line> {
+    let limiter = Limiter.new(std.num.max(config.requests_per_second, 1))
+    std.sync.Mutex.new(Line { limiter, waiters: Vec.new_linear(), refused: false })
+}
+
+pub fn close_line(move line: std.sync.Mutex<Line>) {
+    let Line { waiters, .. } = line.into_inner()
+    waiters.drain_with({ move waiter => waiter.ring() })
+}
+
+priv fn Waiter.ring(move waiter: Waiter) {
+    let Waiter { bell, .. } = move waiter
+    bell.with({ flag => flag.notify_all() })
+    bell.release()
+}
+
+/// Wakes the requests the limiter names, or all if nothing may be sent any more.
+priv fn Line.ring(mut line: Line) {
+    let i: u64 = 0
+    while i < line.waiters.len_linear() {
+        if line.refused || line.limiter.wake.contains(line.waiters.view_linear()[i].id) {
+            if (try line.waiters.swap_remove(i)) is .Ok(waiter) { waiter.ring() }
+        } else { i += 1 }
+    }
+    line.limiter.wake.clear()
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Waits until `bell` rings or `until` has come, and ends early if the task is cancelled.
+priv fn sleep_until(move bell: std.sync.Shared<std.sync.WaitFlag>, until: Option<u64>) needs { std.sys.Clock } {
+    let left: Option<u64> = match until {
+        .Some(at) => .Some(at.saturating_sub(now_ms()) * 1_000_000),
+        .None => .None,
+    }
+    let _ = bell.with({ flag => flag.wait_cancel(left) })
+    bell.release()
+}
+
+priv enum Next { Send, Sleep(Option<u64>), Refused, Cancelled }
+
+/// Returns once the request may go.
+priv fn wait_turn(line: std.sync.Mutex<Line>, mut ticket: Ticket, with_token: bool) needs { std.sys.Clock } fails { discord.Error } {
+    loop {
+        let now = now_ms()
+        let cancelled = std.tasks.scope_cancelled()
+        let bell = std.sync.Shared.new(std.sync.WaitFlag.new())
+        let next = line.with { mut l =>
+            l.forget(ticket.id)
+            let next = if with_token && l.refused { Next.Refused } else if cancelled { Next.Cancelled } else {
+                match l.limiter.poll(mut ticket, now) { .Send => Next.Send, .Wait(until) => Next.Sleep(until) }
+            }
+            match next {
+                .Send => {}
+                .Sleep(_) => l.waiters.push_linear(Waiter { id: ticket.id, bell: bell.share() }),
+                .Refused | .Cancelled => l.limiter.leave(ticket, now),
+            }
+            l.ring()
+            next
+        }
+        if next is .Sleep(until) { sleep_until(move bell, until); continue }
+        bell.release()
+        match next {
+            .Refused => fail .Unauthorized,
+            .Cancelled => fail .Cancelled,
+            _ => return,
+        }
+    }
+}
+
+/// Takes the task out of the sleeping ones, if nobody has woken it.
+priv fn Line.forget(mut line: Line, id: u64) {
+    let found: Option<u64> = .None
+    let waiters: [Waiter] = line.waiters.view_linear()
+    for i in 0..waiters.len() { if waiters[i].id == id { found = .Some(i) } }
+    if found is .Some(i) { if (try line.waiters.swap_remove(i)) is .Ok(waiter) { waiter.ring() } }
+}
+
+/// Sends a request, as often as it takes, once the limits allow it.
+pub fn send(line: std.sync.Mutex<Line>, config: Config, request: Request) -> Response needs { http.Client, std.sys.Clock } fails { discord.Error } {
+    let with_token = request.authorized && !(config.auth is .None)
+    let call = client_request(config, request, with_token)?
+    let major = Major.of_path(request.path)
+    let ticket = join_line(line, request, major)
+    let tries: u64 = 1
+    let limited: u64 = 0
+    loop {
+        wait_turn(line, mut ticket, with_token)?
+        let result = try http.Client.execute(call)
+        let reply = match result { .Ok(response) => read_limits(response), .Err(_) => Reply {} }
+        let now = now_ms()
+        if reply.status == 429 { limited += 1 }
+        line.with { mut l =>
+            l.limiter.finish(ticket, reply, now)
+            if reply.status == 401 && with_token { l.refused = true }
+            if reply.status == 429 && limited < MAX_LIMITED { l.limiter.again(mut ticket, now) }
+            l.ring()
+        }
+        let again = tries < MAX_TRIES && request.method.is_idempotent()
+        match move result {
+            .Ok(response) => {
+                if response.is_ok() { return Response { status: response.status, body: response.body } }
+                if response.status == 429 {
+                    if limited < MAX_LIMITED { continue }
+                    fail .RateLimited { route: request.route.clone(), retry_after_ms: reply.retry_after_ms }
+                }
+                if response.status == 401 && with_token { fail .Unauthorized }
+                if response.status < 500 || !again {
+                    fail .Api(discord.ApiError.from_body(response.status, request.route, response.body))
+                }
+            }
+            .Err(error) => {
+                let kind = match error { .Request { kind, .. } => "$kind", .Response { kind, .. } => "$kind" }
+                if error is .Request { kind, .. } {
+                    if kind is .Cancelled { fail .Cancelled }
+                    // Discord never saw this one, so it can go again whatever it does.
+                    let unsent = kind is .Connect | .Dns
+                    if unsent && tries < MAX_TRIES { again = true }
+                }
+                if !again { fail .Transport { detail: "${request.route}: $kind" } }
+            }
+        }
+        sleep_until(std.sync.Shared.new(std.sync.WaitFlag.new()), .Some(now_ms() + (125 << tries)))
+        tries += 1
+        ticket = join_line(line, request, major)
+    }
+}
+
+priv fn join_line(line: std.sync.Mutex<Line>, request: Request, major: Major) -> Ticket needs { std.sys.Clock } {
+    let now = now_ms()
+    line.with { mut l => l.limiter.enter(request.route, major, request.authorized, now) }
+}
+
+priv fn client_request(config: Config, request: Request, with_token: bool) -> http.ClientRequest fails { discord.Error } {
+    let call = http.ClientRequest.new(request.method, "${config.api}${request.path}")
+    match request.body {
+        .None => {}
+        .Json(text) => call = call.with_json_body(text),
+        .Fields(fields) => {
+            let pairs = ["${escaped(pair.0)}=${escaped(pair.1)}" for pair in fields]
+            call = call.with_text_body(std.text.join(pairs, "&"))
+            call.headers.set("Content-Type", "application/x-www-form-urlencoded") ?? ()
+        }
+        .Form(parts) => {
+            let (body, content_type) = encode_form(parts)
+            call = call.with_bytes_body(move body)
+            call.headers.set("Content-Type", content_type) ?? ()
+        }
+    }
+    call.headers.set("User-Agent", USER_AGENT) ?? ()
+    if request.reason is .Some(reason) { call.headers.set("X-Audit-Log-Reason", escaped(reason)) ?? () }
+    if with_token {
+        let value = match config.auth { .Bot(token) => "Bot $token", .Bearer(token) => "Bearer $token", .None => "" }
+        // A token with a line break in it, say. The error doesn't show it.
+        call.headers.set("Authorization", value) catch { _ => fail .Unauthorized }
+    }
+    call
+}
+
+priv fn read_limits(response: http.ClientResponse) -> Reply {
+    let headers: view http.ClientHeaders = response.headers
+    let reply = Reply {
+        status: response.status,
+        bucket: headers.get("X-RateLimit-Bucket") ?? "",
+        limit: std.num.parse_u64(headers.get("X-RateLimit-Limit") ?? "") ?? 0,
+        remaining: std.num.parse_u64(headers.get("X-RateLimit-Remaining") ?? "") ?? 0,
+        reset_after_ms: milliseconds(headers.get("X-RateLimit-Reset-After") ?? "") ?? 0,
+    }
+    if response.status != 429 { return reply }
+    // The body has fractions of a second, the header doesn't. A ban at the edge of Discord's network has no JSON.
+    let body = try std.json.decode_bytes<RateLimited>(response.body)
+    reply.banned = body.is_err()
+    let limited = body.unwrap_or(RateLimited {})
+    let header = milliseconds(headers.get("Retry-After") ?? "") ?? 1000
+    reply.global = limited.global || headers.get("X-RateLimit-Scope") == .Some("global")
+    reply.retry_after_ms = std.num.max(if limited.retry_after > 0.0 { to_ms(limited.retry_after) } else { header }, 1)
+    reply
+}
+
+@derive(std.Json, std.Eq)
+priv struct RateLimited { retry_after: f64 = 0.0, global: bool = false }
+
+priv fn milliseconds(seconds: str) -> Option<u64> {
+    match try std.num.parse_f64(seconds) { .Ok(n) => .Some(to_ms(n)), .Err(_) => .None }
+}
+
+/// Rounds up, so that a request never goes a moment too early.
+priv fn to_ms(seconds: f64) -> u64 { std.num.clamp((seconds * 1000.0).ceil(), 0.0, 1.0e12).to_u64() }
+
+/// The channel, guild, webhook or interaction whose own limits a request to `path` counts towards.
+pub fn Major.of_path(path: str) -> Major {
+    let parts = path[0..path.find("?") ?? path.len()].clone().split("/")
+    if parts.len() < 3 { return Major {} }
+    let kind = parts[1]
+    if kind != "channels" && kind != "guilds" && kind != "webhooks" && kind != "interactions" { return Major {} }
+    let id = std.num.parse_u64(parts[2]) ?? 0
+    let has_token = parts.len() > 3 && (kind == "webhooks" || kind == "interactions")
+    Major { id, token: if has_token { std.hash.xxh64(parts[3], 0) } else { 0 } }
+}

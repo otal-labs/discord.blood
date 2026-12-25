@@ -1,0 +1,35 @@
+namespace discord
+
+/// What the token endpoint answers. Discord's OpenAPI file has none of the types here.
+@derive(std.Json, std.Eq, std.Show)
+pub struct OAuth2Token {
+    pub access_token: Secret = Secret {},
+    pub token_type: str = "",
+    /// Seconds.
+    pub expires_in: i64 = 0,
+    /// Missing for client credentials and for a child application.
+    pub refresh_token: Option<Secret> = .None,
+    /// Only with the scope `openid`.
+    pub id_token: Option<Secret> = .None,
+    /// Separated by spaces.
+    pub scope: str = "",
+    /// Only with the scope `webhook.incoming`.
+    pub webhook: Option<GuildIncomingWebhook> = .None,
+    /// Only with the scope `bot`.
+    pub guild: Option<Boxed<Guild>> = .None,
+}
+
+/// What a device without a browser shows its user.
+@derive(std.Json, std.Eq, std.Show)
+pub struct DeviceAuthorization {
+    pub device_code: Secret = Secret {},
+    pub user_code: str = "",
+    /// Where the user enters `user_code`.
+    pub verification_uri: str = "",
+    /// The same with the code in it, for a QR code.
+    pub verification_uri_complete: str = "",
+    /// Seconds.
+    pub expires_in: i64 = 0,
+    /// How many seconds to wait between two tries of `exchange_device_code`.
+    pub interval: i64 = 5,
+}

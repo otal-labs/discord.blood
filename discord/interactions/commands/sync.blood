@@ -1,0 +1,71 @@
+namespace discord.interactions
+
+/// Overwrites the commands if `wanted` differs from what Discord has.
+pub fn replace_commands(application_id: discord.Snowflake, guild_id: Option<discord.Snowflake>, move wanted: Vec<discord.CommandDefinition>) -> bool
+    needs { discord.Rest } fails { discord.Error } {
+    let route = "/applications/{application_id}/commands"
+    let path = "/applications/$application_id/commands"
+    if guild_id is .Some(guild) {
+        route = "/applications/{application_id}/guilds/{guild_id}/commands"
+        path = "/applications/$application_id/guilds/$guild/commands"
+    }
+    let ask = discord.rest.Request { method: .Get, route: "GET $route", path: "$path?with_localizations=true" }
+    let live: Vec<discord.CommandDefinition> = discord.Rest.execute(ask)?.json_list()?
+    if !wanted.any({ command => command.type == .PrimaryEntryPoint }) {
+        // Discord makes this one for an app with an Activity, and refuses a list without it.
+        for command in live { if command.type == .PrimaryEntryPoint { wanted.push(command.clone()) } }
+    }
+    if same_commands(wanted, live) { return false }
+    let change = discord.rest.Request { method: .Put, route: "PUT $route", path, body: .Json(std.json.encode(wanted)) }
+    let _ = discord.Rest.execute(change)?
+    true
+}
+
+/// Whether Discord would answer `wanted` with `live`. The order of commands doesn't matter, that of options does.
+pub fn same_commands(wanted: Vec<discord.CommandDefinition>, live: Vec<discord.CommandDefinition>) -> bool {
+    if wanted.len() != live.len() { return false }
+    for command in wanted {
+        let .Some(found) = live.find({ one => one.name == command.name && one.type == command.type }) else { return false }
+        if !same_command(command, found) { return false }
+    }
+    true
+}
+
+priv fn same_command(wanted: discord.CommandDefinition, live: discord.CommandDefinition) -> bool {
+    // Discord fills these in when they're left to the application's settings.
+    let contexts: Option<Vec<discord.InteractionContextType>> = if wanted.contexts.is_some() { live.contexts.clone() } else { .None }
+    let integration_types: Option<Vec<discord.ApplicationIntegrationType>> = if wanted.integration_types.is_some() { live.integration_types.clone() } else { .None }
+    comparable(wanted) == comparable(discord.CommandDefinition { contexts, integration_types, ..live.clone() })
+}
+
+priv fn comparable(command: discord.CommandDefinition) -> discord.CommandDefinition {
+    discord.CommandDefinition {
+        name_localizations: filled(command.name_localizations),
+        description_localizations: filled(command.description_localizations),
+        options: [comparable_option(option) for option in command.options],
+        handler: if command.type == .PrimaryEntryPoint { command.handler } else { .None },
+        ..command.clone()
+    }
+}
+
+priv fn comparable_option(option: discord.OptionDefinition) -> discord.OptionDefinition {
+    discord.OptionDefinition {
+        name_localizations: filled(option.name_localizations),
+        description_localizations: filled(option.description_localizations),
+        options: [comparable_option(inner) for inner in option.options],
+        min_value: as_number(option.min_value),
+        max_value: as_number(option.max_value),
+        ..option.clone()
+    }
+}
+
+/// Discord answers with `{}` or `null` where nothing was sent.
+priv fn filled(map: Option<Map<str, str>>) -> Option<Map<str, str>> {
+    if map is .Some(texts) { if texts.len() > 0 { return .Some(texts.clone()) } }
+    .None
+}
+
+/// 2 and 2.0 are the same limit.
+priv fn as_number(value: Option<discord.InputValue>) -> Option<discord.InputValue> {
+    if value is .Some(.Integer(n)) { .Some(.Number(n.to_f64())) } else { value.clone() }
+}

@@ -1,0 +1,128 @@
+namespace discord
+
+/// What a member or role may do. Discord sends the bits as a decimal string.
+@derive(std.Copy, std.Default, std.Eq, std.Hash, std.Show)
+pub struct Permissions { pub bits: u64 = 0 }
+
+/// Allows creation of instant invites.
+pub const Permissions.CREATE_INSTANT_INVITE: Permissions = Permissions { bits: 1 << 0 }
+/// Allows kicking members.
+pub const Permissions.KICK_MEMBERS: Permissions = Permissions { bits: 1 << 1 }
+/// Allows banning members.
+pub const Permissions.BAN_MEMBERS: Permissions = Permissions { bits: 1 << 2 }
+/// Allows all permissions and bypasses channel permission overwrites.
+pub const Permissions.ADMINISTRATOR: Permissions = Permissions { bits: 1 << 3 }
+/// Allows management and editing of channels.
+pub const Permissions.MANAGE_CHANNELS: Permissions = Permissions { bits: 1 << 4 }
+/// Allows management and editing of the guild.
+pub const Permissions.MANAGE_GUILD: Permissions = Permissions { bits: 1 << 5 }
+/// Allows for adding new reactions to messages.
+pub const Permissions.ADD_REACTIONS: Permissions = Permissions { bits: 1 << 6 }
+/// Allows for viewing of audit logs.
+pub const Permissions.VIEW_AUDIT_LOG: Permissions = Permissions { bits: 1 << 7 }
+/// Allows for using priority speaker in a voice channel.
+pub const Permissions.PRIORITY_SPEAKER: Permissions = Permissions { bits: 1 << 8 }
+/// Allows the user to go live.
+pub const Permissions.STREAM: Permissions = Permissions { bits: 1 << 9 }
+/// Allows guild members to view a channel, which includes reading messages in text channels and joining voice channels.
+pub const Permissions.VIEW_CHANNEL: Permissions = Permissions { bits: 1 << 10 }
+/// Allows for sending messages in a channel and creating threads in a forum (does not allow sending messages in threads).
+pub const Permissions.SEND_MESSAGES: Permissions = Permissions { bits: 1 << 11 }
+/// Allows for sending of /tts messages.
+pub const Permissions.SEND_TTS_MESSAGES: Permissions = Permissions { bits: 1 << 12 }
+/// Allows for deletion of other users messages.
+pub const Permissions.MANAGE_MESSAGES: Permissions = Permissions { bits: 1 << 13 }
+/// Links sent by users with this permission will be auto-embedded.
+pub const Permissions.EMBED_LINKS: Permissions = Permissions { bits: 1 << 14 }
+/// Allows for uploading images and files.
+pub const Permissions.ATTACH_FILES: Permissions = Permissions { bits: 1 << 15 }
+/// Allows for reading of message history.
+pub const Permissions.READ_MESSAGE_HISTORY: Permissions = Permissions { bits: 1 << 16 }
+/// Allows for using the @everyone tag to notify all users in a channel, and the @here tag to notify all online users in a channel.
+pub const Permissions.MENTION_EVERYONE: Permissions = Permissions { bits: 1 << 17 }
+/// Allows the usage of custom emojis from other servers.
+pub const Permissions.USE_EXTERNAL_EMOJIS: Permissions = Permissions { bits: 1 << 18 }
+/// Allows for viewing guild insights.
+pub const Permissions.VIEW_GUILD_INSIGHTS: Permissions = Permissions { bits: 1 << 19 }
+/// Allows for joining of a voice channel.
+pub const Permissions.CONNECT: Permissions = Permissions { bits: 1 << 20 }
+/// Allows for speaking in a voice channel.
+pub const Permissions.SPEAK: Permissions = Permissions { bits: 1 << 21 }
+/// Allows for muting members in a voice channel.
+pub const Permissions.MUTE_MEMBERS: Permissions = Permissions { bits: 1 << 22 }
+/// Allows for deafening of members in a voice channel.
+pub const Permissions.DEAFEN_MEMBERS: Permissions = Permissions { bits: 1 << 23 }
+/// Allows for moving of members between voice channels.
+pub const Permissions.MOVE_MEMBERS: Permissions = Permissions { bits: 1 << 24 }
+/// Allows for using voice-activity-detection in a voice channel.
+pub const Permissions.USE_VAD: Permissions = Permissions { bits: 1 << 25 }
+/// Allows for modification of own nickname.
+pub const Permissions.CHANGE_NICKNAME: Permissions = Permissions { bits: 1 << 26 }
+/// Allows for modification of other users nicknames.
+pub const Permissions.MANAGE_NICKNAMES: Permissions = Permissions { bits: 1 << 27 }
+/// Allows management and editing of roles.
+pub const Permissions.MANAGE_ROLES: Permissions = Permissions { bits: 1 << 28 }
+/// Allows management and editing of webhooks.
+pub const Permissions.MANAGE_WEBHOOKS: Permissions = Permissions { bits: 1 << 29 }
+/// Allows for editing and deleting emojis, stickers, and soundboard sounds created by all users.
+pub const Permissions.MANAGE_GUILD_EXPRESSIONS: Permissions = Permissions { bits: 1 << 30 }
+/// Allows members to use application commands, including slash commands and context menu commands.
+pub const Permissions.USE_APPLICATION_COMMANDS: Permissions = Permissions { bits: 1 << 31 }
+/// Allows for requesting to speak in stage channels.
+pub const Permissions.REQUEST_TO_SPEAK: Permissions = Permissions { bits: 1 << 32 }
+/// Allows for editing and deleting scheduled events created by all users.
+pub const Permissions.MANAGE_EVENTS: Permissions = Permissions { bits: 1 << 33 }
+/// Allows for deleting and archiving threads, and viewing all private threads.
+pub const Permissions.MANAGE_THREADS: Permissions = Permissions { bits: 1 << 34 }
+/// Allows for creating public and announcement threads.
+pub const Permissions.CREATE_PUBLIC_THREADS: Permissions = Permissions { bits: 1 << 35 }
+/// Allows for creating private threads.
+pub const Permissions.CREATE_PRIVATE_THREADS: Permissions = Permissions { bits: 1 << 36 }
+/// Allows the usage of custom stickers from other servers.
+pub const Permissions.USE_EXTERNAL_STICKERS: Permissions = Permissions { bits: 1 << 37 }
+/// Allows for sending messages in threads.
+pub const Permissions.SEND_MESSAGES_IN_THREADS: Permissions = Permissions { bits: 1 << 38 }
+/// Allows for using Activities (applications with the EMBEDDED flag).
+pub const Permissions.USE_EMBEDDED_ACTIVITIES: Permissions = Permissions { bits: 1 << 39 }
+/// Allows for timing out users to prevent them from sending or reacting to messages in chat and threads, and from speaking in voice and stage channels.
+pub const Permissions.MODERATE_MEMBERS: Permissions = Permissions { bits: 1 << 40 }
+/// Allows for viewing role subscription insights.
+pub const Permissions.VIEW_CREATOR_MONETIZATION_ANALYTICS: Permissions = Permissions { bits: 1 << 41 }
+/// Allows for using soundboard in a voice channel.
+pub const Permissions.USE_SOUNDBOARD: Permissions = Permissions { bits: 1 << 42 }
+/// Allows for creating emojis, stickers, and soundboard sounds, and editing and deleting those created by the current user.
+pub const Permissions.CREATE_GUILD_EXPRESSIONS: Permissions = Permissions { bits: 1 << 43 }
+/// Allows for creating scheduled events, and editing and deleting those created by the current user.
+pub const Permissions.CREATE_EVENTS: Permissions = Permissions { bits: 1 << 44 }
+/// Allows the usage of custom soundboard sounds from other servers.
+pub const Permissions.USE_EXTERNAL_SOUNDS: Permissions = Permissions { bits: 1 << 45 }
+/// Allows sending voice messages.
+pub const Permissions.SEND_VOICE_MESSAGES: Permissions = Permissions { bits: 1 << 46 }
+/// Allows setting voice channel status.
+pub const Permissions.SET_VOICE_CHANNEL_STATUS: Permissions = Permissions { bits: 1 << 48 }
+/// Allows sending polls.
+pub const Permissions.SEND_POLLS: Permissions = Permissions { bits: 1 << 49 }
+/// Allows user-installed apps to send public responses.
+pub const Permissions.USE_EXTERNAL_APPS: Permissions = Permissions { bits: 1 << 50 }
+/// Allows pinning and unpinning messages.
+pub const Permissions.PIN_MESSAGES: Permissions = Permissions { bits: 1 << 51 }
+/// Allows bypassing slowmode restrictions.
+pub const Permissions.BYPASS_SLOWMODE: Permissions = Permissions { bits: 1 << 52 }
+
+/// Whether every flag of `wanted` is set.
+pub fn Permissions.contains(flags: Permissions, wanted: Permissions) -> bool { flags.bits & wanted.bits == wanted.bits }
+pub fn Permissions.union(a: Permissions, b: Permissions) -> Permissions { Permissions { bits: a.bits | b.bits } }
+pub fn Permissions.without(flags: Permissions, removed: Permissions) -> Permissions { Permissions { bits: flags.bits & ~removed.bits } }
+
+/// Accepts a bare number too: Discord reads both.
+impl std.Json for Permissions {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(Snowflake { value: x.bits }, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let read: Snowflake = std.Json.from_json_at(bytes, mut at, depth)?
+        Permissions { bits: read.value }
+    }
+    fn absent() -> Self fails { std.json.Bad } { Permissions {} }
+}

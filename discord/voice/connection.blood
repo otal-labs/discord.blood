@@ -1,0 +1,417 @@
+namespace discord.voice
+
+/// What a call needs from the system.
+pub bundle Host = {
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, http.HostLookup,
+}
+
+/// Why a call could not be joined.
+@derive(std.Copy, std.Eq, std.Show)
+pub enum JoinError {
+    /// The endpoint isn't a host name this package can reach.
+    BadEndpoint,
+    /// The operating system refused a socket or gave no random bytes.
+    System,
+}
+
+/// Far more than any message of the voice gateway.
+priv const MAX_MESSAGE: u64 = 4_194_304
+/// UDP loses packets, so the question for the outside address is repeated.
+priv const DISCOVERY_RETRY_MS: u64 = 1_000
+priv const DISCOVERY_ATTEMPTS: u64 = 5
+priv const FILE_CHUNK: u64 = 16_384
+/// Larger than any packet that fits an Ethernet frame.
+priv const MAX_DATAGRAM: u64 = 4_096
+priv const WEBSOCKET: u64 = 1
+priv const DATAGRAMS: u64 = 2
+
+/// A voice call. `next_event` does all its work, so call it in a loop: heartbeats, playback and
+/// reconnecting wait while nobody does. End it with `leave`.
+pub struct Connection {
+    priv session: Session,
+    priv player: Player = Player {},
+    priv ogg: OggReader = OggReader {},
+    priv file: Option<OpenFile>,
+    priv socket: Option<discord.ws.Socket>,
+    priv udp: Option<std.os.Fd>,
+    priv poll: std.sys.Poller,
+    priv discovery: Option<Discovery> = .None,
+    priv reconnect_at: u64 = 0,
+    /// Whether NeedAudio is out and not yet answered.
+    priv asked_for_audio: bool = false,
+    priv events: std.VecDeque<Event> = std.VecDeque.new(),
+    priv actions: Vec<Action> = [],
+    priv frame: Vec<u8> = [],
+    priv sealed: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv packet: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv struct OpenFile { fd: std.os.Fd, at: u64 }
+
+@derive(std.Copy)
+priv struct Discovery { ssrc: u32, attempts: u64, retry_at: u64 }
+
+/// Starts joining a call. The rest happens in `next_event`, which says `Connected` once audio can flow.
+pub fn join(move server: Server, options: Options = .{}) -> Connection needs { Host } fails { JoinError } {
+    let session = new_session(server, options) catch { _ => fail JoinError.System }
+    let _ = http.ws_parse_url(gateway_url(session)) catch { _ => fail JoinError.BadEndpoint }
+    let poll = std.sys.Poll.open() catch { std.sys.IoError { .. } => fail JoinError.System }
+    Connection { session, file: .None, socket: .None, udp: .None, poll }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Runs the call until something happens or `deadline_ms` passes, on the clock of
+/// `std.sys.Clock.now` in milliseconds. After `Closed` there is nothing more.
+pub fn Connection.next_event(mut call: Connection, deadline_ms: u64) -> Option<Event> needs { Host } {
+    loop {
+        if call.events.pop_front() is .Some(event) { return .Some(event) }
+        if call.session.link is .Closed { return .None }
+        let now = now_ms()
+        advance(mut call, now)
+        if !call.events.is_empty() { continue }
+        if now >= deadline_ms { return .None }
+        wait(mut call, std.num.min(deadline_ms, next_wake(call, now)))
+    }
+}
+
+/// Plays an Ogg Opus file, in place of whatever was playing. `Finished` says when it is over, also
+/// when the file can't be read further. Other formats need converting first, as in
+/// `ffmpeg -i in.mp3 -c:a libopus out.opus`: this package doesn't encode audio.
+pub fn Connection.play_file(mut call: Connection, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    call.play_stream()
+    replace_file(mut call, .Some(OpenFile { fd, at: 0 }))
+}
+
+/// Plays audio that `feed` or `feed_packet` supplies from now on, in place of whatever was playing.
+/// `NeedAudio` asks for more. `finish` marks its end.
+pub fn Connection.play_stream(mut call: Connection) needs { std.sys.Fs } {
+    replace_file(mut call, .None)
+    call.ogg = OggReader {}
+    call.asked_for_audio = false
+    start_playing(mut call.player)
+}
+
+/// Adds the next bytes of an Ogg Opus stream, cut anywhere.
+pub fn Connection.feed(mut call: Connection, ogg: [u8]) {
+    let packets: Vec<Vec<u8>> = []
+    call.ogg.push(ogg, mut packets)
+    for packet in move packets { queue_packet(mut call.player, move packet) }
+    call.asked_for_audio = false
+}
+
+/// Adds one bare Opus packet, such as a frame somebody else sent.
+pub fn Connection.feed_packet(mut call: Connection, opus: [u8]) {
+    queue_packet(mut call.player, opus.to_vec())
+    call.asked_for_audio = false
+}
+
+/// No more audio comes. What was fed still plays.
+pub fn Connection.finish(mut call: Connection) { call.player.is_finished = true }
+
+pub fn Connection.pause(mut call: Connection) { call.player.is_paused = true }
+
+pub fn Connection.resume(mut call: Connection) { call.player.is_paused = false }
+
+/// Ends playback at once. `Finished` follows.
+pub fn Connection.stop(mut call: Connection) needs { std.sys.Fs } {
+    replace_file(mut call, .None)
+    stop_playing(mut call.player)
+}
+
+/// Leaves the call and closes its sockets. Tell the main gateway too, with an Update Voice State
+/// that has no channel.
+pub fn Connection.leave(move call: Connection) needs { Host } {
+    close_session(mut call.session, .Left, mut call.actions)
+    perform(mut call, now_ms())
+    let Connection { file, socket, udp, poll, .. } = move call
+    match move file { .Some(OpenFile { fd, .. }) => std.sys.Fs.close_quiet(move fd), .None => () }
+    match move socket { .Some(socket) => socket.abort(), .None => () }
+    match move udp { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => () }
+    let _ = try std.sys.Poll.close(mut poll)
+}
+
+priv fn replace_file(mut call: Connection, move next: Option<OpenFile>) needs { std.sys.Fs } {
+    let file = move call.file
+    call.file = next
+    match move file { .Some(OpenFile { fd, .. }) => std.sys.Fs.close_quiet(move fd), .None => () }
+}
+
+/// Does everything that is due at `now`.
+priv fn advance(mut call: Connection, now: u64) needs { Host } {
+    if call.socket is .None && call.session.link is .Down && now >= call.reconnect_at { open_socket(mut call, now) }
+    read_socket(mut call, now)
+    read_datagrams(mut call, now)
+    if call.discovery is .Some(discovery) { if now >= discovery.retry_at { ask_for_address(mut call, now) } }
+    if now >= next_tick(call.session) { tick(mut call.session, now, mut call.actions) }
+    perform(mut call, now)
+    play(mut call, now)
+    perform(mut call, now)
+}
+
+/// When `advance` has something to do again, if nothing arrives before.
+priv fn next_wake(call: Connection, now: u64) -> u64 {
+    let at = next_tick(call.session)
+    if call.session.link is .Down { at = std.num.min(at, call.reconnect_at) }
+    if call.discovery is .Some(discovery) { at = std.num.min(at, discovery.retry_at) }
+    if !is_on_hold(call) { at = std.num.min(at, due_at(call.player)) }
+    at
+}
+
+/// Sleeps until `until`, or until a socket has something to read.
+priv fn wait(mut call: Connection, until: u64) needs { Host } {
+    let now = std.sys.Clock.now()
+    let until_ns = until.saturating_mul(1_000_000)
+    let ready: Vec<std.sys.PollEvent> = []
+    let _ = try std.sys.Poll.wait(mut call.poll, mut ready, .Some(if until_ns > now { until_ns - now } else { 0 }))
+}
+
+/// Carries out what the session asked for.
+priv fn perform(mut call: Connection, now: u64) needs { Host } {
+    while !call.actions.is_empty() {
+        for action in move std.mem.replace(mut call.actions, []) {
+            match move action {
+                .SendText(message) => send(mut call, .Text(message), now),
+                .SendBinary(message) => send(mut call, .Binary(message), now),
+                .SendDatagram(packet) => send_datagram(call, packet),
+                .Discover { ip, port, ssrc } => open_udp(mut call, ip, port, ssrc, now),
+                .Reconnect { at } => {
+                    replace_socket(mut call, .None)
+                    call.reconnect_at = at
+                }
+                .Emit(event) => call.events.push_back(event),
+                .Close(reason) => {
+                    replace_socket(mut call, .None)
+                    call.events.push_back(.Closed(reason))
+                }
+            }
+        }
+    }
+}
+
+/// Drops the WebSocket, if there is one, for the next.
+priv fn replace_socket(mut call: Connection, move next: Option<discord.ws.Socket>) needs { Host } {
+    let socket = move call.socket
+    call.socket = next
+    match move socket {
+        .Some(socket) => {
+            let _ = try std.sys.Poll.deregister(mut call.poll, socket.raw_fd())
+            // A normal close would end the session, and a resume may follow.
+            socket.abort()
+        }
+        .None => (),
+    }
+}
+
+// shortcut: connecting blocks, so audio pauses for as long as a reconnect's handshakes take. Dial in a
+// task of its own once that is audible.
+priv fn open_socket(mut call: Connection, now: u64) needs { Host } {
+    match move dial(gateway_url(call.session)) {
+        .Ok(socket) => {
+            let fd = socket.raw_fd()
+            replace_socket(mut call, .Some(socket))
+            let watched = try std.sys.Poll.register(mut call.poll, fd, .{ raw: WEBSOCKET }, std.sys.Interest.of(.Readable))
+            if watched.is_ok() { socket_opened(mut call.session, mut call.actions) }
+            else { socket_lost(mut call.session, .System, now, mut call.actions) }
+        }
+        .Err(cause) => socket_lost(mut call.session, cause, now, mut call.actions),
+    }
+    perform(mut call, now)
+}
+
+priv fn dial(url: str) -> Result<discord.ws.Socket, LostCause> needs { Host } {
+    try { .Ok(discord.ws.Socket.dial(url, discord.ws.Dial { max_message: MAX_MESSAGE })?) } catch {
+        discord.ws.Error.BadUrl | discord.ws.Error.Insecure | discord.ws.Error.NoAddress => .Err(.Unresolved),
+        discord.ws.Error.Network(_) | discord.ws.Error.TimedOut => .Err(.Unreachable),
+        discord.ws.Error.Tls(error) => .Err(.TlsFailed { error }),
+        discord.ws.Error.Refused(_) | discord.ws.Error.Broken(_) | discord.ws.Error.Ended => .Err(.HandshakeFailed),
+    }
+}
+
+priv fn send(mut call: Connection, message: http.WsMessage, now: u64) needs { Host } {
+    let socket = move call.socket
+    let is_sent = match move socket {
+        .Some(socket) => {
+            let result = match message {
+                .Text(text) => try socket.send_text(text),
+                .Binary(data) => try socket.send_binary(data),
+            }
+            call.socket = .Some(socket)
+            result.is_ok()
+        }
+        .None => {
+            call.socket = .None
+            true
+        }
+    }
+    if !is_sent { socket_lost(mut call.session, .Dropped { code: .None }, now, mut call.actions) }
+}
+
+priv enum Incoming { Text(str), Binary(Vec<u8>), Closed { code: Option<u16> }, Nothing }
+
+/// Reads every WebSocket message that has arrived.
+priv fn read_socket(mut call: Connection, now: u64) needs { Host } {
+    while call.socket is .Some(_) {
+        let socket = move call.socket
+        let incoming: Incoming = match move socket {
+            .Some(socket) => {
+                let incoming = next_incoming(mut socket)
+                call.socket = .Some(socket)
+                incoming
+            }
+            .None => {
+                call.socket = .None
+                .Nothing
+            }
+        }
+        match move incoming {
+            .Text(message) => receive_text(mut call.session, message, now, mut call.actions),
+            .Binary(message) => receive_binary(mut call.session, message, now, mut call.actions),
+            .Closed { code } => socket_lost(mut call.session, .Dropped { code }, now, mut call.actions),
+            .Nothing => return,
+        }
+        perform(mut call, now)
+    }
+}
+
+priv fn next_incoming(mut socket: discord.ws.Socket) -> Incoming needs { Host } {
+    try {
+        loop {
+            match socket.next()? {
+                .Message { kind, at } => {
+                    let message = socket.view(at)
+                    if kind == .Binary { break Incoming.Binary(message.to_vec()) }
+                    let text = std.text.from_utf8_slice(message) catch { std.Malformed { .. } => break Incoming.Closed { code: .None } }
+                    break Incoming.Text(text)
+                }
+                .Closed { code, .. } => break Incoming.Closed { code },
+                .Nothing => if !socket.fill()? { break Incoming.Nothing },
+            }
+        }
+    } catch {
+        discord.ws.Error.BadUrl | discord.ws.Error.Insecure | discord.ws.Error.NoAddress | discord.ws.Error.TimedOut | discord.ws.Error.Network(_)
+            | discord.ws.Error.Tls(_) | discord.ws.Error.Refused(_) | discord.ws.Error.Broken(_) | discord.ws.Error.Ended => .Closed { code: .None },
+    }
+}
+
+/// Opens the UDP socket for the voice server and starts asking for this client's outside address.
+priv fn open_udp(mut call: Connection, ip: str, port: u16, ssrc: u32, now: u64) needs { Host } {
+    let udp = move call.udp
+    match move udp {
+        .Some(fd) => {
+            let _ = try std.sys.Poll.deregister_fd(mut call.poll, fd.borrow())
+            std.sys.Net.close_quiet(move fd)
+        }
+        .None => (),
+    }
+    let opened: Option<std.os.Fd> = try {
+        .Some(std.sys.dial_udp(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(ip)?, port))?)
+    } catch {
+        std.Malformed { .. } | std.sys.IoError { .. } => .None,
+    }
+    match move opened {
+        .Some(fd) => {
+            let unblocked = try std.sys.Net.set_nonblocking(fd, true)
+            let watched = try std.sys.Poll.register_fd(mut call.poll, fd.borrow(), .{ raw: DATAGRAMS }, std.sys.Interest.of(.Readable))
+            call.udp = .Some(fd)
+            call.discovery = .Some(Discovery { ssrc, attempts: 0, retry_at: now })
+            // A blocking socket would stop the whole call.
+            if unblocked.is_err() || watched.is_err() { close_session(mut call.session, .Lost { cause: .System }, mut call.actions) }
+        }
+        .None => {
+            call.udp = .None
+            close_session(mut call.session, .Lost { cause: .NoUdp }, mut call.actions)
+        }
+    }
+}
+
+priv fn ask_for_address(mut call: Connection, now: u64) needs { Host } {
+    let .Some(discovery) = call.discovery else { return }
+    let ssrc = discovery.ssrc
+    let attempts = discovery.attempts + 1
+    if attempts > DISCOVERY_ATTEMPTS {
+        call.discovery = .None
+        return close_session(mut call.session, .Lost { cause: .NoUdp }, mut call.actions)
+    }
+    call.discovery = .Some(Discovery { ssrc, attempts, retry_at: now + DISCOVERY_RETRY_MS })
+    send_datagram(call, discovery_request(ssrc))
+}
+
+/// UDP promises nothing, so a datagram that can't be sent counts as lost.
+priv fn send_datagram(call: Connection, packet: [u8]) needs { std.sys.Net } {
+    if call.udp is .Some(fd) { let _ = try std.sys.Net.send(fd, packet) }
+}
+
+/// Reads every datagram that has arrived.
+priv fn read_datagrams(mut call: Connection, now: u64) needs { Host } {
+    let media = std.bytes.Bytes.new()
+    loop {
+        let .Some(fd) = call.udp else { return }
+        call.packet.clear()
+        let _ = std.sys.Net.recv_from(fd, mut call.packet, MAX_DATAGRAM) catch { std.sys.IoError { .. } => return }
+        if call.discovery is .Some(discovery) {
+            if read_discovery(call.packet, discovery.ssrc) is .Some((address, port)) {
+                call.discovery = .None
+                discovered(mut call.session, address, port, mut call.actions)
+                continue
+            }
+        }
+        media.clear()
+        let opened = try open_audio(mut call.session, call.packet, now, mut call.sealed, mut media)
+        if opened is .Ok(.Some(user)) { call.events.push_back(.Audio { user, opus: media.view_of().to_vec() }) }
+    }
+}
+
+/// Whether playback holds because somebody listens but nothing can be sent yet, mostly for want of
+/// keys. With nobody there it goes on unheard, as time does.
+priv fn is_on_hold(call: Connection) -> bool { !can_send(call.session) && !is_alone(call.session) }
+
+/// Sends the frames that are due.
+priv fn play(mut call: Connection, now: u64) needs { Host } {
+    while is_hungry(call.player) && call.file is .Some(_) { read_file(mut call) }
+    if is_hungry(call.player) && !call.asked_for_audio {
+        call.asked_for_audio = true
+        call.events.push_back(.NeedAudio)
+    }
+    if is_on_hold(call) { return }
+    while due_at(call.player) <= now {
+        match next_frame(mut call.player, now, mut call.frame) {
+            .Frame { samples } => {
+                if !can_send(call.session) { continue }
+                speak(mut call, true)
+                call.packet.clear()
+                let sealed = try seal_audio(mut call.session, call.frame, samples, mut call.sealed, mut call.packet)
+                if sealed is .Ok(true) { send_datagram(call, call.packet) }
+            }
+            .End => call.events.push_back(.Finished),
+            .Wait => return,
+        }
+    }
+    if due_at(call.player) == std.u64.MAX { speak(mut call, false) }
+}
+
+priv fn speak(mut call: Connection, is_speaking: bool) needs { Host } {
+    set_speaking(mut call.session, is_speaking, mut call.actions)
+    // The gateway has to know before the first packet arrives.
+    perform(mut call, now_ms())
+}
+
+/// Reads the next piece of the file that plays. Its end, and an error, end the audio.
+priv fn read_file(mut call: Connection) needs { std.sys.Fs } {
+    let chunk = std.bytes.Bytes.new()
+    let file = move call.file
+    match move file {
+        .Some(file) => {
+            let len = std.sys.Fs.read_at(file.fd, file.at, FILE_CHUNK, mut chunk) catch { std.sys.IoError { .. } => 0 }
+            file.at += len
+            call.file = .Some(file)
+        }
+        .None => call.file = .None,
+    }
+    call.feed(chunk)
+    if chunk.is_empty() {
+        replace_file(mut call, .None)
+        call.finish()
+    }
+}

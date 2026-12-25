@@ -1,11 +1,11 @@
 namespace discord
 
 /// One JSON value kept as its source text, for data this version has no type for.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Default, std.Eq, std.Show)
 @std.Json(transparent)
 pub struct RawJson { @std.Json(raw) pub text: str = "null" }
 
 /// Reads the value as `T`.
 pub fn RawJson.decode<T: std.Json>(json: RawJson) -> T fails { std.json.Bad } {
-    std.json.decode(json.text)?
+    decode_json(json.text)?
 }

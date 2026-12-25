@@ -1,0 +1,130 @@
+namespace discord.cache
+
+/// Enough locks that the gateway's workers, which each have guilds of their own, seldom meet.
+priv const STRIPES: u64 = 16
+
+priv struct Store {
+    /// By guild ID.
+    guilds: Vec<std.sync.Mutex<Map<discord.Snowflake, GuildEntry>>>,
+    /// By user ID.
+    users: Vec<std.sync.Mutex<Map<discord.Snowflake, UserEntry>>>,
+}
+
+priv struct GuildEntry {
+    guild: Guild,
+    channels: Map<discord.Snowflake, Channel> = Map.new(),
+    roles: Vec<Role> = [],
+    members: Map<discord.Snowflake, Member> = Map.new(),
+    voice_states: Map<discord.Snowflake, VoiceState> = Map.new(),
+    emojis: Vec<Emoji> = [],
+}
+
+/// A user is kept once for all guilds, and dropped with their last cached membership.
+priv struct UserEntry { user: User, memberships: u64 }
+
+priv fn new_store() -> Store {
+    let guilds = Vec.new_linear<std.sync.Mutex<Map<discord.Snowflake, GuildEntry>>>()
+    let users = Vec.new_linear<std.sync.Mutex<Map<discord.Snowflake, UserEntry>>>()
+    for _ in 0..STRIPES {
+        guilds.push_linear(std.sync.Mutex.new(Map.new<discord.Snowflake, GuildEntry>()))
+        users.push_linear(std.sync.Mutex.new(Map.new<discord.Snowflake, UserEntry>()))
+    }
+    Store { guilds, users }
+}
+
+priv fn drop_store(move store: Store) {
+    let Store { guilds, users } = move store
+    guilds.drain_with { move m => let _ = m.into_inner() }
+    users.drain_with { move m => let _ = m.into_inner() }
+}
+
+/// The low bits of an ID are a counter that's mostly 0, and the bits above them are the time.
+priv fn stripe(id: discord.Snowflake) -> u64 { (id.value >> 22) % STRIPES }
+
+priv fn read<T>(store: Store, guild: discord.Snowflake, look: (GuildEntry) -> Option<T> from {}) -> Option<T> {
+    let found: Option<T> = .None
+    change(store, guild) { mut g => found = look(g) }
+    found
+}
+
+/// Changes the guild's entry, if there is one.
+priv fn change(store: Store, guild: discord.Snowflake, edit: (mut GuildEntry) -> () from { edit }) {
+    store.guilds[stripe(guild)].with { mut guilds =>
+        if guilds.index_of_opt(guild) is .Some(i) { guilds.with_value_mut(i, edit) }
+    }
+}
+
+priv fn all_guild_ids(store: Store) -> Vec<discord.Snowflake> {
+    let ids: Vec<discord.Snowflake> = []
+    for i in 0..STRIPES { store.guilds[i].with { mut guilds => ids.append_move(guilds.keys_view().to_vec()) } }
+    ids
+}
+
+priv fn find_user(store: Store, id: discord.Snowflake) -> Option<User> {
+    store.users[stripe(id)].with { mut users => if users.get_view(id) is .Some(entry) { Option.Some(entry.user.clone()) } else { .None } }
+}
+
+/// Counts one more membership with `joined`, or only takes in the user's new name and avatar.
+priv fn keep_user(store: Store, user: discord.User, joined: bool) {
+    store.users[stripe(user.id)].with { mut users =>
+        match users.index_of_opt(user.id) {
+            .Some(i) => users.with_value_mut(i) { mut entry =>
+                entry.user = user_of(user)
+                if joined { entry.memberships += 1 }
+            },
+            .None => if joined { users.insert(user.id, UserEntry { user: user_of(user), memberships: 1 }) },
+        }
+    }
+}
+
+priv fn release_users(store: Store, ids: [discord.Snowflake]) {
+    for id in ids {
+        store.users[stripe(id)].with { mut users =>
+            let last = false
+            if users.index_of_opt(id) is .Some(i) {
+                users.with_value_mut(i) { mut entry =>
+                    entry.memberships -= 1
+                    last = entry.memberships == 0
+                }
+            }
+            if last { let _ = users.remove(id) }
+        }
+    }
+}
+
+priv fn drop_guild(store: Store, id: discord.Snowflake) {
+    let gone = store.guilds[stripe(id)].with { mut guilds => guilds.remove(id) }
+    if gone is .Some(entry) { release_users(store, entry.members.keys_view()) }
+}
+
+/// Adds members, or replaces those that are there.
+priv fn keep_members(store: Store, config: Config, guild: discord.Snowflake, members: [discord.GuildMember]) {
+    if !config.members { return }
+    let new: Vec<bool> = []
+    change(store, guild) { mut g =>
+        for m in members {
+            new.push(!g.members.contains(m.user.id))
+            g.members.insert(m.user.id, member_of(m))
+        }
+    }
+    // Nothing was added if the guild isn't known.
+    if !config.users || new.is_empty() { return }
+    for i in 0..members.len() { keep_user(store, members[i].user, new[i]) }
+}
+
+priv fn find_permissions(g: GuildEntry, user: discord.Snowflake, channel: Option<discord.Snowflake>, now: std.time.Timestamp) -> Option<discord.Permissions> {
+    let who = Subject { guild_id: g.guild.id, user_id: user, is_owner: g.guild.owner_id == user }
+    if g.members.get_view(user) is .Some(member) {
+        who.roles = member.roles.clone()
+        who.timed_out = if member.timed_out_until is .Some(until) { until.unix_ns > now.ns } else { false }
+    } else if !who.is_owner {
+        return .None
+    }
+    let .Some(id) = channel else { return .Some(guild_permissions(who, g.roles)) }
+    let .Some(place) = g.channels.get_view(id) else { return .None }
+    let .Some(ruled_by) = g.channels.get_view(if place.is_thread { place.parent_id ?? id } else { id }) else { return .None }
+    // Its overwrites are made up.
+    if ruled_by.flags.contains(discord.ChannelFlags.CHANNEL_OBFUSCATED) { return .None }
+    let kind = if place.is_thread { Place.Thread } else if place.type is .GuildVoice | .GuildStageVoice { Place.Voice } else { Place.Text }
+    .Some(channel_permissions(who, g.roles, ruled_by.overwrites, kind))
+}

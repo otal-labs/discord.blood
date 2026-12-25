@@ -1,0 +1,276 @@
+namespace discord.rest
+
+/// Decides when each request may go, so that Discord never has to answer 429. It does no I/O: the caller passes in
+/// the time and the replies, and gets back whether to send, and which waiting requests to look at again.
+///
+/// Discord counts requests per bucket and major parameter (the channel, guild or webhook). Which bucket a route
+/// belongs to is only in the replies, so until the first one a route sends one request at a time. Times are
+/// milliseconds on any clock that doesn't jump.
+pub struct Limiter {
+    /// Requests that may ask again, because what they waited for has changed. The caller empties it.
+    pub wake: Vec<u64> = [],
+    priv next_id: u64 = 1,
+    priv global_per_second: u64,
+    /// When each of the last requests that count towards the global limit went, as a ring.
+    priv sent: Vec<u64> = [],
+    priv oldest: u64 = 0,
+    /// Set by a 429 for the whole bot.
+    priv bot_blocked_until: u64 = 0,
+    /// Set by a 429 for the address of this machine, which Discord goes by where a request has no token.
+    priv address_blocked_until: u64 = 0,
+    /// Numbers of the routes, and of the buckets Discord has named.
+    priv routes: Map<str, u64> = Map.new(),
+    priv names: Map<str, u64> = Map.new(),
+    /// The bucket of each route.
+    priv route_bucket: Vec<u64> = [],
+    /// How many requests each bucket takes in one go: 0 if unknown, `NO_LIMIT` if it doesn't count.
+    priv limits: Vec<u64> = [],
+    /// Where in `lanes` each one is.
+    priv index: Map<Key, u64> = Map.new(),
+    priv lanes: Vec<Lane> = [],
+    priv free: Vec<u64> = [],
+    priv sweep_at: u64 = 1024,
+}
+
+priv const NO_LIMIT: u64 = std.u64.MAX
+
+/// The part of a path that has limits of its own.
+@derive(std.Copy, std.Eq, std.Hash, std.Show)
+pub struct Major { pub id: u64 = 0, pub token: u64 = 0 }
+
+@derive(std.Copy, std.Eq, std.Hash)
+priv struct Key { bucket: u64, major: Major }
+
+/// The requests that Discord counts together.
+priv struct Lane {
+    key: Key,
+    remaining: u64,
+    /// When `remaining` is back at the limit, or 0 if no reply has said.
+    reset_at: u64 = 0,
+    /// Set by a 429, which doesn't care about the counts.
+    blocked_until: u64 = 0,
+    in_flight: u64 = 0,
+    /// In the order they came.
+    waiting: Vec<Waiting> = [],
+    /// The lane that counts this one's requests too, once their bucket turned out to be a known one.
+    joined: Option<u64> = .None,
+}
+
+@derive(std.Copy)
+priv struct Waiting { id: u64, route: u64 }
+
+/// One request's place in line.
+@derive(std.Copy)
+pub struct Ticket {
+    pub id: u64,
+    priv route: u64,
+    priv major: Major,
+    /// Whether it counts towards the bot's requests per second. Those that don't have no token.
+    priv global: bool,
+    priv lane: u64,
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Turn {
+    Send,
+    /// Ask again at this time, or when the request is in `Limiter.wake`, whichever is first.
+    Wait(Option<u64>),
+}
+
+/// What a response said about limits.
+pub struct Reply {
+    /// 0 if no response came.
+    pub status: u16 = 0,
+    pub bucket: str = "",
+    pub limit: u64 = 0,
+    pub remaining: u64 = 0,
+    pub reset_after_ms: u64 = 0,
+    pub retry_after_ms: u64 = 0,
+    /// Whether a 429 is for more than this route: the whole bot, or everything from this address without a token.
+    pub global: bool = false,
+    /// Whether a 429 comes from the edge of Discord's network, which then answers nothing from this address.
+    pub banned: bool = false,
+}
+
+pub fn Limiter.new(global_per_second: u64) -> Limiter requires global_per_second > 0 {
+    Limiter { global_per_second }
+}
+
+/// Puts a request in line. `route` is its method and path, with the names of the parameters instead of their values.
+pub fn Limiter.enter(mut l: Limiter, route: str, major: Major, global: bool, now: u64) -> Ticket {
+    let number = match l.routes.lookup_str(route) {
+        .Some(number) => number,
+        .None => {
+            let fresh = l.route_bucket.len()
+            l.route_bucket.push(l.limits.len())
+            l.limits.push(0)
+            l.routes.insert(route.clone(), fresh)
+            fresh
+        }
+    }
+    let lane = l.lane_of(Key { bucket: l.route_bucket[number], major }, now)
+    let id = l.next_id
+    l.next_id += 1
+    l.lanes[lane].waiting.push(Waiting { id, route: number })
+    Ticket { id, route: number, major, global, lane }
+}
+
+/// Whether the request may go now. After `.Send` it must end with `finish`, before that with `leave`.
+pub fn Limiter.poll(mut l: Limiter, mut ticket: Ticket, now: u64) -> Turn {
+    // The route's bucket can change while the request waits.
+    let key = Key { bucket: l.route_bucket[ticket.route], major: ticket.major }
+    if l.lanes[ticket.lane].key != key { ticket.lane = l.lane_of(key, now) }
+    let at = ticket.lane
+    if l.lanes[at].waiting[0].id != ticket.id { return .Wait(.None) }
+
+    if l.lanes[at].blocked_until > now { return .Wait(.Some(l.lanes[at].blocked_until)) }
+    let limit = l.limits[key.bucket]
+    if l.lanes[at].reset_at != 0 && now >= l.lanes[at].reset_at {
+        l.lanes[at].reset_at = 0
+        l.lanes[at].remaining = limit
+    }
+    let in_flight = l.lanes[at].in_flight
+    if in_flight > 0 && in_flight >= l.lanes[at].remaining || l.lanes[at].remaining == 0 && l.lanes[at].reset_at != 0 {
+        // Without a reset time only a reply can tell more. One request goes when there's none to wait for.
+        return .Wait(if l.lanes[at].reset_at != 0 { .Some(l.lanes[at].reset_at) } else { .None })
+    }
+
+    let blocked_until = if ticket.global { l.bot_blocked_until } else { l.address_blocked_until }
+    if blocked_until > now { return .Wait(.Some(blocked_until)) }
+    if ticket.global {
+        if l.sent.len() < l.global_per_second {
+            l.sent.push(now)
+        } else {
+            let free_at = l.sent[l.oldest] + 1000
+            if free_at > now { return .Wait(.Some(free_at)) }
+            l.sent[l.oldest] = now
+            l.oldest = (l.oldest + 1) % l.sent.len()
+        }
+    }
+    l.lanes[at].in_flight += 1
+    let _ = l.lanes[at].waiting.remove_copy(0) ?? Waiting { id: 0, route: 0 }
+    l.wake_first(at)
+    .Send
+}
+
+/// Takes a request that hasn't gone out of the line.
+pub fn Limiter.leave(mut l: Limiter, ticket: Ticket, now: u64) {
+    let at = l.lane_of(Key { bucket: l.route_bucket[ticket.route], major: ticket.major }, now)
+    l.lanes[at].waiting.retain({ waiting => waiting.id != ticket.id })
+    l.wake_first(at)
+}
+
+/// Ends a request that went, with what its reply said.
+pub fn Limiter.finish(mut l: Limiter, ticket: Ticket, reply: Reply, now: u64) {
+    l.lanes[ticket.lane].in_flight -= 1
+    if l.lanes[ticket.lane].joined is .Some(other) { l.lanes[other].in_flight -= 1 }
+
+    if reply.status == 429 {
+        let until = now + reply.retry_after_ms
+        if reply.banned || reply.global && ticket.global { l.bot_blocked_until = std.num.max(l.bot_blocked_until, until) }
+        if reply.banned || reply.global && !ticket.global { l.address_blocked_until = std.num.max(l.address_blocked_until, until) }
+    }
+    if reply.bucket.len() > 0 && reply.limit > 0 {
+        l.learn(ticket.route, reply, now)
+    } else if reply.status >= 200 && reply.status < 429 && l.limits[l.route_bucket[ticket.route]] == 0 {
+        l.limits[l.route_bucket[ticket.route]] = NO_LIMIT
+        for i in 0..l.lanes.len() { if l.lanes[i].key.bucket == l.route_bucket[ticket.route] { l.lanes[i].remaining = NO_LIMIT } }
+    }
+
+    let at = l.lane_of(Key { bucket: l.route_bucket[ticket.route], major: ticket.major }, now)
+    let limit = l.limits[l.lanes[at].key.bucket]
+    if reply.status == 429 {
+        l.lanes[at].blocked_until = std.num.max(l.lanes[at].blocked_until, now + reply.retry_after_ms)
+    }
+    if reply.bucket.len() > 0 && reply.limit > 0 {
+        // Replies can come in another order than Discord counted them, so within a window the lowest count is right.
+        let same_window = l.lanes[at].reset_at > now
+        l.lanes[at].remaining = if same_window { std.num.min(l.lanes[at].remaining, reply.remaining) } else { reply.remaining }
+        l.lanes[at].reset_at = std.num.max(l.lanes[at].reset_at, now + std.num.max(reply.reset_after_ms, 1))
+    } else if limit != NO_LIMIT && l.lanes[at].remaining > 0 {
+        // Discord may have counted it even though it didn't say.
+        l.lanes[at].remaining -= 1
+    }
+    l.wake_first(ticket.lane)
+    if at != ticket.lane { l.wake_first(at) }
+}
+
+/// Gives a request that got a 429 its old place in line, so that it goes before later ones.
+pub fn Limiter.again(mut l: Limiter, mut ticket: Ticket, now: u64) {
+    ticket.lane = l.lane_of(Key { bucket: l.route_bucket[ticket.route], major: ticket.major }, now)
+    insert_in_order(mut l.lanes[ticket.lane].waiting, Waiting { id: ticket.id, route: ticket.route })
+}
+
+priv fn insert_in_order(mut line: Vec<Waiting>, one: Waiting) {
+    let at: u64 = 0
+    while at < line.len() && line[at].id < one.id { at += 1 }
+    line.insert_copy(at, one) ?? ()
+}
+
+priv fn Limiter.wake_first(mut l: Limiter, lane: u64) {
+    if l.lanes[lane].waiting.len() > 0 { l.wake.push(l.lanes[lane].waiting[0].id) }
+}
+
+/// Notes the bucket and limit of a route.
+priv fn Limiter.learn(mut l: Limiter, route: u64, reply: Reply, now: u64) {
+    let old = l.route_bucket[route]
+    let bucket = match l.names.lookup_str(reply.bucket) {
+        .Some(number) => number,
+        .None => {
+            // The number the route started with isn't a named bucket yet, so it can become this one.
+            let number = if l.limits[old] == 0 { old } else { l.limits.push(0); l.limits.len() - 1 }
+            l.names.insert(reply.bucket.clone(), number)
+            number
+        }
+    }
+    if l.limits[bucket] != reply.limit {
+        // Where nothing has been counted, all of the new limit is left.
+        for i in 0..l.lanes.len() {
+            if l.lanes[i].key.bucket == bucket && l.lanes[i].reset_at == 0 { l.lanes[i].remaining = reply.limit }
+        }
+        l.limits[bucket] = reply.limit
+    }
+    if bucket == old { return }
+
+    l.route_bucket[route] = bucket
+    // Only this route used the number it started with. A named bucket stays, for its other routes.
+    let unnamed = l.limits[old] == 0
+    for i in 0..l.lanes.len() {
+        if l.lanes[i].key.bucket != old { continue }
+        let moving = [waiting for waiting in l.lanes[i].waiting if waiting.route == route]
+        if moving.is_empty() && !(unnamed && l.lanes[i].in_flight > 0) { continue }
+        let to = l.lane_of(Key { bucket, major: l.lanes[i].key.major }, now)
+        l.lanes[i].waiting.retain({ waiting => waiting.route != route })
+        for waiting in moving { insert_in_order(mut l.lanes[to].waiting, waiting) }
+        if unnamed && l.lanes[i].joined is .None {
+            l.lanes[to].in_flight += l.lanes[i].in_flight
+            l.lanes[i].joined = .Some(to)
+        }
+        l.wake_first(i)
+        l.wake_first(to)
+    }
+}
+
+/// The lane's place in `lanes`, making it if it's new.
+priv fn Limiter.lane_of(mut l: Limiter, key: Key, now: u64) -> u64 {
+    if l.index.lookup(key) is .Some(at) { return at }
+    if l.index.len() >= l.sweep_at { l.sweep(now) }
+    let lane = Lane { key, remaining: l.limits[key.bucket] }
+    let at = l.free.pop() ?? l.lanes.len()
+    if at < l.lanes.len() { l.lanes[at] = move lane } else { l.lanes.push(move lane) }
+    l.index.insert(key, at)
+    at
+}
+
+/// Forgets the lanes that are as good as new. Every interaction has its own, so they'd pile up.
+priv fn Limiter.sweep(mut l: Limiter, now: u64) {
+    for i in 0..l.lanes.len() {
+        let lane: view Lane = l.lanes[i]
+        let busy = lane.in_flight > 0 || lane.waiting.len() > 0 || lane.reset_at > now || lane.blocked_until > now
+        let key = lane.key
+        if busy { continue }
+        // An index that isn't this lane's is one that's free already.
+        if l.index.lookup(key) == .Some(i) { let _ = l.index.remove(key); l.free.push(i) }
+    }
+    l.sweep_at = std.num.max(1024, l.index.len() * 2)
+}

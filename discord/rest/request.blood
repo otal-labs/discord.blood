@@ -1,0 +1,154 @@
+namespace discord.rest
+
+/// A request before it's sent. The functions in `discord.rest` build these. Build one yourself for an endpoint
+/// this version doesn't have.
+@derive(std.Eq)
+pub struct Request {
+    pub method: http.Method,
+    /// The method and path, with the names of the parameters instead of their values. Requests with the same route
+    /// share their rate limits.
+    pub route: str,
+    /// Everything after `/api/v10`, with the query.
+    pub path: str,
+    pub body: Body = .None,
+    /// What the guild's audit log shows for it.
+    pub reason: Option<str> = .None,
+    /// Whether to send the bot's token. Webhooks and interactions have their own in the path.
+    pub authorized: bool = true,
+}
+
+@derive(std.Eq)
+pub enum Body {
+    None,
+    Json(str),
+    Form(Vec<Part>),
+    /// `name=value` pairs, which only OAuth2 takes.
+    Fields(Vec<(str, str)>),
+}
+
+/// The JSON of the body, for tests that look at what a bot sent.
+pub fn Request.json<T: std.Json>(request: Request) -> T fails { std.json.Bad } {
+    match request.body {
+        .None | .Fields(_) => {}
+        .Json(text) => return std.json.decode(text)?,
+        .Form(parts) => for part in parts {
+            if part is .Text { name, value } { if name == "payload_json" { return std.json.decode(value)? } }
+        },
+    }
+    std.json.decode("")?
+}
+
+/// Discord's answer to a request that worked.
+@derive(std.Eq)
+pub struct Response { pub status: u16, pub body: Vec<u8> = [] }
+
+pub fn Response.json<T: std.Json>(response: Response) -> T fails { discord.Error } {
+    discord.decode_json(response.body) catch { bad => fail discord.Error.Decode { detail: bad.format() } }
+}
+
+/// The answer, or `.None` if Discord sent nothing.
+pub fn Response.json_if_any<T: std.Json>(response: Response) -> Option<T> fails { discord.Error } {
+    if response.body.is_empty() { .None } else { .Some(response.json()?) }
+}
+
+/// The list, which Discord may send as `null` if it's empty.
+pub fn Response.json_list<T: std.Json>(response: Response) -> Vec<T> fails { discord.Error } {
+    let list: Option<Vec<T>> = response.json()?
+    match move list { .Some(items) => items, .None => [] }
+}
+
+pub fn Response.text(response: Response) -> str fails { discord.Error } {
+    std.text.from_utf8_slice(response.body) catch {
+        std.Malformed { .. } => fail discord.Error.Decode { detail: "the answer isn't UTF-8 text" },
+    }
+}
+
+/// A search result, or that Discord is still building the index.
+@derive(std.Eq, std.Show)
+pub enum Search<T> {
+    Found(T),
+    /// Ask again after its `retry_after` seconds.
+    NotReady(discord.SearchIndexNotReady),
+}
+
+pub fn Response.search<T: std.Json>(response: Response) -> Search<T> fails { discord.Error } {
+    if response.status == 202 { .NotReady(response.json()?) } else { .Found(response.json()?) }
+}
+
+/// Nothing but the audit log reason.
+pub struct Reason { pub reason: Option<str> = .None }
+
+/// Files to send with a message. Refer to them in the body's `attachments` by their place in the list.
+pub struct Files { pub files: Vec<File> = [] }
+
+/// The body as JSON, or as a form if there are files.
+priv fn json_with_files<T: std.Json>(body: T, files: Vec<File>) -> Body {
+    json_and_parts(body, [.File { name: "files[$i]", file: files[i].clone() } for i in 0..files.len()])
+}
+
+priv fn json_with_file<T: std.Json>(body: T, name: str, file: Option<File>) -> Body {
+    json_and_parts(body, match file { .Some(one) => [.File { name: name.clone(), file: one.clone() }], .None => [] })
+}
+
+priv fn json_and_parts<T: std.Json>(body: T, move files: Vec<Part>) -> Body {
+    let json = std.json.encode(body)
+    if files.is_empty() { return .Json(json) }
+    let parts: Vec<Part> = [.Text { name: "payload_json", value: json }]
+    parts.append_move(move files)
+    .Form(move parts)
+}
+
+/// The fields of a form that have a value, then its files.
+priv fn form_parts(fields: Vec<(str, Option<str>)>, move files: Vec<Part>) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    for field in fields {
+        if field.1 is .Some(value) { parts.push(.Text { name: field.0.clone(), value: value.clone() }) }
+    }
+    parts.append_move(move files)
+    parts
+}
+
+/// Escapes everything that has a meaning in a URL.
+priv fn escaped(text: str) -> str {
+    let out = ""
+    let bytes: [u8] = text
+    for c in bytes {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '_' || c == '.' || c == '~'
+        if plain { out.push_byte(c & 0x7F) } else {
+            let hex: [u8] = "0123456789ABCDEF"
+            out.push("%")
+            out.push_byte(hex[(c >> 4).to_u64()] & 0x7F)
+            out.push_byte(hex[(c & 15).to_u64()] & 0x7F)
+        }
+    }
+    out
+}
+
+/// A value as a query has it, which is its JSON without quotes.
+priv fn query_text<T: std.Json>(value: T) -> str {
+    let json = std.json.encode(value)
+    if json.starts_with("\"") { std.json.decode<str>(json) ?? "" } else { json }
+}
+
+priv fn push_pair(mut path: str, name: str, value: str) {
+    path.push(if path.contains("?") { "&" } else { "?" })
+    path.push(name)
+    path.push("=")
+    path.push(escaped(value))
+}
+
+/// Adds `name=value` to the query of `path`, if there is a value.
+priv fn push_query<T: std.Json>(mut path: str, name: str, value: Option<T>) {
+    if value is .Some(given) { push_pair(mut path, name, query_text(given)) }
+}
+
+/// Adds `name=value` for every value.
+priv fn push_query_each<T: std.Json>(mut path: str, name: str, values: Vec<T>) {
+    for value in values { push_pair(mut path, name, query_text(value)) }
+}
+
+/// Adds `name=a,b,c`, if there are any values.
+priv fn push_query_joined<T: std.Json>(mut path: str, name: str, values: Vec<T>) {
+    if values.len() > 0 { push_pair(mut path, name, std.text.join([query_text(value) for value in values], ",")) }
+}

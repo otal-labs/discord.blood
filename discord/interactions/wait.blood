@@ -1,0 +1,67 @@
+namespace discord
+
+/// What a handler waits for. An empty field fits everything.
+pub struct WaitOptions {
+    pub guild_id: Option<Snowflake> = .None,
+    pub channel_id: Option<Snowflake> = .None,
+    /// The message with the component or reaction.
+    pub message_id: Option<Snowflake> = .None,
+    pub user_id: Option<Snowflake> = .None,
+    /// How long to wait.
+    pub seconds: u64 = 60,
+}
+
+/// Waits for a click or a choice in a select menu that `accept` says yes to. It has to be answered like any other
+/// interaction, and doesn't reach the bot's handler. `.None` if none came in time.
+///
+/// While it waits, another handler can run, up to `Config.waiting_handlers`. For something that may take hours, give the
+/// component an ID of its own and handle it in `Update.Component` instead.
+pub fn wait_for_click(options: WaitOptions, accept: (Interaction) -> bool from { accept }) -> Option<Context> needs { Bot, std.sys.Clock } {
+    match wait_for(.Click, options, { event => if event is .InteractionCreate(i) { accept(i) } else { false } }) {
+        .Some(.InteractionCreate(interaction)) => .Some(Context.new(move interaction)),
+        _ => .None,
+    }
+}
+
+/// Waits for a submitted modal in the same way.
+pub fn wait_for_modal(options: WaitOptions, accept: (Interaction) -> bool from { accept }) -> Option<Context> needs { Bot, std.sys.Clock } {
+    match wait_for(.Modal, options, { event => if event is .InteractionCreate(i) { accept(i) } else { false } }) {
+        .Some(.InteractionCreate(interaction)) => .Some(Context.new(move interaction)),
+        _ => .None,
+    }
+}
+
+/// Waits for a message. The bot needs `MessageCreate` in its `events`.
+pub fn wait_for_message(options: WaitOptions, accept: (Message) -> bool from { accept }) -> Option<Message> needs { Bot, std.sys.Clock } {
+    match wait_for(.Message, options, { event => if event is .MessageCreate(message) { accept(message) } else { false } }) {
+        .Some(.MessageCreate(message)) => .Some(message),
+        _ => .None,
+    }
+}
+
+/// Waits for a reaction. The bot needs `MessageReactionAdd` in its `events`.
+pub fn wait_for_reaction(options: WaitOptions, accept: (MessageReactionAdd) -> bool from { accept }) -> Option<MessageReactionAdd> needs { Bot, std.sys.Clock } {
+    match wait_for(.Reaction, options, { event => if event is .MessageReactionAdd(reaction) { accept(reaction) } else { false } }) {
+        .Some(.MessageReactionAdd(reaction)) => .Some(reaction),
+        _ => .None,
+    }
+}
+
+priv fn wait_for(kind: interactions.WatchKind, options: WaitOptions, accept: (Event) -> bool from { accept }) -> Option<Event>
+    needs { Bot, std.sys.Clock } {
+    let filter = interactions.Filter {
+        kind, guild_id: options.guild_id, channel_id: options.channel_id, message_id: options.message_id, user_id: options.user_id,
+    }
+    let inbox: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    let watch = Bot.watch(filter, inbox.sink())
+    let until = std.sys.Clock.now() + options.seconds * 1_000_000_000
+    let found: Option<Event> = .None
+    while found.is_none() {
+        let .Ok(event) = inbox.recv_timeout(until.saturating_sub(std.sys.Clock.now())) else { break }
+        if accept(event) { found = .Some(event) } else { Bot.hand_back(watch, move event) }
+    }
+    Bot.unwatch(watch)
+    // What came after the last look belongs to somebody else.
+    inbox.close_drain { move event => Bot.hand_back(watch, move event) }
+    found
+}

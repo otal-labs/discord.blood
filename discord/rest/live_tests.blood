@@ -1,0 +1,175 @@
+namespace discord.rest
+
+/// A small Discord on this machine: five messages per channel in 250 ms, and endpoints that go wrong on purpose.
+priv struct Fake { windows: Map<str, (u64, u64)> = Map.new(), refused: u64 = 0, seen: Vec<Seen> = [], stopped: bool = false }
+
+priv struct Seen { path: str, body: str, authorization: str, agent: str, reason: str }
+
+priv shareable service FakeLog {
+    fn refused() -> u64
+    fn seen() -> Vec<Seen>
+    fn stop()
+    fn is_stopped() -> bool
+}
+
+priv layer FakeDiscord: http.App, FakeLog needs { std.sys.Clock } {
+    let state: std.sync.Mutex<Fake> = std.sync.Mutex.new(Fake {})
+    defer drop_fake(move state)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/channels/{id}/messages", 1)?
+        b.add(.Get, "/users/@me", 2)?
+        b.add(.Get, "/users/{id}", 3)?
+        b.add(.Delete, "/webhooks/{id}/{token}", 4)?
+        b.add(.Post, "/channels/{id}/typing", 5)?
+        b.add(.Get, "/gateway", 6)?
+        b.add(.Delete, "/channels/{id}", 7)?
+        b.add(.Get, "/voice/regions", 8)?
+        b.add(.Get, "/sticker-packs", 9)?
+        b.add(.Post, "/oauth2/token/revoke", 10)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        let now = now_ms()
+        state.with { mut fake => fake.answer(req, now) }
+    }
+    fn refused() -> u64 { state.with { mut fake => fake.refused } }
+    fn seen() -> Vec<Seen> { state.with { mut fake => fake.seen.clone() } }
+    fn stop() { state.with { mut fake => fake.stopped = true } }
+    fn is_stopped() -> bool { state.with { mut fake => fake.stopped } }
+}
+
+priv fn drop_fake(move state: std.sync.Mutex<Fake>) { let _ = state.into_inner() }
+
+priv fn Fake.answer(mut fake: Fake, req: http.Request, now: u64) -> http.Response {
+    let path = std.text.from_utf8_lossy(req.path())
+    let before = fake.seen.count({ one => one.path == path })
+    fake.seen.push(Seen {
+        path: path.clone(),
+        body: std.text.from_utf8_lossy(req.body_bytes()),
+        authorization: req.header("Authorization") ?? "",
+        agent: req.header("User-Agent") ?? "",
+        reason: req.header("X-Audit-Log-Reason") ?? "",
+    })
+    match req.route_id {
+        1 => {
+            let (opened, count) = fake.windows.lookup_str(path) ?? (now, 0u64)
+            if now >= opened + 250 { opened = now; count = 0 }
+            if count == 5 {
+                fake.refused += 1
+                return http.Response.text(429, "{\"retry_after\":0.25}")
+            }
+            fake.windows.insert(path.clone(), (opened, count + 1))
+            http.Response.text(200, "{\"id\":\"1\"}")
+                .with_header("X-RateLimit-Bucket", "messages")
+                .with_header("X-RateLimit-Limit", "5")
+                .with_header("X-RateLimit-Remaining", "${4 - count}")
+                .with_header("X-RateLimit-Reset-After", "${(opened + 250 - now).to_f64() / 1000.0}")
+        }
+        2 => http.Response.text(401, "{\"message\":\"401: Unauthorized\",\"code\":0}"),
+        3 => if before < 2 { http.Response.text(502, "<html>") } else { http.Response.text(200, "{\"username\":\"alice\"}") },
+        4 => http.Response.no_content(),
+        5 => http.Response.text(502, "<html>"),
+        6 => if before == 0 { http.Response.text(429, "{\"retry_after\":0.08,\"global\":true}") }
+            else { http.Response.text(200, "{\"url\":\"wss://example.com\"}") },
+        7 | 10 => http.Response.text(200, "{\"type\":0,\"id\":\"9\"}"),
+        8 => http.Response.text(429, "{\"retry_after\":600}"),
+        _ => http.Response.text(429, "{\"retry_after\":0.01}"),
+    }
+}
+
+/// Serves until the test calls `FakeLog.stop`.
+priv fn serve_fake(listener: std.os.Fd) needs { http.App, FakeLog, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let options = http.ServeOptions { tick_ms: .Some(5), drain_ms: 50 }
+    try {
+        http.serve_on(listener, options, { _ => if FakeLog.is_stopped() { .Stop } else { .Continue } })?
+    } catch {
+        // Without a server the test would only time out.
+        _ => assert false,
+    }
+}
+
+priv fn local_client() -> http.ClientReactorConfig {
+    http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+}
+
+priv fn local_config(port: u16) -> Config { Config { auth: .Bot("secret"), api: "http://127.0.0.1:$port" } }
+
+priv fn send_message(channel: u64) -> bool needs { discord.Rest } {
+    (try create_message(discord.Snowflake.new(channel), discord.MessageCreateRequest {})) is .Ok
+}
+
+test "messages sent at the same time to two channels all arrive, without one 429" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, FakeDiscord } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = local_config(std.sys.Net.local_port(listener)?)
+        provide { http.Client.Reactor(local_client()), discord.Rest.Live(move config) } {
+            let sent = scope {
+                let server = fork { serve_fake(listener) }
+                // Teaches the client the limit, which nobody can know before the first answer.
+                assert send_message(1)
+                let channels = [1 + i % 2 for i in 0..24u64]
+                let sent = std.tasks.par_map(channels, { channel => send_message(channel) })
+                FakeLog.stop()
+                server.join_ok()
+                sent
+            }
+            assert sent.all({ ok => ok }) && FakeLog.refused() == 0
+            let first = FakeLog.seen()[0].clone()
+            assert first.authorization == "Bot secret"
+            assert first.agent == "DiscordBot (https://github.com/otal-labs/discord.blood, 0.1.0)"
+        }
+    }
+}
+
+test "the client retries what is safe, waits after a 429, and stops when the token is refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, FakeDiscord } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = local_config(std.sys.Net.local_port(listener)?)
+        provide { http.Client.Reactor(local_client()), discord.Rest.Live(move config) } {
+            scope {
+                let server = fork { serve_fake(listener) }
+                defer { FakeLog.stop(); server.join_ok() }
+                let one = discord.Snowflake.new(1)
+
+                assert get_user(one)?.username == "alice"
+                assert times_seen("/users/1") == 3
+
+                // It may have worked, so a second try could do it twice.
+                assert (try trigger_typing_indicator(one)) is .Err(.Api(_))
+                assert times_seen("/channels/1/typing") == 1
+
+                assert get_gateway()?.url == "wss://example.com"
+                assert times_seen("/gateway") == 2
+
+                let _ = delete_channel(one, reason: .Some("spam & más"))?
+                assert FakeLog.seen().any({ seen => seen.reason == "spam%20%26%20m%C3%A1s" })
+
+                // The task doesn't have to wait the ten minutes this route is closed for.
+                let ended = try {
+                    with_timeout(std.time.millis(100)) { let _ = list_voice_regions() ?? [] }
+                    false
+                } catch { std.tasks.Timeout { .. } => true }
+                assert ended && times_seen("/voice/regions") == 1
+
+                revoke_oauth2_token(OAuth2Client { id: one }, discord.Secret.new("a b&c"))?
+                assert FakeLog.seen().any({ seen => seen.body == "token=a%20b%26c&client_id=1" && seen.authorization == "" })
+
+                // An endpoint that never stops refusing doesn't keep the bot busy forever.
+                let refused = try list_sticker_packs()
+                assert refused is .Err(.RateLimited { .. }) && times_seen("/sticker-packs") == 5
+
+                assert (try get_my_user()) == .Err(.Unauthorized)
+                assert (try get_user(one)) == .Err(.Unauthorized)
+                assert times_seen("/users/@me") == 1 && times_seen("/users/1") == 3
+
+                // A webhook has a token of its own.
+                delete_webhook_by_token(one, "hook")?
+                assert FakeLog.seen().any({ seen => seen.path == "/webhooks/1/hook" && seen.authorization == "" })
+            }
+        }
+    }
+}
+
+priv fn times_seen(path: str) -> u64 needs { FakeLog } { FakeLog.seen().count({ seen => seen.path == path }) }

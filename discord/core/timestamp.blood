@@ -1,0 +1,32 @@
+namespace discord
+
+/// A moment, in nanoseconds since the Unix epoch. Discord sends it as ISO 8601 text.
+@derive(std.Copy, std.Default, std.Eq, std.Ord, std.Hash)
+pub struct Timestamp { pub unix_ns: i64 = 0 }
+
+/// Traps past the year 2262.
+pub fn Timestamp.from_unix_ms(unix_ms: i64) -> Timestamp { Timestamp { unix_ns: unix_ms * 1_000_000 } }
+
+pub fn Timestamp.unix_ms(t: Timestamp) -> i64 { t.unix_ns / 1_000_000 }
+
+impl std.Show for Timestamp {
+    fn show(x: Self, mut out: str) { out.push(std.time.format_rfc3339(std.time.Timestamp { ns: x.unix_ns })) }
+}
+
+impl std.Json for Timestamp {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, "$x") }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let sent: Option<str> = std.Json.from_json_at(bytes, mut at, depth)?
+        // The spec says otherwise, but a guest's `joined_at` is `null`.
+        let .Some(text) = sent else { return Timestamp {} }
+        let read = std.time.parse_rfc3339(text) catch {
+            std.Malformed { .. } => fail std.json.Bad { at: start, field: .None, expected: "a timestamp", found: .Str }
+        }
+        Timestamp { unix_ns: read.ns }
+    }
+    fn absent() -> Self fails { std.json.Bad } { Timestamp {} }
+}

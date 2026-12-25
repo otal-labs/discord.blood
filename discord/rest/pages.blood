@@ -1,0 +1,61 @@
+namespace discord.rest
+
+/// The channel's newest messages, newest first, up to `max`. It asks for 100 at a time.
+pub fn recent_messages(channel_id: discord.Snowflake, max: u64) -> Vec<discord.Message> needs { discord.Rest } fails { discord.Error } {
+    let out: Vec<discord.Message> = []
+    let before: Option<discord.Snowflake> = .None
+    while out.len() < max {
+        let size = std.num.min(max - out.len(), 100)
+        let page = list_messages(channel_id, limit: .Some(size.to_i64()), before: before)?
+        let got = page.len()
+        out.append_move(move page)
+        if got < size { break }
+        before = .Some(out[out.len() - 1].id)
+    }
+    out
+}
+
+/// Every member of the guild. It asks for 1000 at a time, and needs the members intent.
+pub fn all_members(guild_id: discord.Snowflake) -> Vec<discord.GuildMember> needs { discord.Rest } fails { discord.Error } {
+    let out: Vec<discord.GuildMember> = []
+    let after: Option<discord.Snowflake> = .None
+    loop {
+        let page = list_guild_members(guild_id, limit: .Some(1000), after: after)?
+        let got = page.len()
+        out.append_move(move page)
+        if got < 1000 { return out }
+        after = .Some(out[out.len() - 1].user.id)
+    }
+}
+
+/// Every ban in the guild. It asks for 1000 at a time.
+pub fn all_bans(guild_id: discord.Snowflake) -> Vec<discord.GuildBan> needs { discord.Rest } fails { discord.Error } {
+    let out: Vec<discord.GuildBan> = []
+    let after: Option<discord.Snowflake> = .None
+    loop {
+        let page = list_guild_bans(guild_id, limit: .Some(1000), after: after)?
+        let got = page.len()
+        out.append_move(move page)
+        if got < 1000 { return out }
+        after = .Some(out[out.len() - 1].user.id)
+    }
+}
+
+/// The guild's newest audit log entries, newest first, up to `max`. It asks for 100 at a time.
+pub fn recent_audit_log(
+    guild_id: discord.Snowflake,
+    max: u64,
+    action: Option<discord.AuditLogActionTypes> = .None,
+) -> Vec<discord.AuditLogEntry> needs { discord.Rest } fails { discord.Error } {
+    let out: Vec<discord.AuditLogEntry> = []
+    let before: Option<discord.Snowflake> = .None
+    while out.len() < max {
+        let size = std.num.min(max - out.len(), 100)
+        let page = list_guild_audit_log_entries(guild_id, limit: .Some(size.to_i64()), action_type: action, before: before)?
+        let got = page.audit_log_entries.len()
+        out.append_move(std.mem.take(mut page.audit_log_entries))
+        if got < size { break }
+        before = .Some(out[out.len() - 1].id)
+    }
+    out
+}

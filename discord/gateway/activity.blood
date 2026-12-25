@@ -1,0 +1,101 @@
+namespace discord.gateway
+
+/// What a user is doing. A bot can set only `name`, `kind`, `state` and `url` for itself.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Activity {
+    pub name: str = "",
+    @std.Json(rename: "type") pub kind: ActivityKind = .Playing,
+    /// A Twitch or YouTube link, for `.Streaming`.
+    @std.Json(omit_empty: true) pub url: Option<str> = .None,
+    /// The text of a `.Custom` status, or the party's status.
+    @std.Json(omit_empty: true) pub state: Option<str> = .None,
+    @std.Json(omit_empty: true) pub state_url: Option<str> = .None,
+    @std.Json(omit_empty: true) pub details: Option<str> = .None,
+    @std.Json(omit_empty: true) pub details_url: Option<str> = .None,
+    /// Unix milliseconds.
+    @std.Json(omit_empty: true) pub created_at: Option<u64> = .None,
+    @std.Json(omit_empty: true) pub timestamps: Option<ActivityTimestamps> = .None,
+    @std.Json(omit_empty: true) pub application_id: Option<discord.Snowflake> = .None,
+    @std.Json(omit_empty: true) pub status_display_type: Option<u64> = .None,
+    @std.Json(omit_empty: true) pub emoji: Option<ActivityEmoji> = .None,
+    @std.Json(omit_empty: true) pub party: Option<ActivityParty> = .None,
+    @std.Json(omit_empty: true) pub assets: Option<ActivityAssets> = .None,
+    @std.Json(omit_empty: true) pub secrets: Option<ActivitySecrets> = .None,
+    @std.Json(omit_empty: true) pub instance: Option<bool> = .None,
+    @std.Json(omit_empty: true) pub flags: Option<u64> = .None,
+    /// The labels of the buttons.
+    @std.Json(omit_empty: true) pub buttons: Vec<str> = [],
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum ActivityKind { Playing, Streaming, Listening, Watching, Custom, Competing, Unknown(i64) }
+
+impl std.Json for ActivityKind {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let code: i64 = match x {
+            .Playing => 0,
+            .Streaming => 1,
+            .Listening => 2,
+            .Watching => 3,
+            .Custom => 4,
+            .Competing => 5,
+            .Unknown(code) => code,
+        }
+        std.Json.to_json(code, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let code: i64 = std.Json.from_json_at(bytes, mut at, depth)?
+        match code {
+            0 => .Playing,
+            1 => .Streaming,
+            2 => .Listening,
+            3 => .Watching,
+            4 => .Custom,
+            5 => .Competing,
+            _ => .Unknown(code),
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Playing }
+}
+
+/// Unix milliseconds.
+@derive(std.Copy, std.Eq, std.Show, std.Json)
+pub struct ActivityTimestamps {
+    @std.Json(omit_empty: true) pub start: Option<u64> = .None,
+    @std.Json(omit_empty: true) pub end: Option<u64> = .None,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct ActivityEmoji {
+    pub name: str = "",
+    @std.Json(omit_empty: true) pub id: Option<discord.Snowflake> = .None,
+    pub animated: bool = false,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct ActivityParty {
+    @std.Json(omit_empty: true) pub id: Option<str> = .None,
+    /// How many are in it, and how many fit.
+    @std.Json(omit_empty: true) pub size: Vec<u64> = [],
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct ActivityAssets {
+    @std.Json(omit_empty: true) pub large_image: Option<str> = .None,
+    @std.Json(omit_empty: true) pub large_text: Option<str> = .None,
+    @std.Json(omit_empty: true) pub large_url: Option<str> = .None,
+    @std.Json(omit_empty: true) pub small_image: Option<str> = .None,
+    @std.Json(omit_empty: true) pub small_text: Option<str> = .None,
+    @std.Json(omit_empty: true) pub small_url: Option<str> = .None,
+    @std.Json(omit_empty: true) pub invite_cover_image: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct ActivitySecrets {
+    @std.Json(omit_empty: true) pub join: Option<str> = .None,
+    @std.Json(omit_empty: true) pub spectate: Option<str> = .None,
+    @std.Json(omit_empty: true) pub r#match: Option<str> = .None,
+}

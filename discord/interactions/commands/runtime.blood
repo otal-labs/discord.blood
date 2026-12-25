@@ -1,0 +1,98 @@
+/// What the code written by `@derive(discord.Commands)` calls. It isn't meant for a bot.
+namespace discord.interactions
+
+/// One command, or a subcommand or group inside `data`.
+pub struct Invocation {
+    pub name: view str,
+    /// `.Chat` for a subcommand or group.
+    pub type: discord.ApplicationCommandType,
+    pub options: [discord.CommandDataOption],
+    pub data: view discord.CommandData,
+}
+
+/// The part of the definitions that is known when the bot is compiled.
+pub fn definitions(json: str) -> Vec<discord.CommandDefinition> { std.json.decode(json) ?? [] }
+
+pub fn add_choices(mut commands: Vec<discord.CommandDefinition>, command: u64, option: u64, move choices: Vec<discord.ChoiceDefinition>) {
+    commands[command].options[option].choices = choices
+}
+
+/// Puts `inner` into a command as its subcommands. One that has subcommands itself becomes a group.
+pub fn add_options(mut commands: Vec<discord.CommandDefinition>, command: u64, move inner: Vec<discord.CommandDefinition>) {
+    commands[command].options = [subcommand(one) for one in inner]
+}
+
+priv fn subcommand(command: discord.CommandDefinition) -> discord.OptionDefinition {
+    let is_group = command.options.any { option => option.type == .SubCommand }
+    discord.OptionDefinition {
+        type: if is_group { .SubCommandGroup } else { .SubCommand },
+        name: command.name.clone(),
+        name_localizations: command.name_localizations.clone(),
+        description: command.description.clone(),
+        description_localizations: command.description_localizations.clone(),
+        options: command.options.clone(),
+    }
+}
+
+/// The subcommand somebody chose.
+pub fn subcommand_of(call: Invocation) -> Invocation from { call } fails { discord.CommandError } {
+    for option in call.options {
+        if option.type == .SubCommand || option.type == .SubCommandGroup {
+            return Invocation { name: option.name, type: .Chat, options: option.options, data: call.data }
+        }
+    }
+    fail discord.CommandError.MissingOption { option: call.name.to_owned() }
+}
+
+/// What tells commands apart: each kind has names of its own. A slash command's name can't have a colon.
+pub fn command_key(type: discord.ApplicationCommandType, name: str) -> str {
+    match type {
+        .User => "user:$name",
+        .Message => "message:$name",
+        .PrimaryEntryPoint => "entry:$name",
+        _ => name.clone(),
+    }
+}
+
+pub fn key_of(call: Invocation) -> str { command_key(call.type, call.name.to_owned()) }
+
+pub fn unknown_command(call: Invocation) -> discord.CommandError { .UnknownCommand { name: call.name.to_owned() } }
+
+pub fn optional<T: discord.OptionValue>(call: Invocation, name: str) -> Option<T> fails { discord.CommandError } {
+    for option in call.options {
+        if option.name == name {
+            let .Some(value) = option.value else { return .None }
+            let read = T.from_value(value, call.data)
+            if read.is_none() { fail discord.CommandError.WrongOption { option: name.clone(), expected: T.expected() } }
+            return read
+        }
+    }
+    .None
+}
+
+pub fn required<T: discord.OptionValue>(call: Invocation, name: str) -> T fails { discord.CommandError } {
+    match optional<T>(call, name)? {
+        .Some(value) => value,
+        .None => fail discord.CommandError.MissingOption { option: name.clone() },
+    }
+}
+
+pub fn with_default<T: discord.OptionValue>(call: Invocation, name: str, move fallback: T) -> T fails { discord.CommandError } {
+    optional<T>(call, name)?.unwrap_or(move fallback)
+}
+
+/// The user or message that a command from their menu is for.
+pub fn target<T: discord.OptionValue>(call: Invocation) -> T fails { discord.CommandError } {
+    let .Some(id) = call.data.target_id else { fail discord.CommandError.MissingOption { option: "target" } }
+    match T.from_value(.Text("$id"), call.data) {
+        .Some(value) => value,
+        .None => fail discord.CommandError.WrongOption { option: "target", expected: T.expected() },
+    }
+}
+
+/// The variant a user chose, or `""`.
+pub fn choice_text(value: discord.InputValue) -> str { if value is .Text(key) { key.clone() } else { "" } }
+
+pub fn choice_list(rows: Vec<(str, str)>) -> Vec<discord.ChoiceDefinition> {
+    [discord.ChoiceDefinition { value: .Text(row.0.clone()), name: row.1.clone() } for row in rows]
+}

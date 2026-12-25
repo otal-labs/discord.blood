@@ -1,0 +1,284 @@
+namespace discord.gateway
+
+/// Every dispatch Discord documents, in the order of its list of receive events. `Unknown` is any other name.
+@derive(std.Copy, std.Eq, std.Hash, std.arena.Ordinal)
+pub enum EventKind {
+    Unknown,
+    Ready,
+    Resumed,
+    RateLimited,
+    ApplicationCommandPermissionsUpdate,
+    AutoModerationRuleCreate,
+    AutoModerationRuleUpdate,
+    AutoModerationRuleDelete,
+    AutoModerationActionExecution,
+    ChannelCreate,
+    ChannelUpdate,
+    ChannelDelete,
+    ChannelInfo,
+    ChannelPinsUpdate,
+    ThreadCreate,
+    ThreadUpdate,
+    ThreadDelete,
+    ThreadListSync,
+    ThreadMemberUpdate,
+    ThreadMembersUpdate,
+    EntitlementCreate,
+    EntitlementUpdate,
+    EntitlementDelete,
+    GuildCreate,
+    GuildUpdate,
+    GuildDelete,
+    GuildAuditLogEntryCreate,
+    GuildBanAdd,
+    GuildBanRemove,
+    GuildEmojisUpdate,
+    GuildStickersUpdate,
+    GuildIntegrationsUpdate,
+    GuildMemberAdd,
+    GuildMemberRemove,
+    GuildMemberUpdate,
+    GuildMembersChunk,
+    GuildRoleCreate,
+    GuildRoleUpdate,
+    GuildRoleDelete,
+    GuildScheduledEventCreate,
+    GuildScheduledEventUpdate,
+    GuildScheduledEventDelete,
+    GuildScheduledEventUserAdd,
+    GuildScheduledEventUserRemove,
+    GuildSoundboardSoundCreate,
+    GuildSoundboardSoundUpdate,
+    GuildSoundboardSoundDelete,
+    GuildSoundboardSoundsUpdate,
+    SoundboardSounds,
+    IntegrationCreate,
+    IntegrationUpdate,
+    IntegrationDelete,
+    InteractionCreate,
+    InviteCreate,
+    InviteDelete,
+    MessageCreate,
+    MessageUpdate,
+    MessageDelete,
+    MessageDeleteBulk,
+    MessageReactionAdd,
+    MessageReactionRemove,
+    MessageReactionRemoveAll,
+    MessageReactionRemoveEmoji,
+    PresenceUpdate,
+    StageInstanceCreate,
+    StageInstanceUpdate,
+    StageInstanceDelete,
+    SubscriptionCreate,
+    SubscriptionUpdate,
+    SubscriptionDelete,
+    TypingStart,
+    UserUpdate,
+    VoiceChannelEffectSend,
+    VoiceChannelStartTimeUpdate,
+    VoiceChannelStatusUpdate,
+    VoiceStateUpdate,
+    VoiceServerUpdate,
+    WebhooksUpdate,
+    MessagePollVoteAdd,
+    MessagePollVoteRemove,
+}
+
+/// The names on the wire, in the order of `EventKind`.
+pub const EVENT_NAMES: [str; 80] = [
+    "UNKNOWN",
+    "READY",
+    "RESUMED",
+    "RATE_LIMITED",
+    "APPLICATION_COMMAND_PERMISSIONS_UPDATE",
+    "AUTO_MODERATION_RULE_CREATE",
+    "AUTO_MODERATION_RULE_UPDATE",
+    "AUTO_MODERATION_RULE_DELETE",
+    "AUTO_MODERATION_ACTION_EXECUTION",
+    "CHANNEL_CREATE",
+    "CHANNEL_UPDATE",
+    "CHANNEL_DELETE",
+    "CHANNEL_INFO",
+    "CHANNEL_PINS_UPDATE",
+    "THREAD_CREATE",
+    "THREAD_UPDATE",
+    "THREAD_DELETE",
+    "THREAD_LIST_SYNC",
+    "THREAD_MEMBER_UPDATE",
+    "THREAD_MEMBERS_UPDATE",
+    "ENTITLEMENT_CREATE",
+    "ENTITLEMENT_UPDATE",
+    "ENTITLEMENT_DELETE",
+    "GUILD_CREATE",
+    "GUILD_UPDATE",
+    "GUILD_DELETE",
+    "GUILD_AUDIT_LOG_ENTRY_CREATE",
+    "GUILD_BAN_ADD",
+    "GUILD_BAN_REMOVE",
+    "GUILD_EMOJIS_UPDATE",
+    "GUILD_STICKERS_UPDATE",
+    "GUILD_INTEGRATIONS_UPDATE",
+    "GUILD_MEMBER_ADD",
+    "GUILD_MEMBER_REMOVE",
+    "GUILD_MEMBER_UPDATE",
+    "GUILD_MEMBERS_CHUNK",
+    "GUILD_ROLE_CREATE",
+    "GUILD_ROLE_UPDATE",
+    "GUILD_ROLE_DELETE",
+    "GUILD_SCHEDULED_EVENT_CREATE",
+    "GUILD_SCHEDULED_EVENT_UPDATE",
+    "GUILD_SCHEDULED_EVENT_DELETE",
+    "GUILD_SCHEDULED_EVENT_USER_ADD",
+    "GUILD_SCHEDULED_EVENT_USER_REMOVE",
+    "GUILD_SOUNDBOARD_SOUND_CREATE",
+    "GUILD_SOUNDBOARD_SOUND_UPDATE",
+    "GUILD_SOUNDBOARD_SOUND_DELETE",
+    "GUILD_SOUNDBOARD_SOUNDS_UPDATE",
+    "SOUNDBOARD_SOUNDS",
+    "INTEGRATION_CREATE",
+    "INTEGRATION_UPDATE",
+    "INTEGRATION_DELETE",
+    "INTERACTION_CREATE",
+    "INVITE_CREATE",
+    "INVITE_DELETE",
+    "MESSAGE_CREATE",
+    "MESSAGE_UPDATE",
+    "MESSAGE_DELETE",
+    "MESSAGE_DELETE_BULK",
+    "MESSAGE_REACTION_ADD",
+    "MESSAGE_REACTION_REMOVE",
+    "MESSAGE_REACTION_REMOVE_ALL",
+    "MESSAGE_REACTION_REMOVE_EMOJI",
+    "PRESENCE_UPDATE",
+    "STAGE_INSTANCE_CREATE",
+    "STAGE_INSTANCE_UPDATE",
+    "STAGE_INSTANCE_DELETE",
+    "SUBSCRIPTION_CREATE",
+    "SUBSCRIPTION_UPDATE",
+    "SUBSCRIPTION_DELETE",
+    "TYPING_START",
+    "USER_UPDATE",
+    "VOICE_CHANNEL_EFFECT_SEND",
+    "VOICE_CHANNEL_START_TIME_UPDATE",
+    "VOICE_CHANNEL_STATUS_UPDATE",
+    "VOICE_STATE_UPDATE",
+    "VOICE_SERVER_UPDATE",
+    "WEBHOOKS_UPDATE",
+    "MESSAGE_POLL_VOTE_ADD",
+    "MESSAGE_POLL_VOTE_REMOVE",
+]
+
+pub fn EventKind.name(kind: EventKind) -> str { EVENT_NAMES[std.arena.Ordinal.index(kind)].clone() }
+
+impl std.Show for EventKind {
+    fn show(x: Self, mut out: str) { out.push(EVENT_NAMES[std.arena.Ordinal.index(x)]) }
+}
+
+/// Compares `name` with the one event its hash allows, so an unknown name costs no more than a known one.
+pub fn EventKind.from_name(name: [u8]) -> EventKind {
+    let i = NAME_SLOTS[name_hash(name)].to_u64()
+    if i != 0 && std.bytes.eq(name, EVENT_NAMES[i]) { std.arena.Ordinal.of(i) } else { .Unknown }
+}
+
+/// Where each name's index sits, by `name_hash`. 0 is empty.
+priv const NAME_SLOTS: [u8; 1024] = name_slots()
+
+priv fn name_slots() -> [u8; 1024] {
+    let slots = [0u8; 1024]
+    for i in 1..EVENT_NAMES.len() {
+        let slot = name_hash(EVENT_NAMES[i])
+        assert slots[slot] == 0
+        slots[slot] = i.to_u8()
+    }
+    slots
+}
+
+@overflow(wrap)
+priv fn name_hash(name: [u8]) -> u64 {
+    let n = name.len()
+    if n < 8 { return n }
+    let ends = std.bytes.load_u64_le(name, 0) ^ (std.bytes.load_u64_le(name, n - 8) * 0x9e37_79b9_7f4a_7c15) ^ n
+    (ends * MULTIPLIER) >> 54
+}
+
+/// Chosen so that no two names share a slot. A new event that breaks this fails the build at `name_slots`.
+priv const MULTIPLIER: u64 = 0xb940_67ed_fe17_5331
+
+/// The intents that make Discord send this event: any one of them is enough. Empty when Discord sends it to every bot.
+pub fn EventKind.intents(kind: EventKind) -> Intents {
+    match kind {
+        .AutoModerationRuleCreate
+            | .AutoModerationRuleUpdate
+            | .AutoModerationRuleDelete => Intents.AUTO_MODERATION_CONFIGURATION,
+        .AutoModerationActionExecution => Intents.AUTO_MODERATION_EXECUTION,
+        .ChannelCreate
+            | .ChannelUpdate
+            | .ChannelDelete
+            | .ThreadCreate
+            | .ThreadUpdate
+            | .ThreadDelete
+            | .ThreadListSync
+            | .ThreadMemberUpdate
+            | .GuildCreate
+            | .GuildUpdate
+            | .GuildDelete
+            | .GuildRoleCreate
+            | .GuildRoleUpdate
+            | .GuildRoleDelete
+            | .StageInstanceCreate
+            | .StageInstanceUpdate
+            | .StageInstanceDelete
+            | .VoiceChannelStartTimeUpdate
+            | .VoiceChannelStatusUpdate => Intents.GUILDS,
+        .ChannelPinsUpdate => Intents.GUILDS.with(Intents.DIRECT_MESSAGES),
+        .ThreadMembersUpdate => Intents.GUILDS.with(Intents.GUILD_MEMBERS),
+        .GuildAuditLogEntryCreate
+            | .GuildBanAdd
+            | .GuildBanRemove => Intents.GUILD_MODERATION,
+        .GuildEmojisUpdate
+            | .GuildStickersUpdate
+            | .GuildSoundboardSoundCreate
+            | .GuildSoundboardSoundUpdate
+            | .GuildSoundboardSoundDelete
+            | .GuildSoundboardSoundsUpdate => Intents.GUILD_EXPRESSIONS,
+        .GuildIntegrationsUpdate
+            | .IntegrationCreate
+            | .IntegrationUpdate
+            | .IntegrationDelete => Intents.GUILD_INTEGRATIONS,
+        .GuildMemberAdd
+            | .GuildMemberRemove
+            | .GuildMemberUpdate => Intents.GUILD_MEMBERS,
+        .GuildScheduledEventCreate
+            | .GuildScheduledEventUpdate
+            | .GuildScheduledEventDelete
+            | .GuildScheduledEventUserAdd
+            | .GuildScheduledEventUserRemove => Intents.GUILD_SCHEDULED_EVENTS,
+        .InviteCreate
+            | .InviteDelete => Intents.GUILD_INVITES,
+        .MessageCreate
+            | .MessageUpdate
+            | .MessageDelete => Intents.GUILD_MESSAGES.with(Intents.DIRECT_MESSAGES),
+        .MessageDeleteBulk => Intents.GUILD_MESSAGES,
+        .MessageReactionAdd
+            | .MessageReactionRemove
+            | .MessageReactionRemoveAll
+            | .MessageReactionRemoveEmoji => Intents.GUILD_MESSAGE_REACTIONS.with(Intents.DIRECT_MESSAGE_REACTIONS),
+        .PresenceUpdate => Intents.GUILD_PRESENCES,
+        .TypingStart => Intents.GUILD_MESSAGE_TYPING.with(Intents.DIRECT_MESSAGE_TYPING),
+        .VoiceChannelEffectSend
+            | .VoiceStateUpdate => Intents.GUILD_VOICE_STATES,
+        .WebhooksUpdate => Intents.GUILD_WEBHOOKS,
+        .MessagePollVoteAdd
+            | .MessagePollVoteRemove => Intents.GUILD_MESSAGE_POLLS.with(Intents.DIRECT_MESSAGE_POLLS),
+        _ => Intents.none(),
+    }
+}
+
+/// The intents to ask for in order to get this event. Of several that bring it, a privileged one is left out: Discord
+/// refuses the whole bot if that isn't switched on, and it may not be needed.
+pub fn EventKind.intents_to_ask(kind: EventKind) -> Intents {
+    let any_of = kind.intents()
+    let free = any_of.without(Intents.PRIVILEGED)
+    if free.is_empty() { any_of } else { free }
+}

@@ -1,0 +1,151 @@
+/// `@derive(discord.CustomId)`, and what the code it writes calls.
+namespace discord.interactions
+
+pub struct CustomIdAttrs {
+    /// How many characters a text has at most.
+    pub max_length: i64 = 0,
+}
+
+/// A type that a field of a custom ID can have.
+pub trait IdPart {
+    fn write(x: Self) -> str from {};
+    fn read(text: str) -> Option<Self> from {};
+}
+
+impl IdPart for u64 {
+    fn write(x: Self) -> str { "$x" }
+    fn read(text: str) -> Option<Self> { try std.num.parse_u64(text) }
+}
+
+impl IdPart for i64 {
+    fn write(x: Self) -> str { "$x" }
+    fn read(text: str) -> Option<Self> { try std.num.parse_i64(text) }
+}
+
+impl IdPart for bool {
+    fn write(x: Self) -> str { if x { "1" } else { "0" } }
+    fn read(text: str) -> Option<Self> { match text { "1" => .Some(true), "0" => .Some(false), _ => .None } }
+}
+
+impl IdPart for str {
+    fn write(x: Self) -> str { x.clone() }
+    fn read(text: str) -> Option<Self> { .Some(text.clone()) }
+}
+
+impl IdPart for discord.Snowflake {
+    fn write(x: Self) -> str { "$x" }
+    fn read(text: str) -> Option<Self> {
+        try discord.Snowflake.from_str(text)
+    }
+}
+
+pub fn count_chars(text: str) -> u64 { chars(text) }
+
+pub fn push_part<T: IdPart>(mut id: str, value: T) {
+    id.push(":")
+    id.push(T.write(value))
+}
+
+/// The last text of an ID may contain a colon, so it needs no escapes.
+pub fn push_text(mut id: str, value: str, max_length: u64) fails { discord.Error } {
+    if value.len() > max_length && chars(value) > max_length {
+        fail discord.Error.Invalid { detail: "a text in a custom ID is longer than its $max_length characters" }
+    }
+    id.push(":")
+    id.push(value)
+}
+
+/// The variant's name.
+pub fn id_name(text: str) -> str { text[0..text.find(":") ?? text.len()].clone() }
+
+/// The `count` fields after the name, or `.None` if there aren't that many.
+pub fn id_parts(text: str, count: u64) -> Vec<str> {
+    let parts: Vec<str> = []
+    let from = text.find(":") ?? text.len()
+    while from < text.len() {
+        let start = from + 1
+        let end = if parts.len() + 1 == count { text.len() } else { text.find_from(":", start) ?? text.len() }
+        parts.push(text[start..end].clone())
+        from = end
+    }
+    parts
+}
+
+pub fn part<T: IdPart>(parts: Vec<str>, i: u64) -> Option<T> {
+    if i < parts.len() { T.read(parts[i]) } else { .None }
+}
+
+/// The most characters a value of the type takes.
+priv fn part_width(s: std.meta.Schema, f: std.meta.Field, is_last: bool) -> u64 fails { std.meta.Refused } {
+    let max_length = std.meta.attr_int(f.attrs, "max_length", 0)?
+    let is_text = std.meta.is_str(s, f.ty)
+    if max_length != 0 && !is_text { fail refuse(f.name, "`max_length` is for text") }
+    match s.types[f.ty.id] {
+        .Bool => return 1,
+        .Scalar { kind: .U64 } | .Scalar { kind: .I64 } => return 20,
+        .Str => {
+            if max_length < 1 || max_length > 98 { fail refuse(f.name, "text in a custom ID needs a limit, such as `@discord.CustomId(max_length: 20)`") }
+            if !is_last { fail refuse(f.name, "text has to be the last field, because it may contain anything") }
+            return max_length.to_u64()
+        },
+        .Named { def, .. } => if std.meta.def_info(s, def).path == "discord.Snowflake" { return 20 },
+        _ => {},
+    }
+    fail refuse(f.name, "a custom ID can hold u64, i64, bool, str and discord.Snowflake")
+}
+
+@budget(max_steps: 8000000)
+pub fn derive_custom_id(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let .Enum { linear: false, variants } = std.meta.def_info(s, s.target).shape else { fail refuse("", "only an enum can be a custom ID") }
+    if variants.is_empty() { fail refuse("", "it has no variants") }
+    let push_part = std.meta.declared_use(s, "discord.interactions.push_part")?
+    let push_text = std.meta.declared_use(s, "discord.interactions.push_text")?
+    let id_parts = std.meta.declared_use(s, "discord.interactions.id_parts")?
+    let part = std.meta.declared_use(s, "discord.interactions.part")?
+    let id_name = std.meta.declared_use(s, "discord.interactions.id_name")?
+    let b = std.meta.builder(s)
+    let target = s.target
+    let text_type = std.meta.push_ty(mut b, .Str)
+    let input = std.meta.param(mut b, 0)
+    let id = std.meta.local(mut b, "id")
+    let writes: Vec<std.meta.MatchArm> = []
+    let reads: Vec<std.meta.MatchArm> = []
+    for v in variants {
+        let count = v.fields.len()
+        let name = v.name
+        let width = chars(name)
+        let steps: Vec<std.meta.Step> = [.Let { name: "id", ty: text_type, value: quote { $name } }]
+        let inits: Vec<std.meta.FieldInit> = []
+        for i in 0..count {
+            let f = v.fields[i]
+            width += 1 + part_width(s, f, i + 1 == count)?
+            let ty = f.ty
+            let bound = std.meta.local(mut b, "v_${f.name}")
+            let limit = std.meta.attr_int(f.attrs, "max_length", 0)?.to_u64()
+            steps.push(.Do { expr: if std.meta.is_str(s, ty) { quote { $push_text(mut $id, $bound, $limit)? } } else { quote { $push_part::<$ty>(mut $id, $bound) } } })
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value: std.meta.local(mut b, "r_${f.name}") })
+        }
+        if width > 100 { fail refuse(v.name, "it can take $width characters, and Discord allows 100") }
+        writes.push(std.meta.arm(mut b, std.meta.variant_bind_pat(mut b, target, name, "v_", v.fields), std.meta.seq(mut b, steps, id)))
+
+        let made = if count == 0 { std.meta.enum_unit(mut b, target, name) }
+            else if v.positional { std.meta.positional_variant(mut b, target, name, inits) }
+            else { std.meta.push_expr(mut b, .EnumInit { ty: target, variant: name.clone(), type_args: [], fields: inits }) }
+        let read = quote { std.Option.Some { value: $made } }
+        let k = count
+        while k > 0 {
+            k -= 1
+            let f = v.fields[k]
+            let ty = f.ty
+            let bind = std.meta.push_pat(mut b, .Bind { name: "r_${f.name}" })
+            read = quote { match $part::<$ty>($id_parts($input, $count), $k) { std.Option.Some { value: $bind } => $read, _ => std.Option.None } }
+        }
+        reads.push(std.meta.arm(mut b, std.meta.str_pat(mut b, name), read))
+    }
+    let write = quote { match $input { ..$writes } }
+    let read = quote { match $id_name($input) { ..$reads, _ => std.Option.None } }
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "to_custom_id", overflow: .Default, body: write },
+        std.meta.ImplFn { name: "from_custom_id", overflow: .Default, body: read },
+    ])
+}

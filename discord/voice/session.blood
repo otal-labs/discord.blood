@@ -1,0 +1,423 @@
+namespace discord.voice
+
+/// One voice channel as Discord's main gateway describes it. After an Update Voice State, the
+/// session ID comes in VOICE_STATE_UPDATE, the token and endpoint in VOICE_SERVER_UPDATE.
+pub struct Server {
+    pub guild: discord.Snowflake,
+    pub channel: discord.Snowflake,
+    /// This bot.
+    pub user: discord.Snowflake,
+    pub session_id: str,
+    pub token: str,
+    pub endpoint: str,
+}
+
+/// Choices about a call that most bots leave as they are.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct Options {
+    /// Stays in calls that Discord runs without end-to-end encryption, where its servers could listen.
+    /// Without this such a call ends as `Unencrypted`.
+    pub allow_unencrypted: bool = false,
+}
+
+/// How a call is encrypted at the moment.
+@derive(std.Eq, std.Show)
+pub enum Encryption {
+    /// Only between each client and Discord. It takes `Options.allow_unencrypted` to get here.
+    Off,
+    /// End to end, but the keys are still being agreed, so nothing can be sent yet.
+    Waiting,
+    /// End to end. `code` is the voice privacy code: everyone in the call sees the same one in their app.
+    On { code: str },
+}
+
+/// What went wrong with a connection, the last time it did.
+@derive(std.Eq, std.Show)
+pub enum LostCause {
+    /// The endpoint's name gave no IPv4 address.
+    Unresolved,
+    /// No address accepted a connection.
+    Unreachable,
+    /// TLS could not be set up, for example because of the certificate.
+    TlsFailed { error: tls.Error },
+    /// The server didn't open a WebSocket.
+    HandshakeFailed,
+    /// An open connection broke, or the server closed it with this code.
+    Dropped { code: Option<u16> },
+    /// The connection looked open, but a heartbeat went unanswered.
+    NoHeartbeatAck,
+    /// The voice server didn't answer over UDP, which a firewall may block.
+    NoUdp,
+    /// The operating system refused a socket or gave no random bytes.
+    System,
+}
+
+/// Why a call ended.
+@derive(std.Eq, std.Show)
+pub enum CloseReason {
+    /// The bot left.
+    Left,
+    /// Discord took the bot out: it was kicked, the channel was deleted or the call moved to
+    /// another server. If it moved, the main gateway sends a new VOICE_SERVER_UPDATE.
+    Disconnected,
+    /// The session is no longer valid. Join again through the main gateway.
+    SessionExpired,
+    /// Discord refused the token or the session ID.
+    AuthenticationFailed,
+    /// The connection kept failing.
+    Lost { cause: LostCause },
+    /// The server offered no encryption mode this package knows.
+    NoCommonMode,
+    /// The group behind the end-to-end encryption could not be set up.
+    EncryptionFailed,
+    /// Discord wanted the call without end-to-end encryption, and `Options` doesn't allow that.
+    Unencrypted,
+    /// Discord closed the connection over something this client sent.
+    Refused { code: u16 },
+}
+
+/// What happens in a call.
+@derive(std.Eq, std.Show)
+pub enum Event {
+    /// Audio can flow in both directions.
+    Connected,
+    UserJoined { user: discord.Snowflake },
+    UserLeft { user: discord.Snowflake },
+    /// A user started or stopped talking.
+    Speaking { user: discord.Snowflake, is_speaking: bool },
+    /// The keys, or whether there are any, changed. It comes at the start of every call too.
+    EncryptionChanged(Encryption),
+    /// One Opus frame from a user, decrypted.
+    Audio { user: discord.Snowflake, opus: Vec<u8> },
+    /// Fed audio is running low. Feed more, or say that it is finished.
+    NeedAudio,
+    /// Playback came to its end, or was stopped.
+    Finished,
+    /// The connection dropped and is being set up again.
+    Reconnecting,
+    /// A message of the gateway failed a check and changed nothing. `op` is its opcode.
+    MessageRefused { op: u8 },
+    Closed(CloseReason),
+}
+
+/// What the I/O around a `Session` has to do.
+@derive(std.Eq)
+priv enum Action {
+    SendText(str),
+    SendBinary(Vec<u8>),
+    /// Open a UDP socket to this address and find out how the server sees it.
+    Discover { ip: str, port: u16, ssrc: u32 },
+    SendDatagram(Vec<u8>),
+    /// Drop the WebSocket and open a new one at this time.
+    Reconnect { at: u64 },
+    Emit(Event),
+    Close(CloseReason),
+}
+
+/// How far the gateway's side of the session is.
+@derive(std.Copy, std.Eq, std.Show)
+priv enum Link {
+    /// Waiting for a WebSocket.
+    Down,
+    /// Identify or Resume is out.
+    Opening,
+    Up,
+    Closed,
+}
+
+priv const MAX_ATTEMPTS: u64 = 5
+priv const KEEPALIVE_MS: u64 = 5_000
+
+/// One voice connection without its sockets: messages, packets and the time go in, `Action`s come
+/// out. Times are in milliseconds and never go back.
+priv struct Session {
+    server: Server,
+    link: Link = .Down,
+    /// Whether the gateway knows this session, so that a new WebSocket resumes it.
+    is_known: bool = false,
+    /// Failed connections in a row.
+    attempts: u64 = 0,
+    /// The last numbered message, which heartbeats and resumes acknowledge.
+    sequence: i64 = -1,
+    heartbeat_ms: u64 = 0,
+    heartbeat_at: u64 = std.u64.MAX,
+    is_acknowledged: bool = true,
+    ssrc: u32 = 0,
+    mode: Mode = .XChaCha20Poly1305,
+    /// This client's outside address, until Select Protocol carries it. That goes out once a session.
+    address: Option<(str, u16)> = .None,
+    transport: Option<Transport> = .None,
+    keepalive_at: u64 = std.u64.MAX,
+    keepalives: u64 = 0,
+    speakers: Vec<Speaker> = [],
+    is_speaking: bool = false,
+    /// Whether the gateway has heard from this client that it talks. It ends the session of a client
+    /// that sends audio without.
+    is_introduced: bool = false,
+    dave: Dave,
+}
+
+@derive(std.Copy)
+priv struct Speaker { ssrc: u32, user: discord.Snowflake }
+
+priv fn new_session(move server: Server, options: Options) -> Session needs { std.sys.Random } fails { mls.Error } {
+    let dave = new_dave(server.user, server.channel, options.allow_unencrypted)?
+    Session { server, dave }
+}
+
+/// The URL to open for the session's WebSocket.
+priv fn gateway_url(session: Session) -> str { "wss://${session.server.endpoint}/?v=$GATEWAY_VERSION" }
+
+/// A new WebSocket is open.
+priv fn socket_opened(mut session: Session, mut out: Vec<Action>) {
+    session.link = .Opening
+    let server = session.server
+    if session.is_known {
+        out.push(text(OP_RESUME, Resume {
+            server_id: server.guild, session_id: server.session_id.clone(), token: server.token.clone(),
+            seq_ack: session.sequence,
+        }))
+    } else {
+        out.push(text(OP_IDENTIFY, Identify {
+            server_id: server.guild, user_id: server.user, session_id: server.session_id.clone(),
+            token: server.token.clone(), max_dave_protocol_version: DAVE_VERSION,
+        }))
+    }
+}
+
+/// The WebSocket is gone or could not be opened.
+priv fn socket_lost(mut session: Session, move cause: LostCause, now: u64, mut out: Vec<Action>) {
+    if session.link is .Closed { return }
+    let code: Option<u16> = if cause is .Dropped { code } { code } else { .None }
+    let reason: Option<CloseReason> = match code {
+        .Some(4004) => .Some(.AuthenticationFailed),
+        .Some(4006) | .Some(4009) | .Some(4011) => .Some(.SessionExpired),
+        .Some(4014) | .Some(4021) | .Some(4022) => .Some(.Disconnected),
+        // 4015 is a crash of the server, which a resume gets over. Any other code of Discord's
+        // names a mistake in what this client sent, and sending it again won't help.
+        .Some(other) if other >= 4000 && other < 5000 && other != 4015 => .Some(.Refused { code: other }),
+        _ => if session.attempts >= MAX_ATTEMPTS { .Some(.Lost { cause }) } else { .None },
+    }
+    if reason is .Some(reason) { return close_session(mut session, reason, mut out) }
+    if session.link is .Up { out.push(.Emit(.Reconnecting)) }
+    session.link = .Down
+    session.heartbeat_at = std.u64.MAX
+    // At once, then after 1, 2, 4 and 8 seconds.
+    let wait = if session.attempts == 0 { 0 } else { 500 << session.attempts }
+    session.attempts += 1
+    out.push(.Reconnect { at: now + wait })
+}
+
+priv fn close_session(mut session: Session, move reason: CloseReason, mut out: Vec<Action>) {
+    if session.link is .Closed { return }
+    session.link = .Closed
+    session.transport = .None
+    session.heartbeat_at = std.u64.MAX
+    session.keepalive_at = std.u64.MAX
+    wipe_dave(mut session.dave)
+    out.push(.Close(reason))
+}
+
+/// Handles a text message of the gateway. One with an opcode this version doesn't know is skipped.
+priv fn receive_text(mut session: Session, message: str, now: u64, mut out: Vec<Action>) needs { std.sys.Random } {
+    if session.link is .Closed { return }
+    let op: u8 = 255
+    try { handle_text(mut session, message, now, mut op, mut out)? } catch {
+        std.json.Bad { .. } => out.push(.Emit(.MessageRefused { op })),
+        error => refuse(mut session, op, error, mut out),
+    }
+    if session.dave.failure is .Some(reason) { close_session(mut session, reason.clone(), mut out) }
+}
+
+/// Handles a binary message, all of which belong to DAVE.
+priv fn receive_binary(mut session: Session, message: [u8], now: u64, mut out: Vec<Action>) needs { std.sys.Random } {
+    if session.link is .Closed || message.len < 3 { return }
+    session.sequence = std.bytes.load_u16_be(message, 0).to_i64()
+    let op = message[2]
+    try { receive_dave(mut session.dave, op, message[3..message.len], now, mut out)? } catch {
+        error => refuse(mut session, op, error, mut out),
+    }
+    if session.dave.failure is .Some(reason) { close_session(mut session, reason.clone(), mut out) }
+}
+
+priv fn refuse(mut session: Session, op: u8, error: mls.Error, mut out: Vec<Action>) {
+    if error == .NoRandom { session.dave.failure = .Some(.EncryptionFailed) } else { out.push(.Emit(.MessageRefused { op })) }
+}
+
+priv fn handle_text(mut session: Session, message: str, now: u64, mut op: u8, mut out: Vec<Action>)
+    needs { std.sys.Random } fails { std.json.Bad, mls.Error } {
+    let root = std.json.Cursor.new(message)
+    let code = root.field("op")?.as_u64()?
+    op = std.num.min(code, 255).to_u8()
+    if root.opt_i64("seq")? is .Some(sequence) { session.sequence = sequence }
+    // Resumed is the one message without data.
+    if code == 9 {
+        link_up(mut session)
+        select_protocol(mut session, mut out)
+        // What was said while the connection was down, or just before it broke, went nowhere.
+        if session.is_introduced || session.is_speaking { tell_speaking(mut session, mut out) }
+        return
+    }
+    let .Some(data) = root.opt_field("d")? else { return }
+    match code {
+        8 => {
+            // Discord sends a whole number, but has sent fractions before.
+            session.heartbeat_ms = std.num.clamp(data.decode<Hello>()?.heartbeat_interval, 1_000.0, 600_000.0).to_u64()
+            session.heartbeat_at = now + session.heartbeat_ms
+            session.is_acknowledged = true
+        }
+        2 => receive_ready(mut session, data.decode<Ready>()?, mut out),
+        4 => receive_description(mut session, data.decode<SessionDescription>()?, now, mut out)?,
+        5 => {
+            let speaking = data.decode<Speaking>()?
+            set_speaker(mut session, speaking.ssrc, speaking.user_id)
+            out.push(.Emit(.Speaking { user: speaking.user_id, is_speaking: speaking.speaking != 0 }))
+        }
+        6 => session.is_acknowledged = true,
+        11 => for user in data.decode<ClientsConnect>()?.user_ids {
+            add_user(mut session.dave, user.value)
+            out.push(.Emit(.UserJoined { user }))
+        },
+        13 => {
+            let user = data.decode<ClientDisconnect>()?.user_id
+            remove_user(mut session.dave, user.value)
+            session.speakers.retain { speaker => speaker.user != user }
+            out.push(.Emit(.UserLeft { user }))
+        }
+        21 => {
+            let next = data.decode<PrepareTransition>()?
+            prepare(mut session.dave, next.transition_id, next.protocol_version, now, mut out)?
+        }
+        22 => execute(mut session.dave, data.decode<TransitionId>()?.transition_id, now, mut out),
+        24 => prepare_epoch(mut session.dave, data.decode<PrepareEpoch>()?.epoch, mut out)?,
+        _ => (),
+    }
+}
+
+priv fn link_up(mut session: Session) {
+    session.link = .Up
+    session.is_known = true
+    session.attempts = 0
+}
+
+/// The gateway knows this client and names the voice server.
+priv fn receive_ready(mut session: Session, ready: Ready, mut out: Vec<Action>) {
+    let .Some(mode) = choose_mode(ready.modes) else { return close_session(mut session, .NoCommonMode, mut out) }
+    link_up(mut session)
+    session.mode = mode
+    session.ssrc = ready.ssrc
+    out.push(.Discover { ip: ready.ip.clone(), port: ready.port, ssrc: ready.ssrc })
+}
+
+/// The voice server told this client its outside address.
+priv fn discovered(mut session: Session, address: str, port: u16, mut out: Vec<Action>) {
+    session.address = .Some((address.clone(), port))
+    select_protocol(mut session, mut out)
+}
+
+priv fn select_protocol(mut session: Session, mut out: Vec<Action>) {
+    if !(session.link is .Up) { return }
+    match move std.mem.replace(mut session.address, .None) {
+        .Some((address, port)) => out.push(text(OP_SELECT_PROTOCOL, SelectProtocol {
+            protocol: "udp", data: ProtocolData { address, port, mode: mode_name(session.mode) },
+        })),
+        .None => (),
+    }
+}
+
+priv fn receive_description(mut session: Session, move description: SessionDescription, now: u64, mut out: Vec<Action>)
+    needs { std.sys.Random } fails { mls.Error } {
+    // Starting over under the same key would repeat nonces.
+    if session.transport is .Some(_) { return }
+    if description.secret_key.len() != 32 || description.mode != mode_name(session.mode) { fail mls.Error.Malformed }
+    if refuses(mut session.dave, description.dave_protocol_version) { return }
+    let key: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut key, description.secret_key)
+    session.transport = .Some(new_transport(session.mode, key, session.ssrc) catch { _ => fail mls.Error.Unsupported })
+    std.mem.volatile_zero(mut key)
+    description.secret_key.zeroize()
+    session.keepalive_at = now
+    out.push(.Emit(.Connected))
+    start_dave(mut session.dave, description.dave_protocol_version, mut out)?
+}
+
+priv fn set_speaker(mut session: Session, ssrc: u32, user: discord.Snowflake) {
+    session.speakers.retain { speaker => speaker.ssrc != ssrc }
+    session.speakers.push(Speaker { ssrc, user })
+}
+
+/// When `tick` has something to do next.
+priv fn next_tick(session: Session) -> u64 { std.num.min(session.heartbeat_at, session.keepalive_at) }
+
+/// Sends what is due: heartbeats, and datagrams that keep the way through NATs open.
+priv fn tick(mut session: Session, now: u64, mut out: Vec<Action>) {
+    if now >= session.keepalive_at {
+        session.keepalive_at = now + KEEPALIVE_MS
+        let counter = std.bytes.Bytes.with_capacity(8)
+        counter.push_u64_le(session.keepalives)
+        session.keepalives += 1
+        out.push(.SendDatagram(counter.into_vec()))
+    }
+    if now < session.heartbeat_at { return }
+    if !session.is_acknowledged {
+        // The last heartbeat went unanswered, so the connection is dead even if it looks open.
+        return socket_lost(mut session, .NoHeartbeatAck, now, mut out)
+    }
+    session.is_acknowledged = false
+    // Between changes of the group, only this clears out the keys that ran out.
+    drop_openers(mut session.dave, now)
+    session.heartbeat_at = now + session.heartbeat_ms
+    out.push(text(OP_HEARTBEAT, Heartbeat { t: now, seq_ack: session.sequence }))
+}
+
+/// Tells the call whether this client is talking: now, or once the connection is back.
+priv fn set_speaking(mut session: Session, is_speaking: bool, mut out: Vec<Action>) {
+    if session.is_speaking == is_speaking { return }
+    session.is_speaking = is_speaking
+    if session.link is .Up { tell_speaking(mut session, mut out) }
+}
+
+priv fn tell_speaking(mut session: Session, mut out: Vec<Action>) {
+    session.is_introduced = true
+    let speaking: u8 = if session.is_speaking { 1 } else { 0 }
+    out.push(text(OP_SPEAKING, SetSpeaking { speaking, delay: 0, ssrc: session.ssrc }))
+}
+
+/// Whether audio sent now would arrive, encrypted as the call demands. It flows on while the
+/// WebSocket is down, but can't begin then.
+priv fn can_send(session: Session) -> bool {
+    session.transport is .Some(_) && can_seal(session.dave) && (session.link is .Up || session.is_introduced)
+}
+
+/// Whether there is anybody to hear it.
+priv fn is_alone(session: Session) -> bool { session.dave.users.len() == 1 }
+
+/// Appends the packet for one Opus frame. `scratch` is only there to be reused.
+priv fn seal_audio(mut session: Session, opus: [u8], samples: u32, mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes) -> bool
+    fails { std.crypto.AeadError } {
+    scratch.clear()
+    if !seal_media(mut session.dave, opus, mut scratch)? { return false }
+    match move std.mem.replace(mut session.transport, .None) {
+        .Some(transport) => {
+            let sent = seal_packet(mut transport, scratch, samples, mut out)?
+            session.transport = .Some(transport)
+            sent
+        }
+        .None => false,
+    }
+}
+
+/// Decrypts a packet from the voice server and says whose audio it holds. Packets that aren't
+/// authentic, or from somebody unknown, give `.None`.
+priv fn open_audio(mut session: Session, packet: [u8], now: u64, mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes) -> Option<discord.Snowflake>
+    fails { std.crypto.AeadError } {
+    let .Some(transport) = session.transport else { return .None }
+    let .Some(header) = open_packet(transport, packet, mut scratch) else { return .None }
+    for speaker in session.speakers {
+        if speaker.ssrc == header.ssrc {
+            let user = speaker.user
+            return if open_media(mut session.dave, user.value, scratch, now, mut out)? { .Some(user) } else { .None }
+        }
+    }
+    .None
+}

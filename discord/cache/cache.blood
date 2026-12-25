@@ -1,0 +1,71 @@
+namespace discord.cache
+
+/// What to keep besides the guilds. Each costs memory, and is right only with the intent that brings its changes.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct Config {
+    /// And active threads. Needs `Intents.GUILDS`.
+    pub channels: bool = true,
+    /// Needs `Intents.GUILDS`.
+    pub roles: bool = true,
+    /// Those Discord tells of, which without `Intents.GUILD_MEMBERS` are few and soon out of date.
+    pub members: bool = true,
+    /// Names and avatars of the members. Needs `members`.
+    pub users: bool = true,
+    /// Needs `Intents.GUILD_VOICE_STATES`.
+    pub voice_states: bool = true,
+    /// Needs `Intents.GUILD_EXPRESSIONS`.
+    pub emojis: bool = true,
+}
+
+/// What the gateway has told so far. Pass every event to `update`, first thing in the handler. Everything returned is
+/// a copy, so it stays as it was when the cache moves on.
+pub shareable service discord.cache.Cache {
+    fn update(event: discord.Event)
+    fn guild(guild: discord.Snowflake) -> Option<Guild>
+    fn guild_ids() -> Vec<discord.Snowflake>
+    fn channel(guild: discord.Snowflake, channel: discord.Snowflake) -> Option<Channel>
+    fn channels(guild: discord.Snowflake) -> Vec<Channel>
+    fn role(guild: discord.Snowflake, role: discord.Snowflake) -> Option<Role>
+    fn roles(guild: discord.Snowflake) -> Vec<Role>
+    fn member(guild: discord.Snowflake, user: discord.Snowflake) -> Option<Member>
+    fn members(guild: discord.Snowflake) -> Vec<Member>
+    fn user(user: discord.Snowflake) -> Option<User>
+    fn voice_state(guild: discord.Snowflake, user: discord.Snowflake) -> Option<VoiceState>
+    fn voice_states(guild: discord.Snowflake) -> Vec<VoiceState>
+    fn emojis(guild: discord.Snowflake) -> Vec<Emoji>
+    /// What a member may do in a channel or thread, or in the whole guild without one. `.None` if the cache doesn't
+    /// know the guild, the member or the channel, or the bot can't see the channel. Needs `roles`, `members` and `channels`.
+    fn permissions(guild: discord.Snowflake, user: discord.Snowflake, channel: Option<discord.Snowflake>) -> Option<discord.Permissions>
+}
+
+/// Keeps the cache in this process's memory, for all of its shards.
+pub layer discord.cache.Cache.Memory(config: Config): discord.cache.Cache needs { std.sys.Clock } {
+    let store: Store = new_store()
+    defer drop_store(move store)
+
+    fn update(event: discord.Event) { apply(store, config, event) }
+    fn guild(guild: discord.Snowflake) -> Option<Guild> { read(store, guild) { g => .Some(g.guild.clone()) } }
+    fn guild_ids() -> Vec<discord.Snowflake> { all_guild_ids(store) }
+    fn channel(guild: discord.Snowflake, channel: discord.Snowflake) -> Option<Channel> {
+        read(store, guild) { g => g.channels.lookup(channel) }
+    }
+    fn channels(guild: discord.Snowflake) -> Vec<Channel> { read(store, guild) { g => .Some(g.channels.values()) } ?? [] }
+    fn role(guild: discord.Snowflake, role: discord.Snowflake) -> Option<Role> {
+        read(store, guild) { g => g.roles.find { r => r.id == role } }
+    }
+    fn roles(guild: discord.Snowflake) -> Vec<Role> { read(store, guild) { g => .Some(g.roles.clone()) } ?? [] }
+    fn member(guild: discord.Snowflake, user: discord.Snowflake) -> Option<Member> {
+        read(store, guild) { g => g.members.lookup(user) }
+    }
+    fn members(guild: discord.Snowflake) -> Vec<Member> { read(store, guild) { g => .Some(g.members.values()) } ?? [] }
+    fn user(user: discord.Snowflake) -> Option<User> { find_user(store, user) }
+    fn voice_state(guild: discord.Snowflake, user: discord.Snowflake) -> Option<VoiceState> {
+        read(store, guild) { g => g.voice_states.lookup(user) }
+    }
+    fn voice_states(guild: discord.Snowflake) -> Vec<VoiceState> { read(store, guild) { g => .Some(g.voice_states.values()) } ?? [] }
+    fn emojis(guild: discord.Snowflake) -> Vec<Emoji> { read(store, guild) { g => .Some(g.emojis.clone()) } ?? [] }
+    fn permissions(guild: discord.Snowflake, user: discord.Snowflake, channel: Option<discord.Snowflake>) -> Option<discord.Permissions> {
+        let now = std.sys.Clock.wall()
+        read(store, guild) { g => find_permissions(g, user, channel, now) }
+    }
+}

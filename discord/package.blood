@@ -2,7 +2,10 @@ Package {
     name: "discord",
     version: "0.1.0",
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio],
+    test_deps: [Dep { name: "verify", source: .Blood }],
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] },
     ],
 }

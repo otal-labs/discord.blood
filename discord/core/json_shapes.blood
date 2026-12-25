@@ -1,0 +1,58 @@
+namespace discord
+
+/// What a bot sends as a message's nonce comes back the same way: a number or a string.
+@derive(std.Eq, std.Show)
+pub enum Nonce { Number(i64), Text(str) }
+
+impl std.Json for Nonce {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Number(n) => std.Json.to_json(n, mut out, mut at),
+            .Text(text) => std.json.put_str(mut out, mut at, text),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start < bytes.len() && bytes[start] == '"' {
+            .Text(std.Json.from_json_at(bytes, mut at, depth)?)
+        } else {
+            .Number(std.Json.from_json_at(bytes, mut at, depth)?)
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Number(0) }
+}
+
+impl std.Default for Nonce { fn default() -> Self { .Number(0) } }
+
+/// A flag Discord sends as `null` when it's set and leaves out when it isn't.
+@derive(std.Copy, std.Default, std.Eq, std.Show)
+pub struct NullMarker { pub set: bool = false }
+
+impl std.Json for NullMarker {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put(mut out, mut at, if x.set { "null" } else { "false" }) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let read: Option<bool> = std.Json.from_json_at(bytes, mut at, depth)?
+        NullMarker { set: read ?? true }
+    }
+    fn absent() -> Self fails { std.json.Bad } { NullMarker {} }
+}
+
+/// The number at `key` of the object at `at`, or `.None` if it isn't there.
+priv fn number_tag(bytes: [u8], at: u64, key: str) -> Option<i64> fails { std.json.Bad } {
+    std.json.Cursor.new(bytes[at..]).opt_i64(key)?
+}
+
+/// The string at `key` of the object at `at`, or `""` if it isn't there.
+priv fn text_tag(bytes: [u8], at: u64, key: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(bytes[at..]).str_or(key, "")?
+}
+
+priv fn raw_at(bytes: [u8], mut at: u64, depth: u64) -> RawJson fails { std.json.Bad } {
+    RawJson { text: std.json.raw_value_at(bytes, mut at, depth)? }
+}

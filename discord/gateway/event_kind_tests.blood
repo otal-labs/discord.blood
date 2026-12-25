@@ -1,0 +1,186 @@
+namespace discord.gateway
+
+/// The receive events table of https://docs.discord.com/developers/events/gateway-events, as of 2026-12-23.
+priv const DOCS_EVENTS: str = r#"Hello, Ready, Resumed, Reconnect, Rate Limited, Invalid Session, Application Command Permissions Update, 
+Auto Moderation Rule Create, Auto Moderation Rule Update, Auto Moderation Rule Delete, 
+Auto Moderation Action Execution, Channel Create, Channel Update, Channel Delete, Channel Info, 
+Channel Pins Update, Thread Create, Thread Update, Thread Delete, Thread List Sync, Thread Member Update, 
+Thread Members Update, Entitlement Create, Entitlement Update, Entitlement Delete, Guild Create, 
+Guild Update, Guild Delete, Guild Audit Log Entry Create, Guild Ban Add, Guild Ban Remove, 
+Guild Emojis Update, Guild Stickers Update, Guild Integrations Update, Guild Member Add, 
+Guild Member Remove, Guild Member Update, Guild Members Chunk, Guild Role Create, Guild Role Update, 
+Guild Role Delete, Guild Scheduled Event Create, Guild Scheduled Event Update, 
+Guild Scheduled Event Delete, Guild Scheduled Event User Add, Guild Scheduled Event User Remove, 
+Guild Soundboard Sound Create, Guild Soundboard Sound Update, Guild Soundboard Sound Delete, 
+Guild Soundboard Sounds Update, Soundboard Sounds, Integration Create, Integration Update, 
+Integration Delete, Interaction Create, Invite Create, Invite Delete, Message Create, Message Update, 
+Message Delete, Message Delete Bulk, Message Reaction Add, Message Reaction Remove, 
+Message Reaction Remove All, Message Reaction Remove Emoji, Presence Update, Stage Instance Create, 
+Stage Instance Update, Stage Instance Delete, Subscription Create, Subscription Update, 
+Subscription Delete, Typing Start, User Update, Voice Channel Effect Send, Voice Channel Start Time Update, 
+Voice Channel Status Update, Voice State Update, Voice Server Update, Webhooks Update, 
+Message Poll Vote Add, Message Poll Vote Remove"#
+
+/// The list of intents of https://docs.discord.com/developers/events/gateway, as of 2026-12-23.
+priv const DOCS_INTENTS: str = r#"GUILDS (1 << 0)
+  - GUILD_CREATE
+  - GUILD_UPDATE
+  - GUILD_DELETE
+  - GUILD_ROLE_CREATE
+  - GUILD_ROLE_UPDATE
+  - GUILD_ROLE_DELETE
+  - CHANNEL_CREATE
+  - CHANNEL_UPDATE
+  - CHANNEL_DELETE
+  - CHANNEL_PINS_UPDATE
+  - THREAD_CREATE
+  - THREAD_UPDATE
+  - THREAD_DELETE
+  - THREAD_LIST_SYNC
+  - THREAD_MEMBER_UPDATE
+  - THREAD_MEMBERS_UPDATE *
+  - STAGE_INSTANCE_CREATE
+  - STAGE_INSTANCE_UPDATE
+  - STAGE_INSTANCE_DELETE
+  - VOICE_CHANNEL_STATUS_UPDATE
+  - VOICE_CHANNEL_START_TIME_UPDATE
+
+GUILD_MEMBERS (1 << 1) **
+  - GUILD_MEMBER_ADD
+  - GUILD_MEMBER_UPDATE
+  - GUILD_MEMBER_REMOVE
+  - THREAD_MEMBERS_UPDATE *
+
+GUILD_MODERATION (1 << 2)
+  - GUILD_AUDIT_LOG_ENTRY_CREATE
+  - GUILD_BAN_ADD
+  - GUILD_BAN_REMOVE
+
+GUILD_EXPRESSIONS (1 << 3)
+  - GUILD_EMOJIS_UPDATE
+  - GUILD_STICKERS_UPDATE
+  - GUILD_SOUNDBOARD_SOUND_CREATE
+  - GUILD_SOUNDBOARD_SOUND_UPDATE
+  - GUILD_SOUNDBOARD_SOUND_DELETE
+  - GUILD_SOUNDBOARD_SOUNDS_UPDATE
+
+GUILD_INTEGRATIONS (1 << 4)
+  - GUILD_INTEGRATIONS_UPDATE
+  - INTEGRATION_CREATE
+  - INTEGRATION_UPDATE
+  - INTEGRATION_DELETE
+
+GUILD_WEBHOOKS (1 << 5)
+  - WEBHOOKS_UPDATE
+
+GUILD_INVITES (1 << 6)
+  - INVITE_CREATE
+  - INVITE_DELETE
+
+GUILD_VOICE_STATES (1 << 7)
+  - VOICE_CHANNEL_EFFECT_SEND
+  - VOICE_STATE_UPDATE
+
+GUILD_PRESENCES (1 << 8) **
+  - PRESENCE_UPDATE
+
+GUILD_MESSAGES (1 << 9)
+  - MESSAGE_CREATE
+  - MESSAGE_UPDATE
+  - MESSAGE_DELETE
+  - MESSAGE_DELETE_BULK
+
+GUILD_MESSAGE_REACTIONS (1 << 10)
+  - MESSAGE_REACTION_ADD
+  - MESSAGE_REACTION_REMOVE
+  - MESSAGE_REACTION_REMOVE_ALL
+  - MESSAGE_REACTION_REMOVE_EMOJI
+
+GUILD_MESSAGE_TYPING (1 << 11)
+  - TYPING_START
+
+DIRECT_MESSAGES (1 << 12)
+  - MESSAGE_CREATE
+  - MESSAGE_UPDATE
+  - MESSAGE_DELETE
+  - CHANNEL_PINS_UPDATE
+
+DIRECT_MESSAGE_REACTIONS (1 << 13)
+  - MESSAGE_REACTION_ADD
+  - MESSAGE_REACTION_REMOVE
+  - MESSAGE_REACTION_REMOVE_ALL
+  - MESSAGE_REACTION_REMOVE_EMOJI
+
+DIRECT_MESSAGE_TYPING (1 << 14)
+  - TYPING_START
+
+MESSAGE_CONTENT (1 << 15) ***
+
+GUILD_SCHEDULED_EVENTS (1 << 16)
+  - GUILD_SCHEDULED_EVENT_CREATE
+  - GUILD_SCHEDULED_EVENT_UPDATE
+  - GUILD_SCHEDULED_EVENT_DELETE
+  - GUILD_SCHEDULED_EVENT_USER_ADD
+  - GUILD_SCHEDULED_EVENT_USER_REMOVE
+
+AUTO_MODERATION_CONFIGURATION (1 << 20)
+  - AUTO_MODERATION_RULE_CREATE
+  - AUTO_MODERATION_RULE_UPDATE
+  - AUTO_MODERATION_RULE_DELETE
+
+AUTO_MODERATION_EXECUTION (1 << 21)
+  - AUTO_MODERATION_ACTION_EXECUTION
+
+GUILD_MESSAGE_POLLS (1 << 24)
+  - MESSAGE_POLL_VOTE_ADD
+  - MESSAGE_POLL_VOTE_REMOVE
+
+DIRECT_MESSAGE_POLLS (1 << 25)
+  - MESSAGE_POLL_VOTE_ADD
+  - MESSAGE_POLL_VOTE_REMOVE"#
+
+test "every receive event in the docs has a kind that knows its name" {
+    let found: Set<str> = Set.new()
+    for title in DOCS_EVENTS.replace("\n", "").split(", ") {
+        // These three arrive as opcodes, not as dispatches.
+        if title == "Hello" || title == "Reconnect" || title == "Invalid Session" { continue }
+        let name = title.replace(" ", "_").upper()
+        let kind = EventKind.from_name(name)
+        std.test.assert_eq("kind of $name", kind.name(), name)
+        assert found.insert(name)
+    }
+    assert found.len() == EVENT_NAMES.len() - 1
+    assert EventKind.from_name("MESSAGE_CREATED") == .Unknown
+}
+
+test "each intent brings exactly the events the docs list under it" {
+    let bit: u64 = 0
+    let listed: Map<str, u64> = Map.new()
+    for line in DOCS_INTENTS.lines() {
+        if line.starts_with("  - ") {
+            let name = line[4..].trim().replace(" *", "")
+            let _ = listed.insert(name.clone(), (listed.get(name) ?? 0) | bit)
+        } else if line.contains("(1 << ") {
+            let from = line.find("(1 << ")? + 6
+            bit = 1u64 << std.num.parse_u64(line[from..line.find(")")?])?
+            assert Intents.PRIVILEGED.contains(Intents { bits: bit }) == line.contains("**")
+        }
+    }
+    for name in EVENT_NAMES {
+        std.test.assert_eq("intents of $name", EventKind.from_name(name).intents().bits, listed.get(name) ?? 0)
+    }
+}
+
+test "asking for an event asks for a privileged intent only if nothing else brings the event" {
+    assert EventKind.ThreadMembersUpdate.intents_to_ask() == Intents.GUILDS
+    assert EventKind.GuildMemberAdd.intents_to_ask() == Intents.GUILD_MEMBERS
+    // Both of these, since each brings the messages of other places.
+    assert EventKind.MessageCreate.intents_to_ask() == Intents.GUILD_MESSAGES.with(Intents.DIRECT_MESSAGES)
+    for name in EVENT_NAMES {
+        let kind = EventKind.from_name(name)
+        let asked = kind.intents_to_ask()
+        assert asked.receives(kind)
+        let is_privileged = asked.bits & Intents.PRIVILEGED.bits != 0
+        assert !is_privileged || Intents.PRIVILEGED.contains(kind.intents())
+    }
+}

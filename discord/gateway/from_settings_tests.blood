@@ -1,0 +1,14 @@
+namespace discord.gateway
+
+test "a bot's events choose its intents, and Discord chooses its shards" {
+    let config = discord.Config { token: "made-up-token", events: [.GuildBanAdd, .TypingStart, .ThreadMembersUpdate], more_intents: Intents.MESSAGE_CONTENT }
+    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.tasks.PoolTasks, discord.Rest.Stub, discord.Settings.Of(move config) } {
+        discord.RestStub.reply("GET /gateway/bot", 200, r#"{"url":"wss://gateway.example.com","shards":3,"session_start_limit":{"total":1000,"remaining":999,"reset_after":0,"max_concurrency":1}}"#)
+        let fleet = fleet_from_settings()?
+        defer drop_fleet(move fleet)
+        assert fleet.shards == 3 && fleet.config.url == "wss://gateway.example.com"
+        assert fleet.config.intents == Intents.GUILDS.with(Intents.GUILD_MODERATION).with(Intents.GUILD_MESSAGE_TYPING).with(Intents.DIRECT_MESSAGE_TYPING).with(Intents.MESSAGE_CONTENT)
+        // GuildBanRemove comes with the same intent, but nobody asked for it.
+        assert fleet.config.events == EventSet.of([.InteractionCreate, .GuildBanAdd, .TypingStart, .ThreadMembersUpdate])
+    }
+}

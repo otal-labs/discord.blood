@@ -1,0 +1,81 @@
+namespace discord
+
+/// Why a request to Discord failed. It never holds the token.
+@derive(std.Eq, std.Show)
+pub enum Error {
+    /// Discord refused the request.
+    Api(ApiError),
+    /// Discord doesn't accept the token. Nothing more is sent with it, because Discord bans addresses that keep trying.
+    Unauthorized,
+    /// Discord kept answering 429, although the request waited each time for as long as it was told. Or the bot asked
+    /// the gateway for all members of a guild too soon, which only this says.
+    RateLimited { route: str, retry_after_ms: u64 },
+    /// No answer came, so for a change it's unknown whether Discord made it.
+    Transport { detail: str },
+    /// The answer isn't what this version expects.
+    Decode { detail: str },
+    /// Discord would refuse this, so it wasn't sent.
+    Invalid { detail: str },
+    /// A command that says no, such as to somebody without the permission. `discord.run` shows `why` to the user, so
+    /// a handler may fail with this too.
+    Refused { why: str },
+    /// The bot can't run, for example because Discord doesn't allow it an intent.
+    CannotRun { detail: str },
+    /// The task that made the request was cancelled.
+    Cancelled,
+}
+
+@derive(std.Eq, std.Show)
+pub struct ApiError {
+    pub status: u16,
+    /// Discord's own code, such as 10008 for an unknown message, or 0 if there is none.
+    pub code: i64 = 0,
+    pub message: str = "",
+    /// What is wrong with each field of the request.
+    pub fields: Vec<FieldError> = [],
+    /// The method and path, with the names of the parameters instead of their values.
+    pub route: str = "",
+}
+
+@derive(std.Eq, std.Show)
+pub struct FieldError {
+    /// Such as `embeds[0].title`, or `""` for the request as a whole.
+    pub path: str,
+    /// Such as `BASE_TYPE_REQUIRED`.
+    pub code: str,
+    pub message: str,
+}
+
+/// Reads the body of a response that isn't a success. It may be anything, such as a proxy's HTML page.
+pub fn ApiError.from_body(status: u16, route: str, body: [u8]) -> ApiError {
+    let error = ApiError { status, route: route.clone() }
+    let json = std.json.Value.parse_bytes(body) ?? .Null
+    if json.get_view("code") is .Some(code) { error.code = code.as_i64() ?? 0 }
+    if json.get_view("message") is .Some(message) { error.message = message.as_str() ?? "" }
+    // OAuth2 has its own form, such as `invalid_grant` with a description.
+    if json.get_view("error") is .Some(name) { if error.message.is_empty() { error.message = name.as_str() ?? "" } }
+    if json.get_view("errors") is .Some(errors) { push_field_errors(mut error.fields, "", errors) }
+    error
+}
+
+priv fn push_field_errors(mut out: Vec<FieldError>, path: str, json: std.json.Value) {
+    let .Object { keys, values } = json else { return }
+    for i in 0..std.buf.len(keys) {
+        let key = keys[i].clone()
+        let value: view std.json.Value = values[i]
+        if key == "_errors" {
+            for n in 0..value.len() {
+                let .Some(one) = value.at_view(n) else { continue }
+                out.push(FieldError { path: path.clone(), code: string_at(one, "code"), message: string_at(one, "message") })
+            }
+        } else {
+            let is_index = (std.num.parse_u64(key) ?? std.u64.MAX) != std.u64.MAX
+            let inner = if is_index { "$path[$key]" } else if path.is_empty() { key } else { "$path.$key" }
+            push_field_errors(mut out, inner, value)
+        }
+    }
+}
+
+priv fn string_at(json: std.json.Value, key: str) -> str {
+    match json.get_view(key) { .Some(value) => value.as_str() ?? "", .None => "" }
+}

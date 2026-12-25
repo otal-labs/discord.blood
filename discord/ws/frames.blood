@@ -1,0 +1,138 @@
+namespace discord.ws
+
+/// Splits what a server sends into WebSocket messages, in place: a message is a span of the buffer the socket read
+/// into, so one that nobody wants is never copied. It does no I/O.
+pub struct Frames {
+    /// Bytes from the socket. Those before `at` are done with.
+    priv rx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv at: u64 = 0,
+    /// The parts so far of a message sent in several frames, and which kind it is.
+    priv parts: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv parts_kind: Option<Kind> = .None,
+    /// How many bytes from `at` the next frame needs, as far as its header has told.
+    priv wanted: u64 = 0,
+    priv is_closed: bool = false,
+    priv max_message: u64,
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Kind { Text, Binary }
+
+/// Where a payload lies, until the next read. `Frames.view` shows it.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct Span { priv from: u64, priv to: u64, priv in_parts: bool = false }
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Frame {
+    /// A whole message. A text isn't checked to be UTF-8: that would mean reading every byte of messages that are
+    /// thrown away unread. Whoever decodes one gets the check from `std.json`, which refuses text that isn't.
+    Message { kind: Kind, at: Span },
+    Ping(Span),
+    Pong,
+    /// The other side is done. Nothing follows.
+    Close { code: Option<u16>, reason: Span },
+    /// The rest hasn't arrived.
+    More,
+}
+
+/// The server broke the protocol (RFC 6455), so nothing it sends can be trusted any more.
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Violation { Masked, ReservedBits, BadOpcode, BadLength, BadControl, BadClose, BadSequence, TooLarge }
+
+pub fn Frames.new(max_message: u64) -> Frames { Frames { max_message } }
+
+/// Adds what the socket gave.
+pub fn Frames.push(mut f: Frames, bytes: [u8]) {
+    make_room(mut f)
+    f.rx.push_bytes(bytes)
+}
+
+pub fn Frames.view(f: Frames, span: Span) -> [u8] {
+    if span.in_parts { f.parts.view_range(span.from, span.to) } else { f.rx.view_range(span.from, span.to) }
+}
+
+/// The next frame that means something to the caller.
+pub fn Frames.next(mut f: Frames) -> Frame fails { Violation } {
+    loop {
+        if f.is_closed { return .More }
+        let rx = f.rx.view_of()
+        let have = rx.len() - f.at
+        if have < 2 { return f.more(2) }
+        let (b0, b1) = (rx[f.at], rx[f.at + 1])
+        if b1 & 0x80 != 0 { fail .Masked }
+        if b0 & 0x70 != 0 { fail .ReservedBits }
+        let is_last = b0 & 0x80 != 0
+        let opcode = b0 & 0x0f
+        let len = b1.to_u64()
+        let head: u64 = 2
+        if len == 126 {
+            head = 4
+            if have < head { return f.more(head) }
+            len = rx[f.at + 2].to_u64() << 8 | rx[f.at + 3].to_u64()
+            if len < 126 { fail .BadLength }
+        } else if len == 127 {
+            head = 10
+            if have < head { return f.more(head) }
+            len = std.bytes.load_u64_be(rx, f.at + 2)
+            if len < 65_536 { fail .BadLength }
+        }
+        if opcode >= 8 {
+            if opcode > 10 { fail .BadOpcode }
+            if !is_last || len > 125 { fail .BadControl }
+        } else {
+            if opcode > 2 { fail .BadOpcode }
+            if (opcode == 0) != f.parts_kind.is_some() { fail .BadSequence }
+            // `parts` never holds more than the limit, but may still hold the message before.
+            let held = if f.parts_kind.is_some() { f.parts.len() } else { 0 }
+            if len > f.max_message - held { fail .TooLarge }
+        }
+        if have < head + len { return f.more(head + len) }
+        let from = f.at + head
+        let at = Span { from, to: from + len }
+        f.at = from + len
+        f.wanted = 0
+        match opcode {
+            8 => {
+                f.is_closed = true
+                return .Close { code: close_code(rx[from..from + len])?, reason: Span { from: std.num.min(from + 2, at.to), to: at.to } }
+            },
+            9 => return .Ping(at),
+            10 => return .Pong,
+            _ => {
+                let kind = f.parts_kind ?? (if opcode == 1 { Kind.Text } else { .Binary })
+                if is_last && opcode != 0 {
+                    return .Message { kind, at }
+                }
+                if opcode != 0 { f.parts.clear() }
+                f.parts.push_bytes(rx[from..from + len])
+                if is_last {
+                    f.parts_kind = .None
+                    return .Message { kind, at: Span { from: 0, to: f.parts.len(), in_parts: true } }
+                }
+                f.parts_kind = .Some(kind)
+            },
+        }
+    }
+}
+
+priv fn Frames.more(mut f: Frames, wanted: u64) -> Frame {
+    f.wanted = wanted
+    .More
+}
+
+/// Moves the unfinished frame to the front, and makes the buffer big enough for all of it.
+priv fn make_room(mut f: Frames) {
+    if f.at == f.rx.len() { f.rx.clear() } else { f.rx.consume(f.at) }
+    f.at = 0
+    if f.wanted > f.rx.len() { f.rx.reserve(f.wanted - f.rx.len()) }
+}
+
+/// The codes a peer may send, and `.None` for a close without one.
+priv fn close_code(payload: [u8]) -> Option<u16> fails { Violation } {
+    if payload.len() == 0 { return .None }
+    if payload.len() == 1 { fail .BadClose }
+    let code = payload[0].to_u16() << 8 | payload[1].to_u16()
+    let is_valid = code >= 1000 && code <= 1003 || code >= 1007 && code <= 1014 || code >= 3000 && code <= 4999
+    if !is_valid || !std.bytes.is_valid_utf8(payload[2..payload.len()]) { fail .BadClose }
+    .Some(code)
+}

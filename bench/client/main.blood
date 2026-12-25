@@ -1,0 +1,97 @@
+namespace bench
+
+/// Does what the other libraries' clients in `bench/rivals` do, and prints the same line.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Log.Null, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let port = std.sys.Env.var("PORT") ?? "0"
+        let scenario = std.sys.Env.var("SCENARIO") ?? "message"
+        let count = std.num.parse_u64(std.sys.Env.var("COUNT") ?? "") ?? 0
+        let config = discord.gateway.Config {
+            token: "MTEw.bench.token",
+            intents: discord.gateway.Intents.GUILDS
+                .with(discord.gateway.Intents.GUILD_MESSAGES)
+                .with(discord.gateway.Intents.GUILD_PRESENCES)
+                .with(discord.gateway.Intents.MESSAGE_CONTENT),
+            url: "ws://127.0.0.1:$port",
+            allow_insecure: true,
+            compression: .None,
+            events: discord.gateway.EventSet.of([.MessageCreate]),
+        }
+        let clients = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
+        let api = discord.rest.Config {
+            auth: .Bot("MTEw.bench.token"),
+            api: "http://127.0.0.1:$port/api/v10",
+            // The fake Discord has no global limit, and waiting for one would be all this measures.
+            requests_per_second: 1_000_000,
+        }
+        provide { http.DnsLookup, http.Client.Reactor(clients), discord.Rest.Live(api), discord.gateway.Client.Live(config) } {
+            let seen = std.sync.Atomic.new(0u64)
+            let started = std.sync.Atomic.new(0u64)
+            let cpu = std.sync.Atomic.new(0u64)
+            let run: Option<Vec<discord.gateway.SavedSession>> = if std.sys.Env.var("BLOOD_FIELDS").is_some() {
+                try discord.gateway.run_envelopes({ env =>
+                    let .Ok(message) = (try env.decode<FewFields>()) else { return }
+                    if message.content == "!start" {
+                        started.store(std.perf.now_ns(), .Relaxed)
+                        cpu.store(cpu_us(), .Relaxed)
+                    } else if message.content == "!done" {
+                        report(started, cpu, seen)
+                    } else if message.author.username.len() > 0 && message.content.len() > 0 && message.channel_id.value > 0 {
+                        let _ = seen.fetch_add(1, .Relaxed)
+                    }
+                })
+            } else {
+                try discord.gateway.run({ event =>
+                    let .MessageCreate(message) = event else { return }
+                    if message.content == "!start" {
+                        started.store(std.perf.now_ns(), .Relaxed)
+                        cpu.store(cpu_us(), .Relaxed)
+                        if scenario != "rest" { return }
+                        for _ in 0..count {
+                            let sent = try discord.rest.create_message(message.channel_id, discord.MessageCreateRequest { content: .Some("Pong!") })
+                            if sent.is_ok() { let _ = seen.fetch_add(1, .Relaxed) }
+                        }
+                    } else if message.content != "!done" {
+                        if message.author.username.len() > 0 && message.content.len() > 0 { let _ = seen.fetch_add(1, .Relaxed) }
+                        return
+                    }
+                    report(started, cpu, seen)
+                })
+            }
+            if run.is_some() { return 0 }
+            std.sys.Stdio.eprintln("the benchmark client failed")
+            1
+        }
+    }
+}
+
+/// All that a bot which answers to text needs of a message.
+@derive(std.Json)
+struct FewFields { content: str = "", channel_id: discord.Snowflake, author: Author }
+
+@derive(std.Json)
+struct Author { username: str = "" }
+
+fn report(started: std.sync.Atomic<u64>, cpu: std.sync.Atomic<u64>, seen: std.sync.Atomic<u64>)
+    needs { std.sys.Fs, std.sys.Stdio, discord.gateway.Client } {
+    let wall = std.perf.now_ns() - started.load(.Relaxed)
+    let total = cpu_us()
+    let used = total - cpu.load(.Relaxed)
+    std.sys.Stdio.write_out("{\"wall_ms\":${wall.to_f64() / 1e6},\"cpu_ms\":${used.to_f64() / 1e3},\"total_cpu_ms\":${total.to_f64() / 1e3},\"peak_kb\":${peak_kb()},\"seen\":${seen.load(.Relaxed)}}\n") ?? ()
+    discord.gateway.Client.stop(false)
+}
+
+/// User and system time of every thread, from clock ticks of 10 ms.
+fn cpu_us() -> u64 needs { std.sys.Fs } {
+    let stat = std.sys.Fs.read_text("/proc/self/stat") ?? ""
+    let fields = stat.split(" ")
+    ((std.num.parse_u64(fields[13]) ?? 0) + (std.num.parse_u64(fields[14]) ?? 0)) * 10_000
+}
+
+fn peak_kb() -> u64 needs { std.sys.Fs } {
+    let status = std.sys.Fs.read_text("/proc/self/status") ?? ""
+    for line in status.lines() {
+        if line.starts_with("VmHWM:") { return std.num.parse_u64(line.replace("VmHWM:", "").replace("kB", "").trim()) ?? 0 }
+    }
+    0
+}
