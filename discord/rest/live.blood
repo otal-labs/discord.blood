@@ -113,9 +113,10 @@ pub fn send(line: std.sync.Mutex<Line>, config: Config, request: Request) -> Res
         let reply = match result { .Ok(response) => read_limits(response), .Err(_) => Reply {} }
         let now = now_ms()
         if reply.status == 429 { limited += 1 }
+        let is_token_bad = reply.status == 401 && judges_token(config.auth, request)
         line.with { mut l =>
             l.limiter.finish(ticket, reply, now)
-            if reply.status == 401 && with_token { l.refused = true }
+            if is_token_bad { l.refused = true }
             if reply.status == 429 && limited < MAX_LIMITED { l.limiter.again(mut ticket, now) }
             l.ring()
         }
@@ -127,7 +128,7 @@ pub fn send(line: std.sync.Mutex<Line>, config: Config, request: Request) -> Res
                     if limited < MAX_LIMITED { continue }
                     fail .RateLimited { route: request.route.clone(), retry_after_ms: reply.retry_after_ms }
                 }
-                if response.status == 401 && with_token { fail .Unauthorized }
+                if is_token_bad { fail .Unauthorized }
                 if response.status < 500 || !again {
                     fail .Api(discord.ApiError.from_body(response.status, request.route, response.body))
                 }
@@ -151,6 +152,14 @@ pub fn send(line: std.sync.Mutex<Line>, config: Config, request: Request) -> Res
         tries += 1
         ticket = join_line(line, request, major)
     }
+}
+
+/// Whether a 401 to this request means that the token is no good. A user's own endpoints take only a user's token, and all
+/// others only a bot's, so a 401 for the wrong kind says nothing. A bad token shows at the next request that counts.
+priv fn judges_token(auth: Auth, request: Request) -> bool {
+    if !request.authorized { return false }
+    let is_users = request.path.starts_with("/oauth2/") || request.path.starts_with("/users/@me/")
+    match auth { .Bot(_) => !is_users, .Bearer(_) => is_users || request.path == "/users/@me", .None => false }
 }
 
 priv fn join_line(line: std.sync.Mutex<Line>, request: Request, major: Major) -> Ticket needs { std.sys.Clock } {
