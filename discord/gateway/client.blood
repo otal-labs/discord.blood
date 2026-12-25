@@ -68,6 +68,8 @@ pub enum RunError {
     Refused(Refusal),
     /// The system allows fewer threads than there are shards and workers. Split the shards over more processes.
     TooManyShards { limit: u64 },
+    /// `first_shard` isn't below `shard_count` and `end_shard`, so there is nothing for this process to do.
+    NoShards,
     /// The system has no file descriptors left, of which each shard takes four.
     OutOfDescriptors,
 }
@@ -156,6 +158,7 @@ priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_even
     needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
     let shape = Runner.shape()
     let limit = std.tasks.Tasks.carrier_limit()
+    if shape.shards == 0 { fail RunError.NoShards }
     // The caller has a thread too.
     if shape.shards + shape.workers >= limit { fail RunError.TooManyShards { limit } }
     if !shape.can_wait { fail RunError.OutOfDescriptors }

@@ -516,6 +516,18 @@ test "nothing of a new session is handled before its Ready" {
     }
 }
 
+test "a process that has no shards to run says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+        provide { discord.gateway.Client.Live(Config { shard_count: 4, first_shard: 4, ..test_config(1) }) } {
+            let refused: bool = try { let _ = run({ _ => () })?; false } catch {
+                RunError.NoShards => true,
+                RunError.Refused(_) | RunError.TooManyShards { .. } | RunError.OutOfDescriptors | std.sys.IoError { .. } => false,
+            }
+            assert refused
+        }
+    }
+}
+
 priv const MANY_SHARDS: u64 = 16
 
 /// The gateway of one of many shards, which all resume. Replays two events, and returns how the bot left.
