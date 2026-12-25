@@ -43,3 +43,28 @@ test "only an edit can clear a field" {
 test "a message is small enough to move and cache" {
     assert std.mem.size_of<Message>() <= 2048
 }
+
+test "a command's options keep their types, also inside a subcommand" {
+    let sent = r#"{"type":2,"token":"t","id":"1","application_id":"2","member":{"user":{"id":"3","username":"alice"},"joined_at":null,"permissions":"8"},"data":{"id":"4","name":"ban","type":1,"options":[{"name":"add","type":1,"options":[{"name":"user","type":6,"value":"5"},{"name":"days","type":4,"value":7},{"name":"score","type":10,"value":1.5},{"name":"quiet","type":5,"value":true}]}],"resolved":{"users":{"5":{"id":"5","username":"bob"}}}}}"#
+    let interaction: Interaction = std.json.decode(sent)?
+    let .Some(author) = interaction.author() else { fail std.NotFound {} }
+    assert author.username == "alice"
+    let .Some(.Command(command)) = interaction.data else { fail std.NotFound {} }
+    let values = [option.value.clone() for option in command.options[0].options]
+    assert values == [.Some(.Text("5")), .Some(.Integer(7)), .Some(.Number(1.5)), .Some(.Bool(true))]
+    let .Some(bob) = command.resolved.users.get_view_str("5") else { fail std.NotFound {} }
+    assert bob.username == "bob"
+}
+
+test "a click and a submitted modal decode from the shape of their data" {
+    let click: InteractionData = std.json.decode(r#"{"values":["a"],"custom_id":"pick","component_type":3,"id":1}"#)?
+    let .Component(chosen) = click else { fail std.NotFound {} }
+    assert chosen.component_type == .StringSelect && chosen.values == ["a"]
+
+    let sent = r#"{"custom_id":"setup","components":[{"type":18,"id":1,"component":{"type":28,"id":2,"custom_id":"accent","value":5763719}},{"type":1,"id":3,"components":[{"type":4,"id":4,"custom_id":"name","value":"Acme"}]}]}"#
+    let submit: InteractionData = std.json.decode(sent)?
+    let .Modal(modal) = submit else { fail std.NotFound {} }
+    let .Some(accent) = modal.input("accent") else { fail std.NotFound {} }
+    let .Some(name) = modal.input("name") else { fail std.NotFound {} }
+    assert accent.value == .Some(.Integer(5763719)) && name.value == .Some(.Text("Acme"))
+}

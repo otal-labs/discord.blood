@@ -61,20 +61,8 @@ pub struct IncomingWebhookUpdateForInteractionCallbackRequestPartial {
 }
 
 @derive(std.Json, std.Eq, std.Show)
-pub struct Interaction {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: InteractionTypes = .Unknown(-1),
-    pub activity_instance_id: Option<str> = .None,
-    pub response_message_id: Option<Snowflake> = .None,
-    pub response_message_loading: Option<bool> = .None,
-    pub response_message_ephemeral: Option<bool> = .None,
-    pub channel_id: Option<Snowflake> = .None,
-    pub guild_id: Option<Snowflake> = .None,
-}
-
-@derive(std.Json, std.Eq, std.Show)
 pub struct InteractionCallback {
-    pub interaction: Interaction = Interaction {},
+    pub interaction: InteractionResponse = InteractionResponse {},
     pub resource: Option<Boxed<InteractionCallbackResource>> = .None,
 }
 
@@ -287,6 +275,18 @@ impl std.Json for InteractionMetadata {
         }
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct InteractionResponse {
+    pub id: Snowflake = Snowflake { value: 0 },
+    pub type: InteractionTypes = .Unknown(-1),
+    pub activity_instance_id: Option<str> = .None,
+    pub response_message_id: Option<Snowflake> = .None,
+    pub response_message_loading: Option<bool> = .None,
+    pub response_message_ephemeral: Option<bool> = .None,
+    pub channel_id: Option<Snowflake> = .None,
+    pub guild_id: Option<Snowflake> = .None,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)

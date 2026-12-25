@@ -43,8 +43,9 @@ priv fn name_schemas(schemas: std.json.Value) -> Map<str, str> {
     let names: Map<str, str> = Map.new()
     for schema in keys(schemas) {
         let short = if schema.ends_with("Response") { schema[0..schema.len() - 8].clone() } else { schema.clone() }
-        // `Permissions` is a hand-written type.
-        let free = short == schema || (schemas.get_view(short).is_none() && short != "Permissions")
+        // These two are hand-written types.
+        let taken = short == "Permissions" || short == "Interaction" || schemas.get_view(short).is_some()
+        let free = short == schema || !taken
         names.insert(schema.clone(), if free { short } else { schema.clone() })
     }
     names
