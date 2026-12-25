@@ -1,0 +1,55 @@
+namespace discord.voice
+
+/// A server on this machine that never says a word.
+fn silent_server() -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+}
+
+fn local_call(port: u16) -> Connection needs { Host } fails { JoinError } {
+    let server = test_server()
+    server.endpoint = "127.0.0.1:$port"
+    join(server)?
+}
+
+@timeout(ms: 20000)
+test "cancelling the task ends next_event, whatever its deadline" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup } {
+        let listener = silent_server()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let is_cut_off = try {
+            with_timeout(std.time.millis(200)) {
+                if (try local_call(port)) is .Ok(call) {
+                    let _ = call.next_event(std.u64.MAX)
+                    call.leave()
+                }
+            }
+            false
+        } catch {
+            std.tasks.Timeout { .. } => true,
+        }
+        assert is_cut_off
+    }
+}
+
+/// A resolver that takes ten seconds to find nothing.
+layer SlowLookup: http.HostLookup needs { std.sys.Clock.TestControl } {
+    fn resolve(_host: str) -> Vec<str> fails { http.FetchError } {
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        []
+    }
+}
+
+test "the clock is read again after a slow lookup, for the deadline and for the pause between tries" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Test } { provide { SlowLookup } {
+        let call = join(test_server())?
+        let start = now_ms()
+        let first = call.next_event(start + 5_000)
+        let took = now_ms() - start
+        let second = call.next_event(start + 5_000)
+        let pause = call.reconnect_at - now_ms()
+        call.leave()
+        assert first is .None && second is .None
+        assert took == 10_000 && pause == 1_000
+    } } }
+}

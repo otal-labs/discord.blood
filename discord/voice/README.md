@@ -11,7 +11,7 @@ fn play(move server: discord.voice.Server) needs { discord.voice.Host } fails { 
             .Some(.Connected) => call.play_file("song.opus") catch { std.sys.IoError { .. } | discord.voice.NotOggOpus {} => break },
             // Somebody else's sound comes as .Audio { user, opus }.
             .Some(.Finished) | .Some(.Closed(_)) => break,
-            _ => (),
+            _ => if std.tasks.scope_cancelled() { break },
         }
     }
     call.leave()
@@ -23,7 +23,8 @@ for its two answers: VOICE_STATE_UPDATE has the session ID, VOICE_SERVER_UPDATE 
 If a second VOICE_SERVER_UPDATE comes, the call moved: leave, and join with the new one.
 
 `next_event` does all the work, heartbeats and playback included. Give the call a task of its own and don't
-block between events, or the audio stops.
+block between events, or the audio stops. It returns soon after its task is cancelled, whatever the deadline: leave
+the call then, as above.
 
 ## Audio
 

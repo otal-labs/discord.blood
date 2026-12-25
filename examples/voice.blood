@@ -40,7 +40,7 @@ fn play(server: discord.VoiceServer) needs { discord.voice.Host } fails { discor
         match call.next_event(std.sys.Clock.now() / 1_000_000 + 1_000) {
             .Some(.Connected) => call.play_file("song.opus") catch { std.sys.IoError { .. } | discord.voice.NotOggOpus {} => break },
             .Some(.Finished) | .Some(.Closed(_)) => break,
-            _ => {},
+            _ => if std.tasks.scope_cancelled() { break },
         }
     }
     call.leave()
