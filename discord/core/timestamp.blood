@@ -20,7 +20,9 @@ impl std.Json for Timestamp {
     }
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
         let start = std.json.skip_ws(bytes, at)
-        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        let sent: Option<str> = std.Json.from_json_at(bytes, mut at, depth)?
+        // The spec says otherwise, but a guest's `joined_at` is `null`.
+        let .Some(text) = sent else { return Timestamp {} }
         let read = std.time.parse_rfc3339(text) catch {
             std.Malformed { .. } => fail std.json.Bad { at: start, field: .None, expected: "a timestamp", found: .Str }
         }
