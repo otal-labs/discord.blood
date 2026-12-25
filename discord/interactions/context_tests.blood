@@ -103,6 +103,8 @@ test "a user hears that a handler failed, and only the log hears why" {
     provide { discord.testing.Offline } {
         send(discord.testing.command("broken"))
         assert discord.testing.replies() == ["Something went wrong. Try again later."]
+        let sent: discord.InteractionCallbackRequest = discord.RestStub.requests()[0].json()?
+        assert sent is .CreateMessage(message) && message.data is .Some(data) && data.flags == .Some(discord.MessageFlags.EPHEMERAL)
         let log = std.sys.Stdio.CaptureControl.stderr_text()?
         assert log.contains("/broken failed") && log.contains("a secret detail") && !log.contains("made-up-token")
     }
@@ -179,5 +181,45 @@ test "a follow-up without an answer before it is the answer, and returns the mes
         let ctx = discord.Context.new(discord.Interaction { token: discord.Secret.new("made-up-token") })
         assert ctx.follow_up("hi")?.id.value == 42
         assert discord.RestStub.requests()[0].path.ends_with("?with_response=true") && discord.RestStub.requests().len() == 1
+    }
+}
+
+/// The context of a command, as `change` leaves it.
+priv fn context(change: (mut discord.Interaction) -> () from {}) -> discord.Context {
+    let interaction = if discord.testing.command("roll") is .InteractionCreate(i) { i.clone() } else { discord.Interaction {} }
+    change(mut interaction)
+    discord.Context.new(interaction)
+}
+
+priv const BOB: discord.Snowflake = discord.Snowflake { value: 7 }
+
+test "a check lets through whom it names, and nobody else" {
+    let alice = context() { mut i => i.app_permissions = discord.Permissions.SEND_MESSAGES }
+    assert (try alice.need_bot_permissions(discord.Permissions.SEND_MESSAGES)).is_ok()
+    assert (try alice.need_bot_permissions(discord.Permissions.BAN_MEMBERS)) == .Err(.Refused { why: "I need these permissions for that: Ban members." })
+    assert (try alice.need_user([BOB, discord.testing.USER_ID])).is_ok()
+    assert (try alice.need_user([BOB])) is .Err(.Refused { .. })
+    assert (try alice.need_guild()) == .Ok(discord.testing.GUILD_ID)
+    assert (try context({ mut i => i.guild_id = .None }).need_guild()) is .Err(.Refused { .. })
+}
+
+test "each user has a cooldown of their own for each name" {
+    provide { discord.testing.Offline } {
+        let bob = context() { mut i =>
+            i.member = .Some(discord.Boxed.new(discord.PrivateGuildMember { user: discord.User { id: BOB, ..std.Default.default() }, ..std.Default.default() }))
+        }
+        let alice = context({ mut i => () })
+        alice.cooldown("roll", 5)?
+        alice.cooldown("ban", 5)?
+        bob.cooldown("roll", 5)?
+        assert (try alice.cooldown("roll", 5)).is_err()
+    }
+}
+
+test "more suggestions than Discord takes are cut to the first 25, or it would show none" {
+    provide { discord.testing.Offline } {
+        context({ mut i => () }).suggest([discord.ChoiceDefinition { name: "tag", value: .Integer(n) } for n in 0..30i64])?
+        let .Json(sent) = discord.RestStub.requests()[0].body else { fail std.NotFound {} }
+        assert sent.contains("\"value\":24}") && !sent.contains("\"value\":25}")
     }
 }

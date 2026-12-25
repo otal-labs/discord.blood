@@ -125,7 +125,8 @@ test "commands are registered only when they differ from what is live" {
     provide { discord.Rest.Stub } {
         discord.RestStub.reply("GET /applications/{application_id}/commands", 200, live_json())
         assert !discord.register_commands<TestCommand>(discord.Snowflake.new(1))?
-        assert discord.RestStub.requests().len() == 1
+        // Without its translations a command would look changed at every start.
+        assert [request.path.clone() for request in discord.RestStub.requests()] == ["/applications/1/commands?with_localizations=true"]
 
         discord.RestStub.reply("GET /applications/{application_id}/commands", 200, live_json().replace("How many sides", "Sides"))
         assert discord.register_commands<TestCommand>(discord.Snowflake.new(1))?
@@ -133,6 +134,23 @@ test "commands are registered only when they differ from what is live" {
         assert sent.len() == 3 && sent[2].route == "PUT /applications/{application_id}/commands"
         assert sent[2].json<Vec<discord.CommandDefinition>>()? == discord.Commands.definitions<TestCommand>()
     }
+}
+
+test "commands are the same only if Discord would do the same with them" {
+    let menu = discord.CommandDefinition { name: "report", type: .User }
+    let other_menu = discord.CommandDefinition { type: .Message, ..menu.clone() }
+    let from_two = discord.CommandDefinition { options: [discord.OptionDefinition { type: .Number, name: "n", min_value: .Some(.Integer(2)) }], ..menu.clone() }
+    let from_two_point = discord.CommandDefinition { options: [discord.OptionDefinition { type: .Number, name: "n", min_value: .Some(.Number(2.0)) }], ..menu.clone() }
+    let cases: Vec<(Vec<discord.CommandDefinition>, Vec<discord.CommandDefinition>, bool)> = [
+        ([menu.clone(), other_menu.clone()], [other_menu.clone(), menu.clone()], true),
+        // The bot has dropped one, or made it another kind.
+        ([menu.clone()], [menu.clone(), other_menu.clone()], false),
+        ([menu.clone()], [other_menu.clone()], false),
+        // Discord's ways to say nothing, and to write a number.
+        ([menu.clone()], [discord.CommandDefinition { name_localizations: .Some(Map.new()), ..menu.clone() }], true),
+        ([from_two], [from_two_point], true),
+    ]
+    for (wanted, live, is_same) in cases { assert same_commands(wanted, live) == is_same }
 }
 
 test "the entry point that Discord made is kept" {
