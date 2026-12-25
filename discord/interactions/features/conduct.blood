@@ -15,19 +15,10 @@ pub fn conduct_features(features: (discord.Call) -> Vec<About> from { features }
     let signals = watch_signals()?
     let outcome: Result<(), discord.Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..threads {
+        // One `fork` for both, because Blood lets a closure go into one only.
+        for i in 0..jobs.len() + threads {
             running.push_linear(fork {
-                while Queue.next() is .Some(event) {
-                    dispatch(move event, known, features)
-                    Queue.done()
-                }
-            })
-        }
-        for i in 0..jobs.len() {
-            running.push_linear(fork {
-                while wait_until_due(jobs[i].cron) is .Some(due) {
-                    let _ = features(discord.Call { key: "job:${jobs[i].path}", due, known: .Some(known) })
-                }
+                if i < jobs.len() { work_job(jobs[i], known, features) } else { work_queue(known, features) }
             })
         }
         let outcome: Result<(), discord.Error> = try Source.listen(signals, settings.event_set().with(events))
@@ -41,6 +32,18 @@ pub fn conduct_features(features: (discord.Call) -> Vec<About> from { features }
         outcome
     }
     if outcome is .Err(error) { fail logged(error.clone()) }
+}
+
+priv fn work_queue(known: Known, features: (discord.Call) -> Vec<About> from { features }) needs { discord.Rest, Queue, std.Log } {
+    while Queue.next() is .Some(event) {
+        dispatch(move event, known, features)
+        Queue.done()
+    }
+}
+
+/// Runs the job at each of its times until the bot stops. What falls into a run that still goes on is skipped.
+priv fn work_job(job: About, known: Known, features: (discord.Call) -> Vec<About> from { features }) needs { discord.Bot, std.sys.Clock } {
+    while wait_until_due(job.cron) is .Some(due) { let _ = features(discord.Call { key: "job:${job.path}", due, known: .Some(known) }) }
 }
 
 /// The events and intents that the features need. They ask for no privileged intent that they can do without.
