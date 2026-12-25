@@ -1,0 +1,184 @@
+namespace gen
+
+/// A union in the spec has no name, so this gives it one, by the schema of any member. Unions that share a name
+/// become one enum with all their members.
+priv struct UnionName { member: str, name: str }
+
+priv const UNION_NAMES: [UnionName; 39] = [
+    UnionName { member: "ThumbnailComponentForMessageRequest", name: "SectionAccessoryRequest" },
+    UnionName { member: "ContainerComponentForMessageRequest", name: "MessageComponent" },
+    UnionName { member: "TextDisplayComponentForMessageRequest", name: "MessageComponent" },
+    UnionName { member: "ButtonComponentForMessageRequest", name: "ActionRowItem" },
+    UnionName { member: "ThumbnailComponentResponse", name: "SectionAccessory" },
+    UnionName { member: "ButtonComponentResponse", name: "Component" },
+    UnionName { member: "TextDisplayComponentResponse", name: "Component" },
+    UnionName { member: "ActionRowComponentForModalRequest", name: "ModalComponent" },
+    UnionName { member: "TextInputComponentForModalRequest", name: "LabelItem" },
+    UnionName { member: "ApplicationCommandStringOption", name: "ApplicationCommandOption" },
+    UnionName { member: "ApplicationCommandStringOptionResponse", name: "ApplicationCommandOptionResponse" },
+    UnionName { member: "InteractionApplicationCommandAutocompleteCallbackStringData", name: "AutocompleteData" },
+    UnionName { member: "GuildStickerResponse", name: "Sticker" },
+    UnionName { member: "ModalSubmitInteractionMetadataResponse", name: "InteractionMetadata" },
+    UnionName { member: "MessageComponentInteractionMetadataResponse", name: "TriggeringInteractionMetadata" },
+    UnionName { member: "BlockMessageAction", name: "AutomodAction" },
+    UnionName { member: "BlockMessageActionResponse", name: "AutomodActionResponse" },
+    UnionName { member: "GuildChannelLocation", name: "EmbeddedActivityLocation" },
+    UnionName { member: "PartialDiscordIntegrationResponse", name: "PartialIntegration" },
+    UnionName { member: "DiscordIntegrationResponse", name: "Integration" },
+    UnionName { member: "GuildIncomingWebhookResponse", name: "Webhook" },
+    UnionName { member: "StageScheduledEventResponse", name: "GuildScheduledEvent" },
+    UnionName { member: "StageScheduledEventCreateRequest", name: "ScheduledEventCreateRequest" },
+    UnionName { member: "StageScheduledEventPatchRequestPartial", name: "ScheduledEventPatchRequest" },
+    UnionName { member: "KeywordRuleResponse", name: "AutomodRule" },
+    UnionName { member: "KeywordUpsertRequest", name: "AutomodRuleCreateRequest" },
+    UnionName { member: "KeywordUpsertRequestPartial", name: "AutomodRulePatchRequest" },
+    UnionName { member: "TermsFormFieldResponse", name: "FormField" },
+    UnionName { member: "CreateMessageInteractionCallbackResponse", name: "InteractionCallbackResource" },
+    UnionName { member: "PongInteractionCallbackRequest", name: "InteractionCallbackRequest" },
+    UnionName { member: "UserSelectDefaultValue", name: "MentionableSelectDefaultValue" },
+    UnionName { member: "UserSelectDefaultValueResponse", name: "MentionableSelectDefaultValueResponse" },
+    UnionName { member: "GuildChannelResponse", name: "Channel" },
+    UnionName { member: "PrivateChannelResponse", name: "Channel" },
+    UnionName { member: "UpdateGuildChannelRequestPartial", name: "ChannelPatchRequest" },
+    UnionName { member: "GuildInviteResponse", name: "Invite" },
+    UnionName { member: "CreateGuildInviteRequest", name: "InviteCreateRequest" },
+    UnionName { member: "CreateForumThreadRequest", name: "ThreadCreateRequest" },
+    // Executing a webhook also accepts the body of an edit, which has a part of the same fields.
+    UnionName { member: "IncomingWebhookRequestPartial", name: "=IncomingWebhookRequestPartial" },
+]
+
+/// Schemas to leave out: the spec has errors here that `discord.Error` replaces, and components without their
+/// fields, which a bot gets as `Component.Unknown` with all of their JSON.
+priv fn is_skipped(schema: str) -> bool {
+    match schema {
+        "Error" | "InnerErrors" | "ErrorDetails" | "ErrorResponse" | "RatelimitedResponse" => true,
+        "CollapsibleComponentResponse" | "OverflowMenuComponentResponse" => true,
+        _ => false,
+    }
+}
+
+/// Types of 500 bytes and more that many answers leave out. As a field that may be missing they go on the heap:
+/// `Message` takes 1.8 KB with them there, and 12 KB without.
+priv fn is_boxed(name: str) -> bool {
+    match name {
+        "Application" | "BasicApplicationResponseWithBot" | "InviteApplication" => true,
+        "BasicMessage" | "InteractionCallbackResource" | "InteractionMetadata" | "MessageInteraction" => true,
+        "ResolvedObjects" | "ScheduledEvent" | "Thread" | "ThreadMember" => true,
+        _ => false,
+    }
+}
+
+/// Hand-written flag types, for the integer fields whose name ends in `flags`. The first row that matches the
+/// schema's name counts. Discord doesn't document the others, so they stay numbers.
+priv struct FlagType { schema: str, name: str }
+
+priv const FLAG_TYPES: [FlagType; 15] = [
+    FlagType { schema: "Application", name: "ApplicationFlags" },
+    FlagType { schema: "Attachment", name: "AttachmentFlags" },
+    FlagType { schema: "ThreadMember", name: "" },
+    FlagType { schema: "LobbyMember", name: "LobbyMemberFlags" },
+    FlagType { schema: "Member", name: "GuildMemberFlags" },
+    FlagType { schema: "MessageEmbedResponse", name: "EmbedFlags" },
+    FlagType { schema: "MessageEmbed", name: "EmbedMediaFlags" },
+    FlagType { schema: "Message", name: "MessageFlags" },
+    FlagType { schema: "IncomingWebhook", name: "MessageFlags" },
+    FlagType { schema: "Role", name: "RoleFlags" },
+    FlagType { schema: "Invite", name: "InviteFlags" },
+    FlagType { schema: "User", name: "UserFlags" },
+    FlagType { schema: "Channel", name: "ChannelFlags" },
+    FlagType { schema: "Thread", name: "ChannelFlags" },
+    FlagType { schema: "Guild", name: "SystemChannelFlags" },
+]
+
+/// Values that Discord's documentation has and the spec doesn't yet.
+priv struct ExtraValue { schema: str, title: str, value: i64 }
+
+priv const EXTRA_VALUES: [ExtraValue; 1] = [
+    ExtraValue { schema: "MessageReferenceType", title: "FORWARD", value: 1 },
+]
+
+/// Where a type goes: the file of the first row whose word is in the type's name.
+priv struct FileOf { word: str, file: str }
+
+priv const FILES: [FileOf; 80] = [
+    FileOf { word: "Github", file: "webhook_compat" },
+    FileOf { word: "Slack", file: "webhook_compat" },
+    FileOf { word: "Recurrence", file: "scheduled_event" },
+    FileOf { word: "Weekday", file: "scheduled_event" },
+    FileOf { word: "EntityMetadata", file: "scheduled_event" },
+    FileOf { word: "Automod", file: "automod" },
+    FileOf { word: "AutoModeration", file: "automod" },
+    FileOf { word: "KeywordList", file: "automod" },
+    FileOf { word: "Trigger", file: "automod" },
+    FileOf { word: "Upsert", file: "automod" },
+    FileOf { word: "Rule", file: "automod" },
+    FileOf { word: "ActionMetadata", file: "automod" },
+    FileOf { word: "AuditLog", file: "audit_log" },
+    FileOf { word: "RoleConnection", file: "application" },
+    FileOf { word: "ApplicationCommand", file: "command" },
+    FileOf { word: "CommandPermission", file: "command" },
+    FileOf { word: "Interaction", file: "interaction_callback" },
+    FileOf { word: "Component", file: "component" },
+    FileOf { word: "Select", file: "component" },
+    FileOf { word: "Lobby", file: "lobby" },
+    FileOf { word: "Provisional", file: "lobby" },
+    FileOf { word: "PartnerSdk", file: "lobby" },
+    FileOf { word: "ScheduledEvent", file: "scheduled_event" },
+    FileOf { word: "Invite", file: "invite" },
+    FileOf { word: "FormField", file: "guild" },
+    FileOf { word: "Integration", file: "integration" },
+    FileOf { word: "Webhook", file: "webhook" },
+    FileOf { word: "Embed", file: "embed" },
+    FileOf { word: "Poll", file: "poll" },
+    FileOf { word: "Sticker", file: "sticker" },
+    FileOf { word: "Soundboard", file: "soundboard" },
+    FileOf { word: "Entitlement", file: "monetization" },
+    FileOf { word: "Sku", file: "monetization" },
+    FileOf { word: "SKU", file: "monetization" },
+    FileOf { word: "Subscription", file: "monetization" },
+    FileOf { word: "Stage", file: "stage" },
+    FileOf { word: "Template", file: "template" },
+    FileOf { word: "Thread", file: "channel" },
+    FileOf { word: "Message", file: "message" },
+    FileOf { word: "Reaction", file: "message" },
+    FileOf { word: "Attachment", file: "message" },
+    FileOf { word: "Member", file: "member" },
+    FileOf { word: "Role", file: "role" },
+    FileOf { word: "Channel", file: "channel" },
+    FileOf { word: "Widget", file: "guild" },
+    FileOf { word: "Guild", file: "guild" },
+    FileOf { word: "Emoji", file: "emoji" },
+    FileOf { word: "OAuth2", file: "oauth2" },
+    FileOf { word: "Application", file: "application" },
+    FileOf { word: "User", file: "user" },
+    FileOf { word: "Account", file: "user" },
+    FileOf { word: "ActionRow", file: "component" },
+    FileOf { word: "Button", file: "component" },
+    FileOf { word: "Checkbox", file: "component" },
+    FileOf { word: "Collapsible", file: "component" },
+    FileOf { word: "Menu", file: "component" },
+    FileOf { word: "MediaGallery", file: "component" },
+    FileOf { word: "Radio", file: "component" },
+    FileOf { word: "SectionAccessory", file: "component" },
+    FileOf { word: "LabelItem", file: "component" },
+    FileOf { word: "TextInput", file: "component" },
+    FileOf { word: "Unfurled", file: "component" },
+    FileOf { word: "Autocomplete", file: "interaction_callback" },
+    FileOf { word: "ResolvedObjects", file: "interaction_callback" },
+    FileOf { word: "Onboarding", file: "guild" },
+    FileOf { word: "Welcome", file: "guild" },
+    FileOf { word: "Vanity", file: "guild" },
+    FileOf { word: "Verification", file: "guild" },
+    FileOf { word: "Afk", file: "guild" },
+    FileOf { word: "Voice", file: "voice" },
+    FileOf { word: "Gateway", file: "gateway" },
+    FileOf { word: "DM", file: "channel" },
+    FileOf { word: "Forum", file: "channel" },
+    FileOf { word: "Search", file: "message" },
+    FileOf { word: "Sorting", file: "message" },
+    FileOf { word: "HasOption", file: "message" },
+    FileOf { word: "AuthorType", file: "message" },
+    FileOf { word: "Mention", file: "message" },
+    FileOf { word: "Team", file: "application" },
+    FileOf { word: "", file: "other" },
+]
