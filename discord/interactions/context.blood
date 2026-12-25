@@ -51,10 +51,7 @@ pub fn Context.reply(ctx: Context, text: str, options: Reply = Reply {}) needs {
             let data = interactions.message(text, options)
             ctx.answer(.CreateMessage(CreateMessageInteractionCallbackRequest { type: .ChannelMessageWithSource, data: .Some(move data) }), options.files)?
         },
-        DEFERRED => {
-            ctx.edit(text, options)?
-            ctx.stage.store(ANSWERED, .Release)
-        },
+        DEFERRED => ctx.edit(text, options)?,
         _ => { let _ = ctx.follow_up(text, options)? },
     }
 }
@@ -95,9 +92,11 @@ pub fn Context.edit(ctx: Context, text: str, options: Reply = Reply {}) needs { 
         flags: interactions.if_set(made.flags),
     }
     let _ = rest.update_original_webhook_message(ctx.interaction.application_id, ctx.interaction.token.expose(), body, files: options.files.clone())?
+    ctx.stage.store(ANSWERED, .Release)
 }
 
-/// Sends one more message, once there is an answer. It returns the message.
+/// Sends one more message, once there is an answer. It returns the message. Right after `defer`, Discord makes it the
+/// deferred answer.
 pub fn Context.follow_up(ctx: Context, text: str, options: Reply = Reply {}) -> Message needs { Rest } fails { Error } {
     let made = interactions.message(text, options)
     let body = IncomingWebhookRequestPartial {
@@ -108,6 +107,7 @@ pub fn Context.follow_up(ctx: Context, text: str, options: Reply = Reply {}) -> 
         flags: made.flags,
     }
     let sent = rest.execute_webhook(ctx.interaction.application_id, ctx.interaction.token.expose(), body, wait: .Some(true), files: options.files.clone())?
+    ctx.stage.store(ANSWERED, .Release)
     sent ?? Message {}
 }
 
@@ -119,6 +119,8 @@ pub fn Context.answer_message(ctx: Context) -> Message needs { Rest } fails { Er
 /// Deletes the bot's answer.
 pub fn Context.delete_answer(ctx: Context) needs { Rest } fails { Error } {
     rest.delete_original_webhook_message(ctx.interaction.application_id, ctx.interaction.token.expose())?
+    // There is nothing left to fill in.
+    ctx.stage.store(ANSWERED, .Release)
 }
 
 /// Opens a form. That has to be the first answer, and it can't answer another form.
