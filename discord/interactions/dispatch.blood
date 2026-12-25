@@ -34,7 +34,7 @@ pub fn answer_failure(ctx: discord.Context, error: discord.Error) needs { discor
 
 /// Tells only the user, as far as Discord still allows it.
 pub fn say(ctx: discord.Context, text: str) needs { discord.Rest, std.Log } {
-    let sent: Result<(), discord.Error> = if ctx.interaction.type == .ApplicationCommandAutocomplete { try ctx.suggest([]) } else { try ctx.reply(text, ephemeral: true) }
+    let sent: Result<(), discord.Error> = if ctx.interaction.type == .ApplicationCommandAutocomplete { try ctx.suggest([]) } else { try ctx.reply(text, ephemeral: true, allowed_mentions: .Some(NOBODY)) }
     if sent is .Err(error) { std.Log.error("couldn't tell the user of ${describe(ctx.interaction)}: $error") }
 }
 

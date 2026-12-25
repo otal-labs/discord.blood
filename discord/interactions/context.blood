@@ -31,7 +31,8 @@ pub struct Reply {
     /// be no embeds.
     pub components: Vec<MessageComponent> = [],
     pub files: Vec<rest.File> = [],
-    /// Whom the message may ping. `.None` is everybody it mentions.
+    /// Whom the message may ping. `.None` is the users it mentions, but no roles and not everyone. For those too, set
+    /// `parse: .Some([.Users, .Roles, .Everyone])`.
     pub allowed_mentions: Option<MessageAllowedMentionsRequest> = .None,
 }
 
@@ -136,7 +137,7 @@ priv fn Context.send_update(ctx: Context, text: str, options: Reply) needs { Res
         embeds: .Some(.Value(options.embeds.clone())),
         attachments: .Some(.Value(interactions.only_these(options.files))),
         components: .Some(.Value(made.components.clone() ?? [])),
-        allowed_mentions: interactions.if_set(options.allowed_mentions),
+        allowed_mentions: interactions.if_set(made.allowed_mentions),
         flags: interactions.if_set(made.flags),
     }
     ctx.send_callback(.UpdateMessage(UpdateMessageInteractionCallbackRequest { type: .UpdateMessage, data: .Some(move data) }), options.files)?
@@ -149,7 +150,7 @@ priv fn Context.send_edit(ctx: Context, text: str, options: Reply) needs { Rest 
         embeds: .Some(.Value(options.embeds.clone())),
         attachments: .Some(.Value(interactions.only_these(options.files))),
         components: .Some(.Value(made.components.clone() ?? [])),
-        allowed_mentions: interactions.if_set(options.allowed_mentions),
+        allowed_mentions: interactions.if_set(made.allowed_mentions),
         flags: interactions.if_set(made.flags),
     }
     let _ = rest.update_original_webhook_message(ctx.interaction.application_id, ctx.interaction.token.expose(), body, files: options.files.clone())?

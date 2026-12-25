@@ -20,27 +20,30 @@ pub fn unknown_event_of(call: discord.Call) -> Option<view discord.Event> from {
     if call.event is .Some(.Unknown { .. }) { call.event } else { .None }
 }
 
-/// The message, if it's one that a feature for messages may answer. No bot's message is, or two could answer each other
-/// forever.
+/// Nobody answers a bot's message, or two bots could answer each other forever.
+priv fn is_from_bot(message: discord.Message) -> bool { message.author.bot == .Some(true) || message.webhook_id.is_some() }
+
+/// The message, if it's one that a feature for messages may answer.
 pub fn message_of(call: discord.Call, text: str, in_guild: bool, in_dm: bool) -> Option<view discord.Message> from { call } {
     let .Some(.MessageCreate(message)) = call.event else { return .None }
     let is_right_place = if message.guild_id.is_some() { in_guild } else { in_dm }
-    let is_from_bot = message.author.bot == .Some(true) || message.webhook_id.is_some()
-    if is_right_place && !is_from_bot && (text == "" || message.content == text) { .Some(message) } else { .None }
+    if is_right_place && !is_from_bot(message) && (text == "" || message.content == text) { .Some(message) } else { .None }
 }
 
 /// Whether somebody reacted with `emoji`, which is an ID or the emoji itself. A bot's reaction doesn't count, because
-/// bots often add the first one for people to click. Of one that's taken back, Discord doesn't say whose it was.
+/// bots often add the first one for people to click. Outside of servers, and when one is taken back, Discord doesn't say
+/// whether it was a bot's, so there only this bot's own don't count.
 /// Some hearts and stars end with an invisible character, which Discord sends or leaves out.
 pub fn is_reaction(call: discord.Call, emoji: str) -> bool {
-    let found = match call.event {
+    let (user, found) = match call.event {
         .Some(.MessageReactionAdd(reaction)) => {
             if reaction.member is .Some(member) && member.user.bot == .Some(true) { return false }
-            reaction.emoji
+            (reaction.user_id, reaction.emoji.clone())
         },
-        .Some(.MessageReactionRemove(reaction)) => reaction.emoji,
+        .Some(.MessageReactionRemove(reaction)) => (reaction.user_id, reaction.emoji.clone()),
         _ => return false,
     }
+    if call.known is .Some(known) && known.user_id == .Some(user) { return false }
     if found.id is .Some(id) { return "$id" == emoji }
     (found.name ?? "").replace("\u{fe0f}", "") == emoji.replace("\u{fe0f}", "")
 }
@@ -82,7 +85,8 @@ pub fn settle_failure(call: discord.Call, name: str, error: discord.Error) needs
         match error {
             .Cancelled => return,
             .Refused { why } => if call.event is .Some(.MessageCreate(message)) {
-                let sent: Result<discord.Message, discord.Error> = try message.reply(why)
+                if is_from_bot(message) { return }
+                let sent: Result<discord.Message, discord.Error> = try message.reply(why, allowed_mentions: .Some(NOBODY))
                 if sent is .Err(error) { std.Log.error("$name couldn't answer a message: $error") }
                 return
             },
@@ -103,7 +107,7 @@ priv fn report(call: discord.Call, name: str, error: discord.Error) needs { disc
     // Discord takes 2000 characters, which are never more than the bytes.
     let shown = std.text.from_utf8_lossy(first_bytes("**$name** failed: $error", 1900))
     let sent: Result<discord.Message, discord.Error> = try discord.rest.create_message(channel, discord.MessageCreateRequest {
-        content: .Some(shown), allowed_mentions: .Some(discord.MessageAllowedMentionsRequest { parse: .Some([]) }),
+        content: .Some(shown), allowed_mentions: .Some(NOBODY),
     })
     if sent is .Err(error) { std.Log.error("couldn't post to the log channel: $error") }
 }
@@ -120,9 +124,10 @@ pub fn dispatch(move event: discord.Event, known: Known, features: (discord.Call
     }
     let ctx = discord.Context.new(move interaction)
     let key = key_of_interaction(ctx.interaction)
-    let is_off = match known.keys.lookup_str(key.replace("typing:", "command:")) {
+    let is_typing = key.starts_with("typing:")
+    let is_off = match known.keys.lookup_str(if is_typing { "command:${key[7..]}" } else { key.clone() }) {
         .Some(is_off) => is_off,
-        .None if key.starts_with("typing:") => true,
+        .None if is_typing => true,
         .None => return if key != "" { answer_misfit(ctx, .UnknownCommand { name: key[(key.find(":") ?? 0) + 1..].clone() }) },
     }
     if is_off { return say(ctx, "That is switched off.") }
@@ -147,8 +152,8 @@ priv fn key_of_interaction(interaction: discord.Interaction) -> str {
 }
 
 /// Asks the bot's list what there is.
-pub fn learn(log_channel: Option<discord.Snowflake>, features: (discord.Call) -> Vec<About> from { features }) -> Known {
-    let known = Known { features: features(discord.Call {}), log_channel }
+pub fn learn(log_channel: Option<discord.Snowflake>, user_id: Option<discord.Snowflake>, features: (discord.Call) -> Vec<About> from { features }) -> Known {
+    let known = Known { features: features(discord.Call {}), log_channel, user_id }
     for one in known.features {
         // The compiler doesn't tell the list's deriver that it's blind. Every button would then look like a command.
         if one.is_misread { known.trouble = "the list can't see what `@discord.Feature(...)` says about `${one.path}`, because its `@deriver` lacks `attr_owner: discord.Feature`" }

@@ -5,8 +5,12 @@ namespace discord.interactions
 pub fn conduct_features(features: (discord.Call) -> Vec<About> from { features })
     needs { discord.Bot, discord.Rest, discord.Settings, Queue, Source, std.Log, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
     let settings = discord.Settings.read()
-    let known = learn(settings.log_channel, features)
+    let known = learn(settings.log_channel, .None, features)
     if known.trouble != "" { fail logged(.CannotRun { detail: known.trouble.clone() }) }
+    if known.features.any({ one => one.is_reaction && !one.is_off }) {
+        let me = discord.rest.get_my_user() catch { error => fail logged(error) }
+        known.user_id = .Some(me.id)
+    }
     let jobs = [one.clone() for one in known.features if one.cron != "" && !one.is_off]
     let commands = commands_of(known)
     discord.Bot.know(commands)
@@ -44,7 +48,11 @@ priv fn work_queue(known: Known, features: (discord.Call) -> Vec<About> from { f
 
 /// Runs the job at each of its times until the bot stops. What falls into a run that still goes on is skipped.
 priv fn work_job(job: About, known: Known, features: (discord.Call) -> Vec<About> from { features }) needs { discord.Bot, std.sys.Clock } {
-    while wait_until_due(job.cron) is .Some(due) { let _ = features(discord.Call { key: "job:${job.path}", due, known: .Some(known) }) }
+    let last = Option<discord.Timestamp>.None
+    while wait_until_due(job.cron, last) is .Some(due) {
+        last = .Some(due)
+        let _ = features(discord.Call { key: "job:${job.path}", due, known: .Some(known) })
+    }
 }
 
 /// The events and intents that the features need. They ask for no privileged intent that they can do without.
@@ -68,20 +76,32 @@ pub fn wishes(known: Known) -> (discord.gateway.EventSet, discord.gateway.Intent
     (discord.gateway.EventSet.of(events), intents)
 }
 
-/// So that a change of the system's clock is noticed soon.
+/// The clock may be put right at any time, so a job looks at it again after this long.
 priv const LONGEST_NAP_NS: u64 = 60_000_000_000
+/// A time that passed longer ago wasn't waited for: the clock was put forward, or the computer slept.
+priv const LATE_S: u64 = 300
+/// A clock that was put back by less than this doesn't make a job run again.
+priv const BACK_S: u64 = 3600
 
-/// Sleeps until the cron line's next time. `.None` if the bot stops.
-priv fn wait_until_due(line: str) -> Option<discord.Timestamp> needs { discord.Bot, std.sys.Clock } {
+/// Sleeps until the cron line's next time. `last` is when the job ran last. `.None` if the bot stops.
+priv fn wait_until_due(line: str, last: Option<discord.Timestamp> = .None) -> Option<discord.Timestamp> needs { discord.Bot, std.sys.Clock } {
     let .Ok(cron) = (try discord.Cron.parse(line)) else { return .None }
-    let .Some(due_s) = cron.next_after(wall_s()) else { return .None }
+    let last_s = if last is .Some(time) { (time.unix_ms() / 1000).to_u64() } else { 0 }
     // A wait for something that never comes, because the bot's stop ends every wait.
-    let watch = discord.Bot.watch(Filter { kind: .Voice, guild_id: .Some(discord.Snowflake.new(0)) })
+    let watch = discord.Bot.watch(Filter { kind: .Nothing })
     defer discord.Bot.unwatch(watch)
+    let from = wall_s()
     loop {
-        let now = std.sys.Clock.wall().ns
-        let left = (due_s * 1_000_000_000).saturating_sub(now.to_u64())
-        if left == 0 { return .Some(discord.Timestamp.from_unix_ms((due_s * 1000).to_i64())) }
+        let now = wall_s()
+        from = std.num.min(from, now)
+        let .Some(due) = cron.next_after(from) else { return .None }
+        if due <= now {
+            let has_run = due <= last_s && last_s - due < BACK_S
+            if !has_run && now - due <= LATE_S { return .Some(discord.Timestamp.from_unix_ms((due * 1000).to_i64())) }
+            from = if has_run { due } else { now }
+            continue
+        }
+        let left = (due * 1_000_000_000).saturating_sub(std.sys.Clock.wall().ns.to_u64())
         let until = std.sys.Clock.now() + std.num.min(left, LONGEST_NAP_NS)
         let _ = discord.Bot.next_for(watch, until)
         if std.sys.Clock.now() < until { return .None }

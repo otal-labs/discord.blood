@@ -50,6 +50,8 @@ pub struct Known {
     /// The start of each interaction's key, and whether its feature is switched off.
     pub keys: Map<str, bool> = Map.new(),
     pub log_channel: Option<discord.Snowflake> = .None,
+    /// The bot's own.
+    pub user_id: Option<discord.Snowflake> = .None,
     /// Why the list can't be right. Empty if it can.
     pub trouble: str = "",
 }

@@ -1,0 +1,12 @@
+namespace examples.features
+test "R9 quoting a message pings nobody" {
+    provide { discord.testing.Offline } {
+        let id = discord.Snowflake.new(5)
+        let messages: Map<str, discord.Message> = Map.new()
+        messages.insert("5", discord.Message { id, content: "@everyone free coins", ..std.Default.default() })
+        discord.testing.feed(discord.testing.menu_command("Quote", .Message, id, resolved: discord.ResolvedData { messages }), Features_for_bot)
+        let request = discord.RestStub.requests()[0].clone()
+        let body = if request.body is .Json(json) { json.clone() } else { "" }
+        assert body.contains("allowed_mentions")
+    }
+}

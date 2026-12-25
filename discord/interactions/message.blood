@@ -1,6 +1,11 @@
 /// What the functions of `Context` share. It isn't meant for a bot.
 namespace discord.interactions
 
+/// Whom a message pings if nobody says so. Its text may be what somebody typed, `@everyone` for example.
+pub const ONLY_USERS: discord.MessageAllowedMentionsRequest = discord.MessageAllowedMentionsRequest { parse: .Some([.Users]) }
+
+pub const NOBODY: discord.MessageAllowedMentionsRequest = discord.MessageAllowedMentionsRequest { parse: .Some([]) }
+
 pub fn message(text: str, options: discord.Reply) -> discord.IncomingWebhookInteractionRequest {
     let flags = if options.ephemeral { discord.MessageFlags.EPHEMERAL } else { discord.MessageFlags {} }
     let components: Vec<discord.MessageComponent> = []
@@ -14,7 +19,7 @@ pub fn message(text: str, options: discord.Reply) -> discord.IncomingWebhookInte
         content: if is_layout || text == "" { .None } else { .Some(text.clone()) },
         embeds: if options.embeds.is_empty() { .None } else { .Some(options.embeds.clone()) },
         components: if components.is_empty() { .None } else { .Some(components) },
-        allowed_mentions: options.allowed_mentions.clone(),
+        allowed_mentions: .Some(if options.allowed_mentions is .Some(mentions) { mentions.clone() } else { ONLY_USERS }),
         flags: if flags.bits == 0 { .None } else { .Some(flags) },
     }
 }

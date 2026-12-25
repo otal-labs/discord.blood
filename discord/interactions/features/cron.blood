@@ -44,8 +44,8 @@ pub fn Cron.parse(line: str) -> Cron fails { BadCron } {
 pub fn Cron.next_after(cron: Cron, unix_s: u64) -> Option<u64> {
     let from = (unix_s / 60).saturating_add(1)
     let today = from / 1440
-    // The rarest day is the 29th of February, which can be 8 years away.
-    for day in today..today + 8 * 366 + 1 {
+    // A date that has to fall on one weekday, as in `*/30 2 wed`, can be 12 years away if there is no leap year in 2100.
+    for day in today..today + 13 * 366 {
         if !cron.has_day(day) { continue }
         let first = if day == today { from % 1440 } else { 0 }
         for hour in first / 60..24 {

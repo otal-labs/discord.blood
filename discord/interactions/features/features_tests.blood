@@ -238,7 +238,7 @@ test "one feature's trouble with an event doesn't keep it from the others, and t
         for _ in 0..2 { discord.testing.feed(discord.testing.message("!ping"), Features_for_bot, .Some(discord.Snowflake.new(7))) }
         let replies = discord.testing.replies()
         assert replies.count({ text => text == "Pong!" }) == 2
-        assert replies.count({ text => text.starts_with("**Watch** failed") && text.contains("made-up trouble") }) == 1
+        assert replies.count({ text => text.starts_with("**discord.features_tests.Watch** failed") && text.contains("made-up trouble") }) == 1
         assert discord.RestStub.requests().any({ request => request.path == "/channels/7/messages" })
     }
 }
@@ -277,7 +277,7 @@ test "help shows what the user may use here" {
 
 test "the bot asks for the events and intents of its features, and no more" {
     provide { discord.testing.Offline } {
-        let (events, intents) = discord.interactions.wishes(discord.interactions.learn(.None, Features_for_bot))
+        let (events, intents) = discord.interactions.wishes(discord.interactions.learn(.None, .None, Features_for_bot))
         for kind in [discord.gateway.EventKind.MessageCreate, .MessageReactionAdd, .MessageReactionRemove, .GuildMemberAdd] { assert events.contains(kind) }
         for kind in [discord.gateway.EventKind.MessageUpdate, .TypingStart, .PresenceUpdate, .GuildCreate] { assert !events.contains(kind) }
         assert intents.contains(discord.gateway.Intents.MESSAGE_CONTENT) && intents.contains(discord.gateway.Intents.GUILD_MEMBERS)

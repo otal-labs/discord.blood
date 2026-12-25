@@ -352,6 +352,7 @@ priv fn events_with(kind: WatchKind, ids: [u64; 5]) -> Vec<discord.Event> {
     let (message, user) = (discord.Snowflake.new(ids[3]), discord.Snowflake.new(ids[4]))
     let author = discord.User { id: user, ..std.Default.default() }
     match kind {
+        .Nothing => [],
         .Click | .Modal => [.InteractionCreate(discord.Interaction {
             type: if kind == .Click { .MessageComponent } else { .ModalSubmit },
             guild_id: .Some(guild), channel_id: .Some(channel), user: .Some(author),

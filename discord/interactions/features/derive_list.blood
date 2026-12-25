@@ -113,7 +113,7 @@ priv fn with_message(mut b: std.meta.Builder, call: std.meta.Expr, text: str, pl
 /// Calls `function` if the call is an event of the variant.
 priv fn event_step(mut b: std.meta.Builder, s: std.meta.Schema, one: Listed, function: std.meta.Def, call: std.meta.Expr, event: std.meta.Def, v: std.meta.Variant) -> std.meta.Expr {
     let feature = one.def
-    let name = one.name
+    let name = one.path
     if v.name == "Unknown" {
         // It has a name and its data, so the function gets the event itself.
         let whole = std.meta.local(mut b, "event")
@@ -153,7 +153,8 @@ pub fn derive_list(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
         let words = one.attrs.len()
         abouts.push(.Value { expr: quote { discord.interactions.about_of::<$ty>($names, $words) } })
         let is_off = std.meta.attr_bool(one.attrs, "disabled")?
-        let name = one.name
+        // With its namespace, or two features of one name would share a cooldown.
+        let name = one.path
         let cooldown = cooldown_of(one.path, one.attrs)?
         let key = match way {
             .Command => "command:${command_key(kind_of(one.attrs)?, command_name(one.name, one.attrs)?)}",
@@ -188,7 +189,7 @@ pub fn derive_list(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
             match way {
                 .Command | .Component | .Form => {
                     let is_run = one.names[i] == "run"
-                    let own_key = if is_run { key } else { key.replace("command:", "typing:") }
+                    let own_key = if is_run { key } else { "typing:${key[8..]}" }
                     let work = if is_run { quote { $f(discord.interactions.feature::<$ty>($call, $name, $cooldown)?, discord.interactions.context_of($call)?)? } }
                         else { quote { $f(discord.interactions.typing_of($call)?, discord.interactions.context_of($call)?)? } }
                     let body = guarded(mut b, call, name, work)

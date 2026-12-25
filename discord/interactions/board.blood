@@ -13,6 +13,8 @@ pub struct Board<F: Discard, E: Discard> {
     queue: std.VecDeque<Queued<E>> = std.VecDeque.new(),
     /// One for each handler that waits, the oldest first.
     watches: Vec<Watch<F, E>> = [],
+    /// How many of the watches are handlers', which have given up their place.
+    waiting: u64 = 0,
     /// Threads that sleep because there is nothing for them to handle.
     sleepers: Vec<u64> = [],
     /// Handlers that have begun, waiting ones too.
@@ -26,7 +28,7 @@ pub struct Board<F: Discard, E: Discard> {
 }
 
 /// `taken` is the number of the last event it got.
-priv struct Watch<F: Discard, E: Discard> { id: u64, filter: F, inbox: std.VecDeque<Queued<E>>, taken: u64 = 0 }
+priv struct Watch<F: Discard, E: Discard> { id: u64, filter: F, inbox: std.VecDeque<Queued<E>>, taken: u64 = 0, is_handler: bool = true }
 
 /// `number` says when the event came. `after` is the last watch that didn't want it. The ones before that have seen it
 /// too.
@@ -102,10 +104,12 @@ pub fn Board.leave<F, E>(mut b: Board<F, E>, id: u64) {
     b.wake_one()
 }
 
-/// A handler begins to wait. Events that wait in the queue and fit are for it, and another handler gets its place.
-pub fn Board.watch<F: Wants<E>, E>(mut b: Board<F, E>, move filter: F) -> u64 {
+/// A handler begins to wait. Events that wait in the queue and fit are for it, and another handler gets its place. If it
+/// isn't a handler that waits, there is no place to give.
+pub fn Board.watch<F: Wants<E>, E>(mut b: Board<F, E>, move filter: F, is_handler: bool = true) -> u64 {
     b.last_id += 1
-    let watch = Watch { id: b.last_id, filter, inbox: std.VecDeque.new<Queued<E>>() }
+    if is_handler { b.waiting += 1 }
+    let watch = Watch { id: b.last_id, filter, inbox: std.VecDeque.new<Queued<E>>(), is_handler }
     // Moving events is dear when many wait, and most often none of them fits.
     let n = b.queue.len()
     let fits_any = for i in 0..n { if b.queue.get(i) is .Some(q) { if watch.filter.wants(q.event) { break true } } } else { false }
@@ -135,6 +139,7 @@ pub fn Board.poll<F, E>(mut b: Board<F, E>, watch: u64) -> Turn<E> {
 pub fn Board.unwatch<F: Wants<E>, E>(mut b: Board<F, E>, watch: u64) -> u64 {
     let .Some(i) = b.watches.find_index({ w => w.id == watch }) else { return 0 }
     let .Ok(old) = (try b.watches.remove(i)) else { return 0 }
+    if old.is_handler { b.waiting -= 1 }
     let lost: u64 = 0
     // The last one first, so that each goes to the front.
     while old.inbox.pop_back() is .Some(next) {
@@ -163,7 +168,7 @@ priv fn Board.offer<F: Wants<E>, E>(mut b: Board<F, E>, move queued: Queued<E>) 
 }
 
 /// Whether another handler may begin. Both sides only add, so nothing can fall below 0.
-pub fn Board.has_work<F, E>(b: Board<F, E>) -> bool { !b.queue.is_empty() && b.busy < b.places.saturating_add(b.watches.len()) }
+pub fn Board.has_work<F, E>(b: Board<F, E>) -> bool { !b.queue.is_empty() && b.busy < b.places.saturating_add(b.waiting) }
 
 /// Enough after each change that makes room for one more: a new event, or a handler that begins to wait. The model in
 /// `board_model_tests.blood` shows that nobody has to pass a wake on.

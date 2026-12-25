@@ -121,6 +121,7 @@ priv fn id_of(name: str, attrs: Vec<std.meta.AttrArg>) -> str fails { std.meta.R
 priv fn places_of(name: str, attrs: Vec<std.meta.AttrArg>) -> (bool, bool) fails { std.meta.Refused } {
     let found = words(std.meta.attr_str(attrs, "contexts", "Guild BotDm")?)
     for word in found { if word != "Guild" && word != "BotDm" { fail refuse(name, "messages come from `Guild` or `BotDm`, not from `$word`") } }
+    if found.is_empty() { fail refuse(name, "`contexts` is empty, so it would never answer") }
     (found.contains("Guild"), found.contains("BotDm"))
 }
 
@@ -274,6 +275,7 @@ priv fn struct_custom_id(mut b: std.meta.Builder, s: std.meta.Schema, id: str, f
     let inits: Vec<std.meta.FieldInit> = []
     for i in 0..count {
         let f = fields[i]
+        for attr in f.attrs { if attr.key != "max_length" { fail refuse(f.name, "`${attr.key}` doesn't belong on a field of a button or menu, because nobody types it") } }
         width += 1 + part_width(s, f, i + 1 == count)?
         let ty = f.ty
         let value = std.meta.field_expr(mut b, input, f.name)

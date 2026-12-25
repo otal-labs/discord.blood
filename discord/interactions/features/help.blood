@@ -27,11 +27,18 @@ pub fn may_use(ctx: discord.Context, command: discord.CommandDefinition) -> bool
         let here: discord.InteractionContextType = ctx.interaction.context ?? (if ctx.interaction.guild_id.is_some() { .Guild } else { .BotDm })
         if !contexts.contains(here) { return false }
     }
+    // Of a direct message only Discord knows whether the user is old enough.
+    if command.nsfw && ctx.interaction.guild_id.is_some() && !has_age_limit(ctx.interaction.channel) { return false }
     let .Some(wanted) = command.default_member_permissions else { return true }
     // In a direct message nobody needs a permission.
     let .Some(member) = ctx.interaction.member else { return true }
     let has = member.view().permissions ?? discord.Permissions {}
     if wanted.bits == 0 { has.contains(discord.Permissions.ADMINISTRATOR) } else { missing_permissions(has, wanted).bits == 0 }
+}
+
+priv fn has_age_limit(channel: Option<discord.Boxed<discord.Channel>>) -> bool {
+    let .Some(boxed) = channel else { return false }
+    match boxed.view() { .GuildChannel(one) => one.nsfw == .Some(true), _ => false }
 }
 
 /// What Discord takes as the description of an embed, in characters.
