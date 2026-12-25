@@ -1,0 +1,106 @@
+namespace discord.voice
+
+/// Takes Opus packets out of an Ogg stream (RFC 3533, RFC 7845) as its bytes arrive. Damaged pages
+/// are skipped, and one stream may follow another.
+pub struct OggReader {
+    priv input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// The logical stream being read. A file can hold others, such as cover art or video.
+    priv serial: Option<u32> = .None,
+    /// Packets of that stream seen so far. The first two are its headers.
+    priv packets: u64 = 0,
+    /// The start of a packet that goes on in the next page.
+    priv partial: Vec<u8> = [],
+    /// Set while a packet is being skipped because its start is lost or it is too long.
+    priv is_skipping: bool = false,
+}
+
+priv const PAGE_HEADER: u64 = 27
+/// Longer than any Opus packet of 120 ms.
+priv const MAX_PACKET: u64 = 61_440
+
+/// Adds the next bytes of the stream and appends the audio packets they complete to `out`.
+pub fn OggReader.push(mut reader: OggReader, bytes: [u8], mut out: Vec<Vec<u8>>) {
+    reader.input.push_bytes(bytes)
+    let at: u64 = 0
+    while reader.input.len() - at >= PAGE_HEADER {
+        let input = reader.input.view_of()
+        if !(input[at..at + 4] == b"OggS") {
+            at = next_capture(input, at + 1)
+            continue
+        }
+        let segments = input[at + 26].to_u64()
+        let body = at + PAGE_HEADER + segments
+        if body > input.len { break }
+        let len: u64 = 0
+        for lace in input[at + PAGE_HEADER..body] { len += lace.to_u64() }
+        if body + len > input.len { break }
+        let page = input[at..body + len].to_vec()
+        if page_checksum(page) != std.bytes.load_u32_le(page, 22) {
+            at = next_capture(input, at + 1)
+            continue
+        }
+        read_page(mut reader, page, segments, mut out)
+        at = body + len
+    }
+    reader.input.consume(at)
+}
+
+/// Where the next page may start. It keeps the last bytes, in case they begin one.
+priv fn next_capture(input: [u8], from: u64) -> u64 {
+    let at = std.bytes.find(input, from, input.len, "OggS")
+    if at == input.len { std.num.max(from, input.len - 3) } else { at }
+}
+
+priv fn read_page(mut reader: OggReader, page: [u8], segments: u64, mut out: Vec<Vec<u8>>) {
+    let flags = page[5]
+    let serial = std.bytes.load_u32_le(page, 14)
+    let body = page[PAGE_HEADER + segments..page.len]
+    let is_first = flags & 2 != 0
+    if is_first && body.len >= 8 && body[0..8] == b"OpusHead" {
+        reader.serial = .Some(serial)
+        reader.packets = 0
+        reader.partial.clear()
+        reader.is_skipping = false
+    }
+    if reader.serial != .Some(serial) { return }
+    let continues = flags & 1 != 0
+    if !continues { reader.partial.clear() }
+    // The rest of a packet whose beginning was in a lost page is of no use.
+    reader.is_skipping = continues && (reader.is_skipping || reader.partial.is_empty())
+    let at: u64 = 0
+    for lace in page[PAGE_HEADER..PAGE_HEADER + segments] {
+        let end = at + lace.to_u64()
+        // Tags can hold whole pictures, and nobody asked for them.
+        if reader.packets < 2 || reader.partial.len() + lace.to_u64() > MAX_PACKET { reader.is_skipping = true }
+        if !reader.is_skipping { reader.partial.push_bytes(body[at..end]) }
+        at = end
+        if lace == 255 { continue }
+        if !reader.is_skipping && !reader.partial.is_empty() { out.push(std.mem.replace(mut reader.partial, [])) }
+        reader.partial.clear()
+        reader.is_skipping = false
+        reader.packets += 1
+    }
+}
+
+/// Ogg's CRC-32: polynomial 0x04c11db7, most significant bit first, over the page with its own
+/// checksum field as zero.
+priv fn page_checksum(page: [u8]) -> u32 {
+    let crc: u32 = 0
+    for i in 0..page.len {
+        let byte: u8 = if i >= 22 && i < 26 { 0 } else { page[i] }
+        crc = (crc << 8) ^ CRC_TABLE[((crc >> 24) ^ byte.to_u32()) & 0xff]
+    }
+    crc
+}
+
+priv const CRC_TABLE: [u32; 256] = crc_table()
+
+priv fn crc_table() -> [u32; 256] {
+    let out: [u32; 256] = [0; 256]
+    for i in 0..256 {
+        let crc = i.to_u32() << 24
+        for _ in 0..8 { crc = if crc >> 31 == 1 { (crc << 1) ^ 0x04c1_1db7 } else { crc << 1 } }
+        out[i] = crc
+    }
+    out
+}

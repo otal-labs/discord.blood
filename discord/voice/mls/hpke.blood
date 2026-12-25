@@ -1,0 +1,97 @@
+namespace discord.voice.mls
+
+// HPKE base mode (RFC 9180) with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-128-GCM. Every
+// context here seals one message, so the sequence number stays zero and the nonce is the base nonce.
+priv const KEM_SUITE: [u8; 5] = [0x4b, 0x45, 0x4d, 0x00, 0x10]
+priv const HPKE_SUITE: [u8; 10] = [0x48, 0x50, 0x4b, 0x45, 0x00, 0x10, 0x00, 0x01, 0x00, 0x01]
+
+/// MLS's HPKECiphertext.
+priv struct Sealed { kem_output: Vec<u8>, ciphertext: Vec<u8> }
+
+priv fn labeled_extract(suite: [u8], salt: [u8], label: str, input: [u8]) -> [u8; 32] {
+    let bytes = std.bytes.Bytes.with_capacity(32 + label.len() + input.len)
+    bytes.push_str("HPKE-v1")
+    bytes.push_bytes(suite)
+    bytes.push_str(label)
+    bytes.push_bytes(input)
+    let out = extract(salt, bytes)
+    bytes.zeroize()
+    out
+}
+
+priv fn labeled_expand(suite: [u8], secret: [u8; 32], label: str, info: [u8], mut out: [u8]) requires out.len <= 255 * 32 {
+    let bytes = std.bytes.Bytes.with_capacity(32 + label.len() + info.len)
+    bytes.push_u16_be(out.len.to_u16())
+    bytes.push_str("HPKE-v1")
+    bytes.push_bytes(suite)
+    bytes.push_str(label)
+    bytes.push_bytes(info)
+    expand(secret, bytes, mut out)
+}
+
+/// DeriveKeyPair (RFC 9180 §7.1.3): the key pair of a tree node, from its node secret.
+priv fn derive_key_pair(secret: [u8; 32]) -> KeyPair {
+    let prk = labeled_extract(KEM_SUITE, "", "dkp_prk", secret)
+    let private: [u8; 32] = [0; 32]
+    let counter: [u8; 1] = [0]
+    labeled_expand(KEM_SUITE, prk, "candidate", counter, mut private)
+    while !tls.p256_scalar_valid(private) {
+        counter[0] += 1
+        labeled_expand(KEM_SUITE, prk, "candidate", counter, mut private)
+    }
+    std.mem.volatile_zero(mut prk)
+    key_pair(private)
+}
+
+priv struct HpkeKey { key: [u8; 16], nonce: [u8; 12] }
+
+priv fn hpke_key(own: [u8; 32], peer: [u8], kem_output: [u8], recipient: Point, info: [u8]) -> HpkeKey fails { Error } {
+    let shared = tls.p256_shared(own, peer) catch { tls.BadKeyShare { .. } => fail Error.Malformed }
+    let prk = labeled_extract(KEM_SUITE, "", "eae_prk", shared.expose())
+    shared.wipe()
+    let context = std.bytes.Bytes.with_capacity(130)
+    context.push_bytes(kem_output)
+    context.push_bytes(recipient.bytes)
+    let secret: [u8; 32] = [0; 32]
+    labeled_expand(KEM_SUITE, prk, "shared_secret", context, mut secret)
+    context.clear()
+    context.push_byte(0)
+    context.push_bytes(labeled_extract(HPKE_SUITE, "", "psk_id_hash", ""))
+    context.push_bytes(labeled_extract(HPKE_SUITE, "", "info_hash", info))
+    prk = labeled_extract(HPKE_SUITE, secret, "secret", "")
+    let out = HpkeKey { key: [0; 16], nonce: [0; 12] }
+    labeled_expand(HPKE_SUITE, prk, "key", context, mut out.key)
+    labeled_expand(HPKE_SUITE, prk, "base_nonce", context, mut out.nonce)
+    std.mem.volatile_zero(mut secret)
+    std.mem.volatile_zero(mut prk)
+    out
+}
+
+/// EncryptWithLabel (RFC 9420 §5.1.3).
+priv fn seal_to(recipient: Point, label: str, context: [u8], plain: [u8]) -> Sealed needs { std.sys.Random } fails { Error } {
+    let ephemeral = KeyPair.random()?
+    let key = hpke_key(ephemeral.private, recipient.bytes, ephemeral.public.bytes, recipient, labelled("MLS 1.0 ", label, context))?
+    ephemeral.wipe()
+    let ciphertext = aead_seal(key.key, key.nonce, plain)?
+    std.mem.volatile_zero(mut key.key)
+    Sealed { kem_output: ephemeral.public.bytes.to_vec(), ciphertext }
+}
+
+/// DecryptWithLabel (RFC 9420 §5.1.3).
+priv fn open_sealed(own: KeyPair, label: str, context: [u8], sealed: Sealed) -> std.bytes.Bytes fails { Error } {
+    let key = hpke_key(own.private, sealed.kem_output, sealed.kem_output, own.public, labelled("MLS 1.0 ", label, context))?
+    defer std.mem.volatile_zero(mut key.key)
+    aead_open(key.key, key.nonce, sealed.ciphertext)?
+}
+
+priv fn aead_seal(key: [u8; 16], nonce: [u8; 12], plain: [u8]) -> Vec<u8> fails { Error } {
+    let out = std.bytes.Bytes.with_capacity(plain.len + 16)
+    std.crypto.aes_gcm_seal(key, nonce, "", plain, mut out) catch { _ => fail Error.Unsupported }
+    out.into_vec()
+}
+
+priv fn aead_open(key: [u8; 16], nonce: [u8; 12], sealed: [u8]) -> std.bytes.Bytes fails { Error } {
+    let out = std.bytes.Bytes.with_capacity(sealed.len)
+    std.crypto.aes_gcm_open(key, nonce, "", sealed, mut out) catch { _ => fail Error.BadTag }
+    out
+}

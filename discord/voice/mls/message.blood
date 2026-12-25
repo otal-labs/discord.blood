@@ -1,0 +1,164 @@
+namespace discord.voice.mls
+
+/// The party outside the group that may propose changes to it: Discord's voice gateway.
+@derive(std.Eq)
+pub struct ExternalSender { priv raw: Vec<u8>, priv key: Point }
+
+pub fn ExternalSender.from_bytes(data: [u8]) -> ExternalSender fails { Error } {
+    let at: u64 = 0
+    let key = read_point(data, mut at)?
+    if read_u16(data, mut at)? != BASIC_CREDENTIAL { fail Error.Unsupported }
+    let _ = read_opaque(data, mut at)?
+    if at != data.len { fail Error.Malformed }
+    ExternalSender { raw: data.to_vec(), key }
+}
+
+/// The extensions of every DAVE group: this one external sender and nothing else.
+priv fn group_extensions(sender: ExternalSender) -> Vec<u8> {
+    let senders = std.bytes.Bytes.with_capacity(sender.raw.len() + 4)
+    push_opaque(mut senders, sender.raw)
+    let list = std.bytes.Bytes.with_capacity(sender.raw.len() + 12)
+    list.push_u16_be(5)
+    push_opaque(mut list, senders)
+    let out = std.bytes.Bytes.with_capacity(sender.raw.len() + 16)
+    push_opaque(mut out, list)
+    out.into_vec()
+}
+
+@derive(std.Copy, std.Eq)
+priv enum Sender { Member { index: u32 }, External { index: u32 } }
+
+priv struct PathNode { key: Point, secrets: Vec<Sealed> }
+
+priv struct UpdatePath { leaf: LeafNode, nodes: Vec<PathNode> }
+
+/// What a proposal does to the group.
+pub enum Change { Add(KeyPackage), Remove { index: u32 } }
+
+priv enum Body {
+    Proposal(Change),
+    Commit { proposals: Vec<[u8; 32]>, path: Option<UpdatePath> },
+}
+
+/// A PublicMessage inside its MLSMessage. The offsets mark the parts that signatures, MACs and
+/// transcripts cover.
+priv struct PublicMessage {
+    raw: Vec<u8>,
+    group_id: Vec<u8>,
+    epoch: u64,
+    sender: Sender,
+    body: Body,
+    content_end: u64,
+    signature: Vec<u8>,
+    signature_end: u64,
+    confirmation_tag: Vec<u8>,
+    auth_end: u64,
+    membership_tag: Vec<u8>,
+}
+
+priv fn read_message(data: [u8], mut at: u64) -> PublicMessage fails { Error } {
+    let start = at
+    // Version 1.0, wire format mls_public_message.
+    if read_u16(data, mut at)? != VERSION || read_u16(data, mut at)? != 1 { fail Error.Unsupported }
+    let group_id = read_opaque(data, mut at)?.to_vec()
+    let epoch = read_u64(data, mut at)?
+    let sender = match read_u8(data, mut at)? {
+        1 => Sender.Member { index: read_u32(data, mut at)? },
+        2 => Sender.External { index: read_u32(data, mut at)? },
+        3 | 4 => fail Error.Unsupported,
+        _ => fail Error.Malformed,
+    }
+    let _ = read_opaque(data, mut at)?
+    let body = match read_u8(data, mut at)? {
+        2 => Body.Proposal(read_change(data, mut at)?),
+        3 => read_commit(data, mut at)?,
+        1 => fail Error.Unsupported,
+        _ => fail Error.Malformed,
+    }
+    let content_end = at - start
+    let signature = read_opaque(data, mut at)?.to_vec()
+    let signature_end = at - start
+    let confirmation_tag: Vec<u8> = if body is .Commit { .. } { read_opaque(data, mut at)?.to_vec() } else { [] }
+    let auth_end = at - start
+    let membership_tag: Vec<u8> = if sender is .Member { .. } { read_opaque(data, mut at)?.to_vec() } else { [] }
+    PublicMessage {
+        raw: data[start..at].to_vec(), group_id, epoch, sender, body,
+        content_end, signature, signature_end, confirmation_tag, auth_end, membership_tag,
+    }
+}
+
+priv fn read_change(data: [u8], mut at: u64) -> Change fails { Error } {
+    match read_u16(data, mut at)? {
+        1 => Change.Add(read_key_package(data, mut at)?),
+        3 => Change.Remove { index: read_u32(data, mut at)? },
+        _ => fail Error.Unsupported,
+    }
+}
+
+priv fn read_commit(data: [u8], mut at: u64) -> Body fails { Error } {
+    let list = read_opaque(data, mut at)?
+    let i: u64 = 0
+    let proposals: Vec<[u8; 32]> = []
+    while i < list.len {
+        // DAVE allows proposals only by reference.
+        if read_u8(list, mut i)? != 2 { fail Error.Unsupported }
+        proposals.push(read_hash(list, mut i)?)
+    }
+    let path: Option<UpdatePath> = match read_u8(data, mut at)? {
+        0 => .None,
+        1 => .Some(read_path(data, mut at)?),
+        _ => fail Error.Malformed,
+    }
+    Body.Commit { proposals, path }
+}
+
+priv fn read_sealed(data: [u8], mut at: u64) -> Sealed fails { Error } {
+    let kem_output = read_opaque(data, mut at)?.to_vec()
+    Sealed { kem_output, ciphertext: read_opaque(data, mut at)?.to_vec() }
+}
+
+priv fn push_sealed(mut out: std.bytes.Bytes, sealed: Sealed) {
+    push_opaque(mut out, sealed.kem_output)
+    push_opaque(mut out, sealed.ciphertext)
+}
+
+priv fn read_path(data: [u8], mut at: u64) -> UpdatePath fails { Error } {
+    let leaf = read_leaf(data, mut at)?
+    let list = read_opaque(data, mut at)?
+    let i: u64 = 0
+    let nodes: Vec<PathNode> = []
+    while i < list.len {
+        let key = read_point(list, mut i)?
+        let sealed = read_opaque(list, mut i)?
+        let j: u64 = 0
+        let secrets: Vec<Sealed> = []
+        while j < sealed.len { secrets.push(read_sealed(sealed, mut j)?) }
+        nodes.push(PathNode { key, secrets })
+    }
+    UpdatePath { leaf, nodes }
+}
+
+priv fn push_path(mut out: std.bytes.Bytes, path: UpdatePath) {
+    out.push_bytes(path.leaf.raw)
+    let list = std.bytes.Bytes.new()
+    for node in path.nodes {
+        push_opaque(mut list, node.key.bytes)
+        let secrets = std.bytes.Bytes.new()
+        for sealed in node.secrets { push_sealed(mut secrets, sealed) }
+        push_opaque(mut list, secrets)
+    }
+    push_opaque(mut out, list)
+}
+
+/// The GroupContext (RFC 9420 §8.1), which every epoch's keys and signatures are bound to.
+priv fn group_context(id: [u8], epoch: u64, tree_hash: [u8], confirmed: [u8], extensions: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(id.len + extensions.len + 90)
+    out.push_u16_be(VERSION)
+    out.push_u16_be(SUITE)
+    push_opaque(mut out, id)
+    out.push_u64_be(epoch)
+    push_opaque(mut out, tree_hash)
+    push_opaque(mut out, confirmed)
+    out.push_bytes(extensions)
+    out
+}

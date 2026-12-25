@@ -1,8 +1,12 @@
 namespace discord.gateway
 
 /// How long a shard may sleep before it looks for commands and for `Client.stop`.
-// shortcut: a poll, 20 wakes a second for each idle shard. Wake it when `http.WsConn` can wait for a second source.
-priv const LOOK_EVERY_MS: u64 = 50
+// shortcut: a poll, 10 wakes a second for each idle shard. Wake it when `http.WsConn` can wait for a second source.
+priv const LOOK_EVERY_MS: u64 = 100
+/// The first wait for a worker with a full queue. It doubles from there: a busy worker makes room at once, and a stuck
+/// one may take minutes.
+priv const FIRST_STALL_NS: u64 = 100_000
+priv const LONGEST_STALL_NS: u64 = 10_000_000
 priv const CONNECT_TIMEOUT_MS: u64 = 10_000
 priv const SEND_TIMEOUT_MS: u64 = 10_000
 priv const CLOSE_TIMEOUT_MS: u64 = 1_000
@@ -11,9 +15,12 @@ priv struct Live { conn: http.WsConn, inflater: Inflater }
 
 /// Runs one shard until it's stopped or refused.
 priv fn shard_loop(fleet: Fleet, index: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.Log } {
     let config = fleet.config
     let shard = config.first_shard + index
+    let saved = config.sessions.find { s => s.shard == shard }
+    // Continuing a session doesn't count as starting one.
+    let delay = if saved.is_some() { 0u64 } else { fleet.shared.with { mut s => s.limit.start_delay(index) } }
     let session = Session.new(
         Identity {
             token: config.token.clone(),
@@ -25,11 +32,13 @@ priv fn shard_loop(fleet: Fleet, index: u64)
         },
         config.url,
         if config.compression == .Zstd { "v=10&encoding=json&compress=zstd-stream" } else { "v=10&encoding=json" },
-        config.sessions.find { s => s.shard == shard },
+        saved,
         random_seed(),
+        now_ms() + delay,
     )
     let live: Option<Live> = .None
     let stalled: Option<Pending> = .None
+    let stall_ns = FIRST_STALL_NS
     loop {
         let now = now_ms()
         let stopping = fleet.stopping.load(.Acquire)
@@ -38,7 +47,7 @@ priv fn shard_loop(fleet: Fleet, index: u64)
         if stalled.is_some() { session.not_reading() }
         match session.step(now) {
             .Connect { url } => {
-                put(mut live, connect(config, url))
+                put(mut live, connect(config, shard, url))
                 if live.is_some() { session.opened(now_ms()) } else { session.closed(.None, now_ms()) }
             },
             .Send { text } => send_text(mut session, mut live, text),
@@ -54,8 +63,9 @@ priv fn shard_loop(fleet: Fleet, index: u64)
                 }
                 let wake = std.num.min(until, now + LOOK_EVERY_MS)
                 if std.mem.take(mut stalled) is .Some(event) {
+                    std.sys.Clock.sleep(std.time.nanos(stall_ns))
                     stalled = offer(fleet, move event)
-                    if stalled.is_some() { std.sys.Clock.sleep(std.time.millis(1)) }
+                    stall_ns = if stalled.is_some() { std.num.min(stall_ns * 2, LONGEST_STALL_NS) } else { FIRST_STALL_NS }
                 } else if live is .Some(_) {
                     stalled = read(fleet, index, mut session, mut live, wake)
                 } else {
@@ -63,6 +73,7 @@ priv fn shard_loop(fleet: Fleet, index: u64)
                 }
             },
             .Refused(why) => {
+                log(.Error, shard, "stops: $why")
                 fleet.shared.with { mut s => s.refusal = .Some(why) }
                 // The others would run on as a bot with holes in it.
                 fleet.stopping.store(STOP, .Release)
@@ -82,7 +93,8 @@ priv fn shard_loop(fleet: Fleet, index: u64)
 
 /// Waits for one message, until `wake` at most, and takes it in. Returns an event whose worker has no room for it.
 priv fn read(fleet: Fleet, index: u64, mut session: Session, mut live: Option<Live>, wake: u64) -> Option<Pending>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } {
+    let shard = fleet.config.first_shard + index
     let .Some(open) = std.mem.take(mut live) else { return .None }
     let got = try open.conn.next_event(wake * 1_000_000)
     let text: Vec<u8> = match move got {
@@ -90,16 +102,28 @@ priv fn read(fleet: Fleet, index: u64, mut session: Session, mut live: Option<Li
         .Ok(.Some(.Message(.Binary(packed)))) => {
             match (try open.inflater.unpack(packed)) {
                 .Ok(text) => text,
-                .Err(_) => return lose(mut session, move open, .None),
+                .Err(_) => {
+                    log(.Warn, shard, "got a message it can't unpack")
+                    return lose(mut session, move open, .None)
+                },
             }
         },
-        .Ok(.Some(.Closed(.Clean(.Status { code, .. })))) => return lose(mut session, move open, .Some(code)),
-        .Ok(.None) | .Ok(.Some(.Closed(_))) => return lose(mut session, move open, .None),
+        .Ok(.Some(.Closed(.Clean(.Status { code, reason })))) => {
+            log(.Info, shard, "was disconnected by Discord: $code $reason")
+            return lose(mut session, move open, .Some(code))
+        },
+        .Ok(.None) | .Ok(.Some(.Closed(_))) => {
+            log(.Info, shard, "lost its connection")
+            return lose(mut session, move open, .None)
+        },
         .Ok(.Some(_)) | .Err(.Transport(.Timeout)) => {
             put(mut live, .Some(move open))
             return .None
         },
-        .Err(_) => return lose(mut session, move open, .None),
+        .Err(e) => {
+            log(.Warn, shard, "lost its connection: $e")
+            return lose(mut session, move open, .None)
+        },
     }
     put(mut live, .Some(move open))
     let before = session.latency()
@@ -154,16 +178,26 @@ priv fn take_event(lane: std.sync.Channel<Pending>) -> Option<discord.Event> {
     }
 }
 
-priv fn connect(config: Config, url: str) -> Option<Live>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+priv fn connect(config: Config, shard: u64, url: str) -> Option<Live>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.Log } {
     let dial = http.WsDialConfig {
         allow_insecure: config.allow_insecure,
         allow_private_ips: config.allow_insecure,
         connect_timeout_ms: CONNECT_TIMEOUT_MS,
         client: http.WsClientConfig { max_frame_bytes: MAX_MESSAGE_BYTES, max_message_bytes: MAX_MESSAGE_BYTES },
     }
-    let .Ok(conn) = (try http.WsConn.connect(url, [], .None, dial)) else { return .None }
-    .Some(Live { conn, inflater: Inflater.new() })
+    match (try http.WsConn.connect(url, [], .None, dial)) {
+        .Ok(conn) => .Some(Live { conn, inflater: Inflater.new() }),
+        .Err(e) => {
+            log(.Warn, shard, "couldn't connect: $e")
+            .None
+        },
+    }
+}
+
+/// Goes nowhere unless the bot provides a `std.Log`.
+priv fn log(level: std.log.Level, shard: u64, what: str) needs { std.Log } {
+    if std.Log.enabled(level, "discord.gateway") { std.Log.emit(level, "discord.gateway", .None, "shard $shard $what", []) }
 }
 
 priv fn send_text(mut session: Session, mut live: Option<Live>, text: str)

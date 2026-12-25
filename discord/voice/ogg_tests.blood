@@ -1,0 +1,59 @@
+namespace discord.voice
+
+// testdata/tone.opus: ffmpeg -f lavfi -i "sine=frequency=440:duration=1.5" -c:a libopus -b:a 16k tone.opus
+
+fn tone() -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read("discord/voice/testdata/tone.opus")? }
+
+test "an Ogg Opus file gives the same packets whole and in pieces" {
+    provide { std.sys.Host } {
+        let bytes = tone()?
+        let whole: Vec<Vec<u8>> = []
+        let reader = OggReader {}
+        reader.push(bytes, mut whole)
+        // What ffprobe lists for the file.
+        assert whole.len() == 76
+        let sizes = [packet.len() for packet in whole]
+        assert sizes[0..8] == [69, 45, 50, 60, 54, 55, 46, 53]
+        for size in [1u64, 26, 27, 500] {
+            let pieces: Vec<Vec<u8>> = []
+            let split = OggReader {}
+            let at: u64 = 0
+            while at < bytes.len() {
+                let end = std.num.min(at + size, bytes.len())
+                split.push(bytes[at..end], mut pieces)
+                at = end
+            }
+            assert pieces == whole
+        }
+    }
+}
+
+test "damage costs only the page it hits, and a second stream follows the first" {
+    provide { std.sys.Host } {
+        let bytes = tone()?
+        let whole: Vec<Vec<u8>> = []
+        let reader = OggReader {}
+        reader.push(bytes, mut whole)
+        // The first page with audio is the third.
+        let page = std.bytes.find(bytes, std.bytes.find(bytes, 1, bytes.len(), "OggS") + 1, bytes.len(), "OggS")
+        let damaged = bytes.clone()
+        damaged[page + 200] = damaged[page + 200] ^ 1
+        damaged.push_bytes(bytes)
+        let out: Vec<Vec<u8>> = []
+        let second = OggReader {}
+        second.push(damaged, mut out)
+        assert out.len() >= whole.len() && out.len() < 2 * whole.len()
+        assert out[out.len() - whole.len()..out.len()] == whole.view_of()
+    }
+}
+
+test "noise in place of an Ogg stream gives nothing and stays bounded" (seed: u64) {
+    let noise = std.rand.stream_bytes(seed, 20_000)
+    // Page headers with random contents reach further than plain noise.
+    for i in 0..20 { for j in 0..4 { noise[i * 900 + j] = "OggS".byte(j) } }
+    let reader = OggReader {}
+    let out: Vec<Vec<u8>> = []
+    for i in 0..20 { reader.push(noise[i * 1_000..(i + 1) * 1_000], mut out) }
+    assert out.is_empty()
+    assert reader.input.len() < 70_000
+}

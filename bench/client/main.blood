@@ -2,7 +2,7 @@ namespace bench
 
 /// Does what the other libraries' clients in `bench/rivals` do, and prints the same line.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.Log.Null, std.tasks.Tasks = std.tasks.PoolTasks } {
         let port = std.sys.Env.var("PORT") ?? "0"
         let scenario = std.sys.Env.var("SCENARIO") ?? "message"
         let count = std.num.parse_u64(std.sys.Env.var("COUNT") ?? "") ?? 0
