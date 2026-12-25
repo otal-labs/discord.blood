@@ -99,6 +99,18 @@ fn Watch.unknown(watch: Watch, event: discord.Event) needs { discord.Rest } fail
 }
 fn Watch.message_create(watch: Watch, message: discord.Message) fails { discord.Error } { fail .Invalid { detail: "made-up trouble" } }
 
+/// Bans
+@derive(discord.Feature)
+@discord.Feature(permissions: "BAN_MEMBERS")
+struct Ban {}
+fn Ban.run(ban: Ban, ctx: discord.Context) fails { discord.Error } {}
+
+/// Asks in private
+@derive(discord.Feature)
+@discord.Feature(contexts: "BotDm")
+struct Secret {}
+fn Secret.run(secret: Secret, ctx: discord.Context) fails { discord.Error } {}
+
 /// Is off
 @derive(discord.Feature)
 @discord.Feature(disabled: true)
@@ -121,6 +133,8 @@ fn say(text: str) needs { discord.Rest } fails { discord.Error } {
     Shout, Shout.matches, Shout.run,
     Star, Star.added, Star.removed,
     Watch, Watch.guild_member_add, Watch.message_create, Watch.unknown,
+    Ban, Ban.run,
+    Secret, Secret.run,
     Old, Old.run,
     discord.Help, discord.Help.run,
 ])
@@ -149,9 +163,7 @@ test "each way to use a command reaches its struct with what the user chose" {
 test "a cooldown holds back only the feature that has it" {
     provide { discord.testing.Offline } {
         for name in ["roll", "roll", "help", "help"] { feed(discord.testing.command(name)) }
-        let replies = discord.testing.replies()
-        assert replies[0] == "1 of 6" && replies[1] == "Try again in 10 seconds."
-        assert !payloads().contains("Try again in 10 seconds.\"}}\n{\"type\":4,\"data\":{\"content\":\"Try")
+        assert discord.testing.replies() == ["1 of 6", "Try again in 10 seconds."] && discord.RestStub.requests().len() == 4
     }
 }
 
@@ -247,12 +259,14 @@ test "a job runs when a test asks" {
     }
 }
 
-test "help shows what the user may use" {
-    provide { discord.testing.Offline } {
-        feed(discord.testing.command("help"))
-        let text = payloads()
-        for shown in ["**/roll**: Rolls a die", "**/tag show**: Shows a tag", "**Wave at**"] { assert text.contains(shown) }
-        assert !text.contains("/old")
+test "help shows what the user may use here" {
+    for (permissions, sees_ban) in [(discord.Permissions {}, false), (discord.Permissions.BAN_MEMBERS, true), (discord.Permissions.ADMINISTRATOR, true)] {
+        provide { discord.testing.Offline } {
+            feed(discord.testing.command("help", permissions: permissions))
+            let text = payloads()
+            for shown in ["**/roll**: Rolls a die", "**/tag show**: Shows a tag", "**Wave at**"] { assert text.contains(shown) }
+            assert text.contains("**/ban**") == sees_ban && !text.contains("/old") && !text.contains("/secret")
+        }
     }
 }
 
