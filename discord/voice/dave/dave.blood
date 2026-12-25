@@ -158,7 +158,10 @@ priv fn receive_dave(mut dave: Dave, op: u8, payload: [u8], now: u64, mut out: V
     needs { std.sys.Random } fails { mls.Error } {
     match op {
         25 => if !is_established(dave) {
-            dave.external = .Some(mls.ExternalSender.from_bytes(payload)?)
+            let external = mls.ExternalSender.from_bytes(payload)?
+            // Sent again, it changes nothing, and a commit of ours may already be on its way back.
+            if dave.external is .Some(known) { if known == external { return } }
+            dave.external = .Some(external)
             drop_group(mut dave)
             if dave.joining is .Some(_) { create_local_group(mut dave)? }
         },

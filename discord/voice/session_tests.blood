@@ -300,6 +300,24 @@ test "somebody who left before the commit arrives is not let into the group" {
     }
 }
 
+test "the same external sender again keeps the group whose commit is out, and another starts over" {
+    provide { SeededRandom } {
+        for is_same in [true, false] {
+            let session = selected()?
+            let _ = told(mut session, description(1), 0)
+            let call = Call { session, gateway: mls.KeyPair.random()? }
+            let _ = says(mut call, 25, mls.test_sender(call.gateway), 0)
+            propose_user(mut call, 2001, 0, 0)?
+            let commit: Vec<u8> = [0, 0]
+            commit.push_bytes(call.session.dave.commits[0].message)
+            let sender = if is_same { call.gateway } else { mls.KeyPair.random()? }
+            let _ = says(mut call, 25, mls.test_sender(sender), 0)
+            let _ = says(mut call, 29, commit, 0)
+            assert is_established(call.session.dave) == is_same
+        }
+    }
+}
+
 /// A session, and the voice gateway's key for its group.
 struct Call { session: Session, gateway: mls.KeyPair }
 
