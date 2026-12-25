@@ -1,0 +1,48 @@
+namespace discord.gateway
+
+/// Discord's limit on new sessions: `session_start_limit` in the answer to Get Gateway Bot.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct SessionLimits {
+    /// How many shards may identify every 5 seconds, each with its own `shard % max_concurrency`.
+    pub max_concurrency: u64 = 1,
+    /// New sessions left until the reset.
+    pub remaining: u64 = 1000,
+    pub reset_after_ms: u64 = DAY_MS,
+    /// New sessions per day. Going past it resets the bot's token.
+    pub total: u64 = 1000,
+}
+
+priv const DAY_MS: u64 = 86_400_000
+/// A bit more than Discord's 5 seconds, since two shards' connections aren't equally fast.
+priv const IDENTIFY_GAP_MS: u64 = 5_250
+
+/// Hands out the times at which the shards of one process may identify.
+pub struct IdentifyLimit {
+    priv limits: SessionLimits,
+    priv resets_at: u64,
+    /// When each `shard % max_concurrency` may identify next.
+    priv free_at: Vec<u64>,
+}
+
+pub fn IdentifyLimit.new(limits: SessionLimits, now: u64) -> IdentifyLimit {
+    let max_concurrency = std.num.max(limits.max_concurrency, 1)
+    IdentifyLimit {
+        limits: SessionLimits { max_concurrency, total: std.num.max(limits.total, 1), ..limits },
+        resets_at: now + limits.reset_after_ms,
+        free_at: Vec.filled(max_concurrency, 0u64),
+    }
+}
+
+/// Takes the next slot for `shard` and returns when it is.
+pub fn IdentifyLimit.reserve(mut l: IdentifyLimit, shard: u64, now: u64) -> u64 {
+    let key = shard % l.limits.max_concurrency
+    let at = std.num.max(now, l.free_at[key])
+    if l.limits.remaining == 0 { at = std.num.max(at, l.resets_at) }
+    if at >= l.resets_at {
+        l.limits.remaining = l.limits.total
+        l.resets_at = at + DAY_MS
+    }
+    l.limits.remaining -= 1
+    l.free_at[key] = at + IDENTIFY_GAP_MS
+    at
+}

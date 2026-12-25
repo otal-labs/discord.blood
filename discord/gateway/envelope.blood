@@ -1,0 +1,155 @@
+namespace discord.gateway
+
+/// One gateway message with only its frame read. `d` stays unread text until something asks for it, so an event
+/// nobody wants costs the same whether it holds a word or half a megabyte.
+@derive(std.Copy)
+pub struct Envelope {
+    pub op: u64,
+    pub seq: Option<u64>,
+    pub kind: EventKind,
+    /// The event's name as it came, without its quotes. Empty when there is none.
+    pub name: [u8],
+    /// Starts at `d`'s value. It runs past the value's end when Discord sent `d` last, which it does.
+    priv data: [u8],
+}
+
+/// Reads `op`, `s` and `t` in any order. `d` is stepped over only if one of them comes after it, so a broken `d`
+/// is found when it's decoded, not here. When a key is repeated, its first value counts.
+pub fn Envelope.parse(text: [u8]) -> Envelope fails { std.json.Bad } {
+    let op: Option<u64> = .None
+    let seq: Option<u64> = .None
+    let name: [u8] = b""
+    let data: [u8] = b"null}"
+    let (has_seq, has_name, has_data) = (false, false, false)
+    let at = std.json.skip_ws(text, 0)
+    if at >= text.len() || text[at] != '{' { fail bad(at, "a gateway message") }
+    at = std.json.skip_ws(text, at + 1)
+    let first = true
+    loop {
+        if at >= text.len() { fail bad(at, "a complete gateway message") }
+        if text[at] == '}' && first { break }
+        if text[at] != '"' { fail bad(at, "a key") }
+        let key = read_key(text, mut at)?
+        at = std.json.skip_ws(text, at)
+        if at >= text.len() || text[at] != ':' { fail bad(at, "a colon") }
+        at = std.json.skip_ws(text, at + 1)
+        if !has_data && key == .D {
+            data = text[at..text.len()]
+            has_data = true
+            if op.is_some() && has_seq && has_name {
+                // The closing brace is all that can tell a cut-off message from a whole one without reading `d`.
+                if !ends_with_brace(text) { fail bad(text.len(), "a complete gateway message") }
+                break
+            }
+            std.json.skip_value_at(text, mut at, 1)?
+        } else if op.is_none() && key == .Op {
+            op = .Some(std.Json.from_json_at(text, mut at, 1)?)
+        } else if !has_seq && key == .S {
+            seq = std.Json.from_json_at(text, mut at, 1)?
+            has_seq = true
+        } else if !has_name && key == .T {
+            let start = at
+            std.json.skip_value_at(text, mut at, 1)?
+            if text[start] == '"' { name = text[start + 1..at - 1] }
+            has_name = true
+        } else {
+            std.json.skip_value_at(text, mut at, 1)?
+        }
+        first = false
+        at = std.json.skip_ws(text, at)
+        if at >= text.len() { fail bad(at, "a complete gateway message") }
+        if text[at] == '}' { break }
+        if text[at] != ',' { fail bad(at, "a comma") }
+        at = std.json.skip_ws(text, at + 1)
+    }
+    let .Some(op) = op else { fail bad(at, "an opcode") }
+    Envelope { op, seq, kind: EventKind.from_name(name), name, data }
+}
+
+/// Reads `d` as `T`.
+pub fn Envelope.decode<T: std.Json>(env: Envelope) -> T fails { std.json.Bad } {
+    let at: u64 = 0
+    let value: T = std.Json.from_json_at(env.data, mut at, 1)?
+    after_value(env.data, at)?
+    value
+}
+
+/// `d` as it came, checked to be one JSON value.
+pub fn Envelope.raw(env: Envelope) -> discord.RawJson fails { std.json.Bad } {
+    let at: u64 = 0
+    let text = std.json.raw_value_at(env.data, mut at, 1)?
+    after_value(env.data, at)?
+    discord.RawJson { text }
+}
+
+/// The ID of the guild the event is about, or else of its channel. `.None` if it has neither, or isn't valid JSON.
+pub fn Envelope.place(env: Envelope) -> Option<u64> {
+    // These are about a guild that is the event's own object.
+    let own = env.kind == .GuildCreate || env.kind == .GuildUpdate || env.kind == .GuildDelete
+    find_place(env.data, if own { "id" } else { "guild_id" }) ?? .None
+}
+
+priv fn find_place(data: [u8], guild_key: str) -> Option<u64> fails { std.json.Bad } {
+    let channel: Option<u64> = .None
+    let at = std.json.skip_ws(data, 0)
+    if at >= data.len() || data[at] != '{' { return .None }
+    loop {
+        at = std.json.skip_ws(data, at + 1)
+        if at >= data.len() || data[at] != '"' { return channel }
+        let start = at + 1
+        std.json.skip_value_at(data, mut at, 2)?
+        let key = data[start..at - 1]
+        at = std.json.skip_ws(data, at)
+        if at >= data.len() || data[at] != ':' { return channel }
+        at = std.json.skip_ws(data, at + 1)
+        if std.bytes.eq(key, guild_key) || std.bytes.eq(key, "channel_id") {
+            let id: Option<discord.Snowflake> = std.Json.from_json_at(data, mut at, 2)?
+            if id is .Some(id) {
+                if std.bytes.eq(key, guild_key) { return .Some(id.value) }
+                channel = .Some(id.value)
+            }
+        } else {
+            std.json.skip_value_at(data, mut at, 2)?
+        }
+        at = std.json.skip_ws(data, at)
+        if at >= data.len() || data[at] != ',' { return channel }
+    }
+}
+
+@derive(std.Copy, std.Eq)
+priv enum Key { Op, S, T, D, Other }
+
+priv fn read_key(text: [u8], mut at: u64) -> Key fails { std.json.Bad } {
+    let start = at + 1
+    std.json.skip_value_at(text, mut at, 1)?
+    let raw = text[start..at - 1]
+    if std.json.key_eq(raw, "op") {
+        .Op
+    } else if std.json.key_eq(raw, "s") {
+        .S
+    } else if std.json.key_eq(raw, "t") {
+        .T
+    } else if std.json.key_eq(raw, "d") {
+        .D
+    } else {
+        .Other
+    }
+}
+
+priv fn ends_with_brace(text: [u8]) -> bool {
+    let end = text.len()
+    while end > 0 && (text[end - 1] == ' ' || text[end - 1] == '\n' || text[end - 1] == '\r' || text[end - 1] == '\t') {
+        end -= 1
+    }
+    end > 0 && text[end - 1] == '}'
+}
+
+/// `d` is inside the message's object, so a comma or a closing brace must follow it.
+priv fn after_value(data: [u8], end: u64) fails { std.json.Bad } {
+    let at = std.json.skip_ws(data, end)
+    if at >= data.len() || (data[at] != ',' && data[at] != '}') { fail bad(at, "the end of d") }
+}
+
+priv fn bad(at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at, field: .None, expected: expected.clone(), found: .Other }
+}

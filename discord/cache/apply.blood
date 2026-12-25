@@ -1,0 +1,160 @@
+namespace discord.cache
+
+/// Brings the store up to date with one event.
+priv fn apply(store: Store, config: Config, event: discord.Event) {
+    match event {
+        .Ready(e) => forget_left_guilds(store, e),
+        .GuildCreate(e) => if e.unavailable {
+            change(store, e.guild.id) { mut g => g.guild.available = false }
+        } else {
+            add_guild(store, config, e)
+        },
+        .GuildUpdate(e) => change(store, e.id) { mut g =>
+            g.guild = guild_of(e, g.guild.member_count)
+            if config.roles { g.roles = [role_of(r) for r in e.roles] }
+            if config.emojis { g.emojis = [emoji_of(x) for x in e.emojis] }
+        },
+        .GuildDelete(e) => if e.unavailable {
+            change(store, e.id) { mut g => g.guild.available = false }
+        } else {
+            drop_guild(store, e.id)
+        },
+        .ChannelCreate(e) | .ChannelUpdate(e) => if config.channels && channel_guild(e) is .Some(guild) && channel_of(e) is .Some(channel) {
+            change(store, guild) { mut g => g.channels.insert(channel.id, channel.clone()) }
+        },
+        .ChannelDelete(e) => if channel_guild(e) is .Some(guild) && channel_of(e) is .Some(channel) {
+            change(store, guild) { mut g =>
+                let _ = g.channels.remove(channel.id)
+                drop_threads(mut g) { t => t.parent_id == .Some(channel.id) }
+            }
+        },
+        .ThreadCreate(e) => keep_thread(store, config, e.thread),
+        .ThreadUpdate(e) => keep_thread(store, config, e),
+        .ThreadDelete(e) => change(store, e.guild_id) { mut g => let _ = g.channels.remove(e.id) },
+        .ThreadListSync(e) => if config.channels {
+            change(store, e.guild_id) { mut g =>
+                drop_threads(mut g) { t =>
+                    if e.channel_ids is .Some(synced) { synced.contains(t.parent_id ?? t.id) } else { true }
+                }
+                for t in e.threads { g.channels.insert(t.id, thread_of(t)) }
+            }
+        },
+        .GuildRoleCreate(e) | .GuildRoleUpdate(e) => if config.roles {
+            change(store, e.guild_id) { mut g =>
+                g.roles.retain { r => r.id != e.role.id }
+                g.roles.push(role_of(e.role))
+            }
+        },
+        .GuildRoleDelete(e) => change(store, e.guild_id) { mut g => g.roles.retain { r => r.id != e.role_id } },
+        .GuildEmojisUpdate(e) => if config.emojis {
+            change(store, e.guild_id) { mut g => g.emojis = [emoji_of(x) for x in e.emojis] }
+        },
+        .GuildMemberAdd(e) => {
+            change(store, e.guild_id) { mut g => g.guild.member_count += 1 }
+            keep_members(store, config, e.guild_id, [e.member.clone()])
+        },
+        .GuildMemberUpdate(e) => update_member(store, config, e),
+        .GuildMemberRemove(e) => {
+            let known = false
+            change(store, e.guild_id) { mut g =>
+                g.guild.member_count -= 1
+                known = g.members.remove(e.user.id).is_some()
+                let _ = g.voice_states.remove(e.user.id)
+            }
+            if known && config.users { release_users(store, [e.user.id]) }
+        },
+        .GuildMembersChunk(e) => keep_members(store, config, e.guild_id, e.members),
+        .VoiceStateUpdate(e) => if e.guild_id is .Some(guild) {
+            if config.voice_states { change(store, guild) { mut g => keep_voice_state(mut g, e) } }
+            if e.member is .Some(member) { keep_members(store, config, guild, [member.clone()]) }
+        },
+        .UserUpdate(e) => if config.users { keep_user(store, e, false) },
+        _ => (),
+    }
+}
+
+/// A new session names all of the shard's guilds. One that isn't there was left while the shard was away.
+priv fn forget_left_guilds(store: Store, e: discord.Ready) {
+    let (shard, count): (u64, u64) = if e.shard.len() == 2 { (e.shard[0], std.num.max(e.shard[1], 1)) } else { (0, 1) }
+    let present: Set<discord.Snowflake> = Set.new()
+    for g in e.guilds { let _ = present.insert(g.id) }
+    for id in all_guild_ids(store) { if id.shard(count) == shard && !present.contains(id) { drop_guild(store, id) } }
+}
+
+/// Replaces the guild as a whole: after an outage nobody told what changed meanwhile.
+priv fn add_guild(store: Store, config: Config, e: discord.GuildCreate) {
+    let id = e.guild.id
+    drop_guild(store, id)
+    let entry = GuildEntry { guild: guild_of(e.guild, e.member_count) }
+    if config.channels {
+        for c in e.channels { if channel_of(c) is .Some(channel) { entry.channels.insert(channel.id, channel.clone()) } }
+        for t in e.threads { entry.channels.insert(t.id, thread_of(t)) }
+    }
+    if config.roles { entry.roles = [role_of(r) for r in e.guild.roles] }
+    if config.emojis { entry.emojis = [emoji_of(x) for x in e.guild.emojis] }
+    if config.voice_states { for v in e.voice_states { keep_voice_state(mut entry, v) } }
+    store.guilds[stripe(id)].with { mut guilds => guilds.insert(id, move entry) }
+    keep_members(store, config, id, e.members)
+}
+
+priv fn channel_guild(channel: discord.Channel) -> Option<discord.Snowflake> {
+    match channel {
+        .GuildChannel(c) => .Some(c.guild_id),
+        .Thread(t) => .Some(t.guild_id),
+        .PrivateChannel(_) | .PrivateGroupChannel(_) | .Unknown(_) => .None,
+    }
+}
+
+/// Only active threads are kept, since a guild may have any number of archived ones.
+priv fn keep_thread(store: Store, config: Config, t: discord.Thread) {
+    if !config.channels { return }
+    change(store, t.guild_id) { mut g =>
+        if t.thread_metadata.archived { let _ = g.channels.remove(t.id) } else { g.channels.insert(t.id, thread_of(t)) }
+    }
+}
+
+priv fn drop_threads(mut g: GuildEntry, gone: (Channel) -> bool from { gone }) {
+    for id in [c.id for c in g.channels.values_view() if c.is_thread && gone(c)] { let _ = g.channels.remove(id) }
+}
+
+priv fn keep_voice_state(mut g: GuildEntry, v: discord.VoiceState) {
+    let .Some(channel_id) = v.channel_id else {
+        let _ = g.voice_states.remove(v.user_id)
+        return
+    }
+    g.voice_states.insert(v.user_id, VoiceState {
+        user_id: v.user_id,
+        channel_id,
+        session_id: v.session_id.clone(),
+        deaf: v.deaf,
+        mute: v.mute,
+        self_deaf: v.self_deaf,
+        self_mute: v.self_mute,
+        self_stream: v.self_stream ?? false,
+        self_video: v.self_video,
+        suppress: v.suppress,
+    })
+}
+
+priv fn update_member(store: Store, config: Config, e: discord.GuildMemberUpdate) {
+    if !config.members { return }
+    let new: Option<bool> = .None
+    change(store, e.guild_id) { mut g =>
+        let old = g.members.lookup(e.user.id)
+        new = .Some(old.is_none())
+        g.members.insert(e.user.id, Member {
+            user_id: e.user.id,
+            nick: e.nick.clone(),
+            avatar: e.avatar.clone(),
+            roles: e.roles.clone(),
+            joined_at: e.joined_at,
+            premium_since: e.premium_since,
+            timed_out_until: e.communication_disabled_until,
+            pending: e.pending,
+            // The update leaves these out when it isn't about them.
+            deaf: e.deaf ?? if old is .Some(m) { m.deaf } else { false },
+            mute: e.mute ?? if old is .Some(m) { m.mute } else { false },
+        })
+    }
+    if config.users && new is .Some(joined) { keep_user(store, e.user, joined) }
+}
