@@ -61,7 +61,7 @@ fn replay(name: str) needs { std.sys.Fs, std.sys.Stdio }
     let steps: Vec<Step> = std.json.decode(std.sys.Fs.read_text("discord/voice/testdata/davey-$name.json")?)?
     provide { SeededRandom } {
         let session = new_session(test_server(), .{})?
-        session.link = .Up
+        link_up(mut session)
         for i in 0..steps.len() {
             let step = steps[i]
             let now = (i + 1) * 100

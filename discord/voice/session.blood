@@ -157,12 +157,11 @@ priv struct Session {
     is_acknowledged: bool = true,
     ssrc: u32 = 0,
     mode: Mode = .XChaCha20Poly1305,
-    /// This client's outside address, until Select Protocol carries it. That goes out once a session.
-    address: Option<(str, u16)> = .None,
     transport: Option<Transport> = .None,
     keepalive_at: u64 = std.u64.MAX,
     keepalives: u64 = 0,
     speakers: Vec<Speaker> = [],
+    outbox: Outbox = Outbox {},
     is_speaking: bool = false,
     /// Whether the gateway has heard from this client that it talks. It ends the session of a client
     /// that sends audio without.
@@ -185,6 +184,7 @@ priv fn gateway_url(session: Session) -> str { "wss://${session.server.endpoint}
 priv fn socket_opened(mut session: Session, now: u64, mut out: Vec<Action>) {
     session.link = .Opening
     session.setup_by = now + SETUP_MS
+    session.is_acknowledged = true
     let server = session.server
     if session.is_known {
         out.push(text(OP_RESUME, Resume {
@@ -218,6 +218,7 @@ priv fn socket_lost(mut session: Session, move cause: LostCause, now: u64, mut o
     if reason is .Some(reason) { return close_session(mut session, reason, mut out) }
     if session.link is .Up { out.push(.Emit(.Reconnecting)) }
     session.link = .Down
+    connection_lost(mut session.outbox)
     session.heartbeat_at = std.u64.MAX
     // At once, then after 1, 2, 4 and 8 seconds.
     let wait = if session.attempts == 0 { 0 } else { 500 << session.attempts }
@@ -257,7 +258,7 @@ priv fn receive_binary(mut session: Session, message: [u8], now: u64, mut out: V
     if session.link is .Closed || message.len < 3 { return }
     session.sequence = std.bytes.load_u16_be(message, 0).to_i64()
     let op = message[2]
-    try { receive_dave(mut session.dave, op, message[3..message.len], now, mut out)? } catch {
+    try { receive_dave(mut session.dave, op, message[3..message.len], now, mut session.outbox, mut out)? } catch {
         error => refuse(mut session, op, error, mut out),
     }
     if session.dave.failure is .Some(reason) { close_session(mut session, reason.clone(), mut out) }
@@ -276,9 +277,7 @@ priv fn handle_text(mut session: Session, message: str, now: u64, mut op: u8, mu
     // Resumed is the one message without data.
     if code == 9 {
         link_up(mut session)
-        select_protocol(mut session, mut out)
-        // What was said while the connection was down, or just before it broke, went nowhere.
-        if session.is_introduced || session.is_speaking { tell_speaking(mut session, mut out) }
+        if has_lost(session.outbox) && session.is_acknowledged { send_heartbeat(mut session, now, mut out) }
         return
     }
     let .Some(data) = root.opt_field("d")? else { return }
@@ -296,7 +295,11 @@ priv fn handle_text(mut session: Session, message: str, now: u64, mut op: u8, mu
             set_speaker(mut session, speaking.ssrc, speaking.user_id)
             out.push(.Emit(.Speaking { user: speaking.user_id, is_speaking: speaking.speaking != 0 }))
         }
-        6 => session.is_acknowledged = true,
+        6 => {
+            session.is_acknowledged = true
+            heartbeat_answered(mut session.outbox, mut out)
+            if session.link is .Up && session.is_speaking { session.is_introduced = true }
+        }
         11 => for user in data.decode<ClientsConnect>()?.user_ids {
             add_user(mut session.dave, user.value)
             out.push(.Emit(.UserJoined { user }))
@@ -309,10 +312,10 @@ priv fn handle_text(mut session: Session, message: str, now: u64, mut op: u8, mu
         }
         21 => {
             let next = data.decode<PrepareTransition>()?
-            prepare(mut session.dave, next.transition_id, next.protocol_version, now, mut out)?
+            prepare(mut session.dave, next.transition_id, next.protocol_version, now, mut session.outbox, mut out)?
         }
-        22 => execute(mut session.dave, data.decode<TransitionId>()?.transition_id, now, mut out),
-        24 => prepare_epoch(mut session.dave, data.decode<PrepareEpoch>()?.epoch, mut out)?,
+        22 => execute(mut session.dave, data.decode<TransitionId>()?.transition_id, now, mut session.outbox, mut out),
+        24 => prepare_epoch(mut session.dave, data.decode<PrepareEpoch>()?.epoch, mut session.outbox, mut out)?,
         _ => (),
     }
 }
@@ -320,6 +323,7 @@ priv fn handle_text(mut session: Session, message: str, now: u64, mut op: u8, mu
 priv fn link_up(mut session: Session) {
     session.link = .Up
     session.is_known = true
+    session.outbox.is_open = true
 }
 
 /// The gateway knows this client and names the voice server.
@@ -333,18 +337,8 @@ priv fn receive_ready(mut session: Session, ready: Ready, mut out: Vec<Action>) 
 
 /// The voice server told this client its outside address.
 priv fn discovered(mut session: Session, address: str, port: u16, mut out: Vec<Action>) {
-    session.address = .Some((address.clone(), port))
-    select_protocol(mut session, mut out)
-}
-
-priv fn select_protocol(mut session: Session, mut out: Vec<Action>) {
-    if !(session.link is .Up) { return }
-    match move std.mem.replace(mut session.address, .None) {
-        .Some((address, port)) => out.push(text(OP_SELECT_PROTOCOL, SelectProtocol {
-            protocol: "udp", data: ProtocolData { address, port, mode: mode_name(session.mode) },
-        })),
-        .None => (),
-    }
+    let data = ProtocolData { address: address.clone(), port, mode: mode_name(session.mode) }
+    post(mut session.outbox, .Protocol, text(OP_SELECT_PROTOCOL, SelectProtocol { protocol: "udp", data }), mut out)
 }
 
 priv fn receive_description(mut session: Session, move description: SessionDescription, now: u64, mut out: Vec<Action>)
@@ -359,8 +353,9 @@ priv fn receive_description(mut session: Session, move description: SessionDescr
     std.mem.volatile_zero(mut key)
     description.secret_key.zeroize()
     session.keepalive_at = now
+    settle(mut session.outbox, .Protocol)
     out.push(.Emit(.Connected))
-    start_dave(mut session.dave, description.dave_protocol_version, mut out)?
+    start_dave(mut session.dave, description.dave_protocol_version, mut session.outbox, mut out)?
 }
 
 priv fn set_speaker(mut session: Session, ssrc: u32, user: discord.Snowflake) {
@@ -389,10 +384,15 @@ priv fn tick(mut session: Session, now: u64, mut out: Vec<Action>) {
         // The last heartbeat went unanswered, so the connection is dead even if it looks open.
         return socket_lost(mut session, .NoHeartbeatAck, now, mut out)
     }
-    session.is_acknowledged = false
     // Between changes of the group, only this clears out the keys that ran out.
     drop_openers(mut session.dave, now)
     session.heartbeat_at = now + session.heartbeat_ms
+    send_heartbeat(mut session, now, mut out)
+}
+
+priv fn send_heartbeat(mut session: Session, now: u64, mut out: Vec<Action>) {
+    session.is_acknowledged = false
+    heartbeat_sent(mut session.outbox)
     out.push(text(OP_HEARTBEAT, Heartbeat { t: now, seq_ack: session.sequence }))
 }
 
@@ -400,13 +400,9 @@ priv fn tick(mut session: Session, now: u64, mut out: Vec<Action>) {
 priv fn set_speaking(mut session: Session, is_speaking: bool, mut out: Vec<Action>) {
     if session.is_speaking == is_speaking { return }
     session.is_speaking = is_speaking
-    if session.link is .Up { tell_speaking(mut session, mut out) }
-}
-
-priv fn tell_speaking(mut session: Session, mut out: Vec<Action>) {
-    session.is_introduced = true
-    let speaking: u8 = if session.is_speaking { 1 } else { 0 }
-    out.push(text(OP_SPEAKING, SetSpeaking { speaking, delay: 0, ssrc: session.ssrc }))
+    if session.link is .Up { session.is_introduced = true }
+    let speaking: u8 = if is_speaking { 1 } else { 0 }
+    post(mut session.outbox, .Speaking, text(OP_SPEAKING, SetSpeaking { speaking, delay: 0, ssrc: session.ssrc }), mut out)
 }
 
 /// Whether audio sent now would arrive, encrypted as the call demands. It flows on while the

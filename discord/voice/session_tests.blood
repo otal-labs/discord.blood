@@ -1,6 +1,8 @@
 namespace discord.voice
 
 const HELLO: str = r#"{"op":8,"d":{"heartbeat_interval":1000.5,"v":8}}"#
+const RESUMED: str = r#"{"op":9,"d":null}"#
+const ANSWERED: str = r#"{"op":6,"d":{"t":0}}"#
 const READY: str = r#"{"op":2,"d":{"ssrc":42,"ip":"192.0.2.1","port":5000,"modes":["aead_xchacha20_poly1305_rtpsize","new","aead_aes256_gcm_rtpsize"],"experiments":[]}}"#
 
 fn description(dave: u16) -> str {
@@ -72,17 +74,17 @@ test "heartbeats acknowledge the last numbered message, and silence means the co
     }
 }
 
-test "a dropped connection resumes and never selects the protocol twice" {
+test "a dropped connection resumes the session where it was" {
     provide { SeededRandom } {
-        let session = selected()?
+        let session = in_call()?.session
         let out: Vec<Action> = []
         socket_lost(mut session, .Dropped { code: .Some(4015) }, 100, mut out)
         out.clear()
         socket_opened(mut session, 0, mut out)
         assert visible(out) == [
-            r#"{"op":7,"d":{"server_id":"500","session_id":"session","token":"secret-token","seq_ack":-1}}"#,
+            r#"{"op":7,"d":{"server_id":"500","session_id":"session","token":"secret-token","seq_ack":1}}"#,
         ]
-        assert told(mut session, r#"{"op":9,"d":null}"#, 200).is_empty()
+        assert told(mut session, RESUMED, 200).is_empty()
         assert session.link is .Up
     }
 }
@@ -98,7 +100,8 @@ test "an address found while the connection is down is sent once it is back" {
         discovered(mut session, "203.0.113.9", 6000, mut out)
         assert out.is_empty()
         socket_opened(mut session, 0, mut out)
-        assert told(mut session, r#"{"op":9,"d":null}"#, 200).len() == 1
+        let _ = told(mut session, RESUMED, 200)
+        assert visible(told(mut session, ANSWERED, 210))[0].starts_with("{\"op\":1,")
     }
 }
 
@@ -343,6 +346,107 @@ test "the same external sender again keeps the group whose commit is out, and an
     }
 }
 
+/// Brings the connection back, and returns what a session sends once the gateway has caught up. Until
+/// then it only asks, with a heartbeat, whether it has.
+fn sent_again(mut session: Session, now: u64) -> Vec<Action> needs { std.sys.Random } {
+    let out: Vec<Action> = []
+    socket_opened(mut session, now, mut out)
+    let resumed = visible(told(mut session, RESUMED, now))
+    assert resumed.len() == 1 && resumed[0].starts_with("{\"op\":3,")
+    told(mut session, ANSWERED, now)
+}
+
+fn drop_connection(mut session: Session, now: u64) {
+    let out: Vec<Action> = []
+    socket_lost(mut session, .Dropped { code: .None }, now, mut out)
+}
+
+/// Sessions that have just sent something, each with what it was.
+fn with_messages_out() -> Vec<(Session, Vec<str>)> needs { std.sys.Random } fails { mls.Error } {
+    let cases: Vec<(Session, Vec<str>)> = []
+    // The protocol.
+    let session = new_session(test_server(), .{})?
+    let out: Vec<Action> = []
+    socket_opened(mut session, 0, mut out)
+    for message in [HELLO, READY] { let _ = told(mut session, message, 0) }
+    out.clear()
+    discovered(mut session, "203.0.113.9", 6000, mut out)
+    cases.push((session, visible(out)))
+    // A key package.
+    let session = selected()?
+    let started = visible(told(mut session, description(1), 0))
+    cases.push((session, started))
+    // That it talks.
+    let call = in_call()?
+    out.clear()
+    set_speaking(mut call.session, true, mut out)
+    cases.push((call.session, visible(out)))
+    // A commit, and then that a transition is ready.
+    let call = in_call()?
+    propose_user(mut call, 3000, 1, 0)?
+    let commit = hex(call.session.dave.commits[0].message)
+    let welcome = hex(call.session.dave.commits[0].welcome ?? [])
+    cases.push((call.session, ["1c$commit$welcome"]))
+    let call = in_call()?
+    propose_user(mut call, 3000, 1, 0)?
+    let ready = visible(announce_commit(mut call, 6, 0))
+    cases.push((call.session, ready))
+    // A refusal, with a new key package.
+    let call = in_call()?
+    let refused = visible(says(mut call, 30, [0, 9, 1, 2, 3], 0))
+    assert refused.len() == 2
+    cases.push((call.session, refused))
+    cases
+}
+
+test "whatever a dropped connection lost is sent again, once" {
+    provide { SeededRandom } {
+        for (session, sent) in move with_messages_out()? {
+            assert !sent.is_empty()
+            drop_connection(mut session, 0)
+            // This one breaks before the gateway has answered, so nothing has been sent on it.
+            let out: Vec<Action> = []
+            socket_opened(mut session, 10, mut out)
+            let _ = told(mut session, RESUMED, 10)
+            drop_connection(mut session, 20)
+            assert visible(sent_again(mut session, 30)) == sent
+            // The answer to the next heartbeat says that it has arrived.
+            out.clear()
+            send_heartbeat(mut session, 40, mut out)
+            assert told(mut session, ANSWERED, 50).is_empty()
+            drop_connection(mut session, 60)
+            socket_opened(mut session, 70, mut out)
+            assert told(mut session, RESUMED, 70).is_empty()
+        }
+    }
+}
+
+test "what the gateway sends again settles what it answers" {
+    provide { SeededRandom } {
+        // Selecting the protocol twice would end the session.
+        let session = selected()?
+        drop_connection(mut session, 0)
+        let out: Vec<Action> = []
+        socket_opened(mut session, 10, mut out)
+        let _ = told(mut session, RESUMED, 10)
+        let started = told(mut session, description(1), 10)
+        assert started[0] == .Emit(.Connected)
+        assert told(mut session, ANSWERED, 20).is_empty()
+
+        // So would a commit for an epoch that is over, and a transition that has run needs no ready.
+        let call = in_call()?
+        propose_user(mut call, 3000, 1, 0)?
+        drop_connection(mut call.session, 0)
+        socket_opened(mut call.session, 10, mut out)
+        let _ = told(mut call.session, RESUMED, 10)
+        let _ = announce_commit(mut call, 6, 10)
+        let _ = told(mut call.session, r#"{"op":22,"d":{"transition_id":6}}"#, 10)
+        assert told(mut call.session, ANSWERED, 20).is_empty()
+        // Nothing of this made a second set of keys for an epoch.
+        assert call.session.dave.sealers.len() == 1 && call.session.dave.entered == 2
+    }
+}
+
 test "what a client says about talking reaches the gateway across a reconnect" {
     provide { SeededRandom } {
         let call = in_call()?
@@ -354,14 +458,13 @@ test "what a client says about talking reaches the gateway across a reconnect" {
         set_speaking(mut call.session, true, mut out)
         assert out.is_empty()
         let speaking = r#"{"op":5,"d":{"speaking":1,"delay":0,"ssrc":42}}"#
-        assert visible(told(mut call.session, r#"{"op":9,"d":null}"#, 10)) == [speaking]
+        assert visible(sent_again(mut call.session, 10)) == [speaking]
         assert can_send(call.session)
         // Once it said so, audio goes on while the connection is down, and so does its end.
         socket_lost(mut call.session, .Dropped { code: .None }, 20, mut out)
         assert can_send(call.session)
         set_speaking(mut call.session, false, mut out)
-        let resumed = visible(told(mut call.session, r#"{"op":9,"d":null}"#, 30))
-        assert resumed == [r#"{"op":5,"d":{"speaking":0,"delay":0,"ssrc":42}}"#]
+        assert visible(sent_again(mut call.session, 30)) == [r#"{"op":5,"d":{"speaking":0,"delay":0,"ssrc":42}}"#]
     }
 }
 
@@ -399,7 +502,7 @@ fn outlast(mut session: Session, from: u64, replies: Vec<str>) -> (Vec<u64>, Opt
 
 test "a gateway that falls silent at any step of the setup ends the call instead of holding it" {
     provide { SeededRandom } {
-        let resumed = r#"{"op":9,"d":null}"#
+        let resumed = RESUMED
         let setups: Vec<(bool, Vec<str>)> = [
             // Not a word, only Hello, no Ready, no session description, no Resumed, and no Hello.
             (false, []), (false, [HELLO]), (false, [HELLO, READY]), (true, [HELLO]), (true, [resumed]),
@@ -425,7 +528,7 @@ test "a server that resumes and crashes again is tried less and less, until a ca
             socket_lost(mut session, .Dropped { code: .Some(4015) }, now, mut out)
             for action in out { if action is .Reconnect { at } { pauses.push(at - now); now = at } }
             socket_opened(mut session, now, mut out)
-            for reply in [HELLO, r#"{"op":9,"d":null}"#] { let _ = told(mut session, reply, now) }
+            for reply in [HELLO, RESUMED] { let _ = told(mut session, reply, now) }
             now += works_ms
         }
         assert pauses == [0, 1_000, 2_000, 4_000, 0]

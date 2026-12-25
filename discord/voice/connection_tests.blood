@@ -64,8 +64,7 @@ fn connected_call(port: u16) -> Connection needs { Host } fails { JoinError, dis
         }
     }
     replace_socket(mut call, .Some(socket))
-    call.session.link = .Up
-    call.session.is_known = true
+    link_up(mut call.session)
     call
 }
 
