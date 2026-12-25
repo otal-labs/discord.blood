@@ -1,0 +1,175 @@
+namespace discord.voice
+
+// Voice packets: RTP (RFC 3550) under the encryption between a client and Discord's servers.
+
+priv const RTP_HEADER: u64 = 12
+priv const OPUS_PAYLOAD: u8 = 0x78
+priv const TRANSPORT_TAG: u64 = 16
+/// The counter each packet ends with, which is its nonce.
+priv const NONCE_SUFFIX: u64 = 4
+
+/// How packets are encrypted between this client and Discord.
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Mode { Aes256Gcm, XChaCha20Poly1305 }
+
+priv fn mode_name(mode: Mode) -> str {
+    match mode {
+        .Aes256Gcm => "aead_aes256_gcm_rtpsize",
+        .XChaCha20Poly1305 => "aead_xchacha20_poly1305_rtpsize",
+    }
+}
+
+/// The best mode the server offers: AES where its hardware has it.
+priv fn choose_mode(offered: Vec<str>) -> Option<Mode> {
+    for mode in [Mode.Aes256Gcm, Mode.XChaCha20Poly1305] {
+        if offered.contains(mode_name(mode)) { return .Some(mode) }
+    }
+    .None
+}
+
+priv enum Cipher { Aes(std.crypto.AesGcmKey), XChaCha([u8; 32]) }
+
+priv struct Transport {
+    cipher: Cipher,
+    ssrc: u32,
+    sequence: u16 = 0,
+    timestamp: u32 = 0,
+    /// Packets sent. It must never repeat under one key.
+    count: u64 = 0,
+}
+
+priv fn new_transport(mode: Mode, key: [u8; 32], ssrc: u32) -> Transport fails { std.crypto.AeadError } {
+    let cipher = match mode {
+        .Aes256Gcm => Cipher.Aes(std.crypto.AesGcmKey.new(key)?),
+        .XChaCha20Poly1305 => Cipher.XChaCha(key),
+    }
+    Transport { cipher, ssrc }
+}
+
+/// The first 32 bytes of XChaCha20's key schedule (draft-irtf-cfrg-xchacha §2.2). ChaCha20's block
+/// adds its input back in at the end and HChaCha20 doesn't, so take it away again.
+@overflow(wrap)
+priv fn hchacha20(key: [u8; 32], nonce: [u8; 16]) -> [u8; 32] {
+    let rest: [u8; 12] = [0; 12]
+    let _ = std.slice.copy_bytes(mut rest, nonce[4..16])
+    let block: [u8; 64] = [0; 64]
+    std.crypto.chacha20_block(key, std.bytes.load_u32_le(nonce, 0), rest, mut block)
+    let sigma: [u32; 4] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+    let out: [u8; 32] = [0; 32]
+    for i in 0..4 {
+        let first = std.bytes.load_u32_le(block, i * 4) - sigma[i]
+        let last = std.bytes.load_u32_le(block, 48 + i * 4) - std.bytes.load_u32_le(nonce, i * 4)
+        std.bytes.store_u32_le_slice(mut out, i * 4, first)
+        std.bytes.store_u32_le_slice(mut out, 16 + i * 4, last)
+    }
+    out
+}
+
+/// The key and nonce for one packet. The counter is the first four of 24 bytes and the rest are zero,
+/// so none of it reaches the inner nonce.
+priv fn xchacha_key(key: [u8; 32], suffix: [u8]) -> [u8; 32] {
+    let nonce: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_bytes(mut nonce, suffix)
+    hchacha20(key, nonce)
+}
+
+/// Appends one packet that carries `payload`, which lasts `samples` at 48 kHz. Returns false once
+/// the counter has run out, after two and a half years of audio.
+priv fn seal_packet(mut transport: Transport, payload: [u8], samples: u32, mut out: std.bytes.Bytes) -> bool
+    fails { std.crypto.AeadError } {
+    if transport.count > 0xffff_ffff { return false }
+    let start = out.len()
+    out.push_byte(0x80)
+    out.push_byte(OPUS_PAYLOAD)
+    out.push_u16_be(transport.sequence)
+    out.push_u32_be(transport.timestamp)
+    out.push_u32_be(transport.ssrc)
+    let header: [u8; 12] = [0; 12]
+    let _ = std.slice.copy_bytes(mut header, out.view_of()[start..start + RTP_HEADER])
+    let suffix: [u8; 4] = [0; 4]
+    std.bytes.store_u32_be_slice(mut suffix, 0, transport.count.to_u32())
+    match transport.cipher {
+        .Aes(key) => {
+            let nonce: [u8; 12] = [0; 12]
+            let _ = std.slice.copy_bytes(mut nonce, suffix)
+            key.seal(nonce, header, payload, mut out)?
+        }
+        .XChaCha(key) => std.crypto.chacha20_poly1305_seal(xchacha_key(key, suffix), [0; 12], header, payload, mut out) catch {
+            std.crypto.AeadSealError.InputTooLong => fail std.crypto.AeadError.InputTooLong
+        },
+    }
+    out.push_bytes(suffix)
+    transport.count += 1
+    transport.sequence = transport.sequence.wrapping_add(1)
+    transport.timestamp = transport.timestamp.wrapping_add(samples)
+    true
+}
+
+/// What a received packet's header says.
+@derive(std.Copy, std.Eq, std.Show)
+priv struct PacketHeader { ssrc: u32, sequence: u16, timestamp: u32 }
+
+/// Puts the payload of a received packet in `out`, or returns `.None` if it isn't an authentic Opus
+/// packet.
+priv fn open_packet(transport: Transport, packet: [u8], mut out: std.bytes.Bytes) -> Option<PacketHeader> {
+    out.clear()
+    if packet.len < RTP_HEADER + TRANSPORT_TAG + NONCE_SUFFIX { return .None }
+    if packet[0] >> 6 != 2 || packet[1] & 0x7f != OPUS_PAYLOAD { return .None }
+    let has_extension = packet[0] & 0x10 != 0
+    // Everything up to and including an extension's own four-byte header stays unencrypted.
+    let clear = RTP_HEADER + (packet[0] & 0x0f).to_u64() * 4 + if has_extension { 4 } else { 0 }
+    let end = packet.len - NONCE_SUFFIX
+    if clear + TRANSPORT_TAG > end { return .None }
+    let header = packet[0..clear]
+    let sealed = packet[clear..end]
+    let suffix = packet[end..packet.len]
+    try {
+        match transport.cipher {
+            .Aes(key) => {
+                let nonce: [u8; 12] = [0; 12]
+                let _ = std.slice.copy_bytes(mut nonce, suffix)
+                key.open(nonce, header, sealed, mut out)?
+            }
+            .XChaCha(key) => std.crypto.chacha20_poly1305_open(xchacha_key(key, suffix), [0; 12], header, sealed, mut out)?,
+        }
+    } catch {
+        _ => return .None,
+    }
+    if packet[0] & 0x20 != 0 {
+        // The last byte counts the padding, itself included.
+        let padding = if out.is_empty() { 0 } else { out.view_of()[out.len() - 1].to_u64() }
+        if padding == 0 || padding > out.len() { return .None }
+        out.truncate(out.len() - padding)
+    }
+    if has_extension {
+        let extension = std.bytes.load_u16_be(packet, clear - 2).to_u64() * 4
+        if extension > out.len() { return .None }
+        out.consume(extension)
+    }
+    .Some(PacketHeader {
+        ssrc: std.bytes.load_u32_be(packet, 8),
+        sequence: std.bytes.load_u16_be(packet, 2),
+        timestamp: std.bytes.load_u32_be(packet, 4),
+    })
+}
+
+/// Asks the server which address and port this client's packets come from.
+priv fn discovery_request(ssrc: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.zeroed(74)
+    out.put_u16_be(0, 1)
+    out.put_u16_be(2, 70)
+    out.put_u32_be(4, ssrc)
+    out.into_vec()
+}
+
+priv fn read_discovery(packet: [u8], ssrc: u32) -> Option<(str, u16)> {
+    if packet.len != 74 || std.bytes.load_u16_be(packet, 0) != 2 || std.bytes.load_u16_be(packet, 2) != 70 { return .None }
+    if std.bytes.load_u32_be(packet, 4) != ssrc { return .None }
+    let end = std.bytes.find_byte(packet, 8, 72, 0)
+    let address = packet[8..end]
+    if address.len == 0 { return .None }
+    // Only what an IPv4 or IPv6 address is written with: this goes back to the gateway.
+    for byte in address { if std.enc.hex_nibble(byte) is .None && byte != '.' && byte != ':' { return .None } }
+    let text = std.text.from_utf8_slice(address) catch { std.Malformed { .. } => return .None }
+    .Some((text, std.bytes.load_u16_be(packet, 72)))
+}

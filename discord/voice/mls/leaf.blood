@@ -164,14 +164,9 @@ pub fn KeyPackage.new(signer: KeyPair, identity: [u8]) -> (KeyPackage, KeyPackag
     (KeyPackage { raw: out.into_vec(), init_key: init.public, leaf }, KeyPackageSecrets { init, leaf: own })
 }
 
-/// The key package as an MLSMessage, the form Discord's voice gateway takes.
-pub fn KeyPackage.to_message(package: KeyPackage) -> Vec<u8> {
-    let out = std.bytes.Bytes.with_capacity(package.raw.len() + 4)
-    out.push_u16_be(VERSION)
-    out.push_u16_be(5)
-    out.push_bytes(package.raw)
-    out.into_vec()
-}
+/// The encoded key package. DAVE's whitepaper wraps it in an MLSMessage, but Discord's own library
+/// sends it bare.
+pub fn KeyPackage.to_bytes(package: KeyPackage) -> Vec<u8> { package.raw.clone() }
 
 /// Reads a key package and verifies it (RFC 9420 §10.1).
 priv fn read_key_package(data: [u8], mut at: u64) -> KeyPackage fails { Error } {

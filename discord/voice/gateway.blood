@@ -1,0 +1,72 @@
+namespace discord.voice
+
+// The voice gateway's messages. https://docs.discord.com/developers/topics/voice-connections
+
+/// The gateway version this package speaks.
+priv const GATEWAY_VERSION: u8 = 8
+
+priv const OP_IDENTIFY: u8 = 0
+priv const OP_SELECT_PROTOCOL: u8 = 1
+priv const OP_HEARTBEAT: u8 = 3
+priv const OP_SPEAKING: u8 = 5
+priv const OP_RESUME: u8 = 7
+priv const OP_TRANSITION_READY: u8 = 23
+priv const OP_KEY_PACKAGE: u8 = 26
+priv const OP_COMMIT_WELCOME: u8 = 28
+priv const OP_INVALID_COMMIT_WELCOME: u8 = 31
+
+@derive(std.Json) priv struct Outgoing<T> { op: u8, d: T }
+
+@derive(std.Json) priv struct Identify {
+    server_id: discord.Snowflake,
+    user_id: discord.Snowflake,
+    session_id: str,
+    token: str,
+    max_dave_protocol_version: u16,
+}
+
+@derive(std.Json) priv struct Resume { server_id: discord.Snowflake, session_id: str, token: str, seq_ack: i64 }
+
+@derive(std.Json) priv struct Heartbeat { t: u64, seq_ack: i64 }
+
+@derive(std.Json) priv struct SelectProtocol { protocol: str, data: ProtocolData }
+
+@derive(std.Json) priv struct ProtocolData { address: str, port: u16, mode: str }
+
+@derive(std.Json) priv struct SetSpeaking { speaking: u8, delay: u64, ssrc: u32 }
+
+@derive(std.Json) priv struct TransitionId { transition_id: u16 }
+
+@derive(std.Json) priv struct Hello { heartbeat_interval: f64 }
+
+@derive(std.Json) priv struct Ready { ssrc: u32, ip: str, port: u16, modes: Vec<str> }
+
+@derive(std.Json) priv struct SessionDescription {
+    mode: str,
+    secret_key: Vec<u8>,
+    @std.Json(default: true) dave_protocol_version: u16,
+}
+
+@derive(std.Json) priv struct Speaking {
+    user_id: discord.Snowflake,
+    ssrc: u32,
+    @std.Json(default: true) speaking: u8,
+}
+
+@derive(std.Json) priv struct ClientsConnect { user_ids: Vec<discord.Snowflake> }
+
+@derive(std.Json) priv struct ClientDisconnect { user_id: discord.Snowflake }
+
+@derive(std.Json) priv struct PrepareTransition { transition_id: u16, protocol_version: u16 }
+
+@derive(std.Json) priv struct PrepareEpoch { epoch: u64 }
+
+priv fn text<T: std.Json>(op: u8, move d: T) -> Action { .SendText(std.json.encode(Outgoing { op, d })) }
+
+/// Binary messages to the gateway are an opcode and its payload; those from it start with a sequence number.
+priv fn binary(op: u8, payload: [u8]) -> Action {
+    let out: Vec<u8> = Vec.with_capacity(payload.len + 1)
+    out.push(op)
+    out.push_bytes(payload)
+    .SendBinary(out)
+}

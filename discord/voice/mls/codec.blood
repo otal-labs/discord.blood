@@ -58,7 +58,8 @@ priv fn read_len(data: [u8], mut at: u64) -> u64 fails { Error } {
     len
 }
 
-priv fn read_opaque(data: [u8], mut at: u64) -> [u8] from { data } fails { Error } {
+/// Reads an `opaque<V>`: a length, then that many bytes.
+pub fn read_opaque(data: [u8], mut at: u64) -> [u8] from { data } fails { Error } {
     let len = read_len(data, mut at)?
     read_bytes(data, mut at, len)?
 }
