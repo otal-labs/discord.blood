@@ -3,7 +3,7 @@ namespace discord.rest
 /// A small Discord on this machine: five messages per channel in 250 ms, and endpoints that go wrong on purpose.
 priv struct Fake { windows: Map<str, (u64, u64)> = Map.new(), refused: u64 = 0, seen: Vec<Seen> = [], stopped: bool = false }
 
-priv struct Seen { path: str, authorization: str, agent: str, reason: str }
+priv struct Seen { path: str, body: str, authorization: str, agent: str, reason: str }
 
 priv shareable service FakeLog {
     fn refused() -> u64
@@ -25,6 +25,8 @@ priv layer FakeDiscord: http.App, FakeLog needs { std.sys.Clock } {
         b.add(.Get, "/gateway", 6)?
         b.add(.Delete, "/channels/{id}", 7)?
         b.add(.Get, "/voice/regions", 8)?
+        b.add(.Get, "/sticker-packs", 9)?
+        b.add(.Post, "/oauth2/token/revoke", 10)?
     }
     fn handle(mut req: http.Request) -> http.Response {
         let now = now_ms()
@@ -43,6 +45,7 @@ priv fn Fake.answer(mut fake: Fake, req: http.Request, now: u64) -> http.Respons
     let before = fake.seen.count({ one => one.path == path })
     fake.seen.push(Seen {
         path: path.clone(),
+        body: std.text.from_utf8_lossy(req.body_bytes()),
         authorization: req.header("Authorization") ?? "",
         agent: req.header("User-Agent") ?? "",
         reason: req.header("X-Audit-Log-Reason") ?? "",
@@ -68,15 +71,21 @@ priv fn Fake.answer(mut fake: Fake, req: http.Request, now: u64) -> http.Respons
         5 => http.Response.text(502, "<html>"),
         6 => if before == 0 { http.Response.text(429, "{\"retry_after\":0.08,\"global\":true}") }
             else { http.Response.text(200, "{\"url\":\"wss://example.com\"}") },
-        7 => http.Response.text(200, "{\"type\":0,\"id\":\"9\"}"),
-        _ => http.Response.text(429, "{\"retry_after\":600}"),
+        7 | 10 => http.Response.text(200, "{\"type\":0,\"id\":\"9\"}"),
+        8 => http.Response.text(429, "{\"retry_after\":600}"),
+        _ => http.Response.text(429, "{\"retry_after\":0.01}"),
     }
 }
 
 /// Serves until the test calls `FakeLog.stop`.
 priv fn serve_fake(listener: std.os.Fd) needs { http.App, FakeLog, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let options = http.ServeOptions { tick_ms: .Some(5), drain_ms: 50 }
-    http.serve_on(listener, options, { _ => if FakeLog.is_stopped() { .Stop } else { .Continue } }) ?? ()
+    try {
+        http.serve_on(listener, options, { _ => if FakeLog.is_stopped() { .Stop } else { .Continue } })?
+    } catch {
+        // Without a server the test would only time out.
+        _ => assert false,
+    }
 }
 
 priv fn local_client() -> http.ClientReactorConfig {
@@ -143,6 +152,13 @@ test "the client retries what is safe, waits after a 429, and stops when the tok
                     false
                 } catch { std.tasks.Timeout { .. } => true }
                 assert ended && times_seen("/voice/regions") == 1
+
+                revoke_oauth2_token(OAuth2Client { id: one }, discord.Secret.new("a b&c"))?
+                assert FakeLog.seen().any({ seen => seen.body == "token=a%20b%26c&client_id=1" && seen.authorization == "" })
+
+                // An endpoint that never stops refusing doesn't keep the bot busy forever.
+                let refused = try list_sticker_packs()
+                assert refused is .Err(.RateLimited { .. }) && times_seen("/sticker-packs") == 5
 
                 assert (try get_my_user()) == .Err(.Unauthorized)
                 assert (try get_user(one)) == .Err(.Unauthorized)

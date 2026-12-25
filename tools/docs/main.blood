@@ -34,7 +34,8 @@ priv const HANDLER: str = r#"
 fn matching_tags(text: str) -> Vec<discord.ChoiceDefinition> { [] }
 
 fn handler(update: discord.Update<Command>, ctx: discord.Context, guild_id: discord.Snowflake, channel_id: discord.Snowflake,
-    user_id: discord.Snowflake, message_id: discord.Snowflake, owner_id: discord.Snowflake, body: discord.MessageCreateRequest, name: str)
+    user_id: discord.Snowflake, message_id: discord.Snowflake, owner_id: discord.Snowflake, body: discord.MessageCreateRequest, name: str,
+    user: discord.User, guild: discord.Guild, emoji_id: discord.Snowflake, hash: str, bytes: Vec<u8>)
     needs { discord.Rest, discord.RestStub, discord.Bot, discord.gateway.Client, discord.cache.Cache, std.sys.Clock, std.sys.Env, std.sys.Stdio }
     fails { discord.Error } {
 "#
@@ -60,7 +61,8 @@ priv fn complete(code: str) -> Option<str> {
         // A field of the bot's settings.
         around.push("${HANDLER}let config = discord.Config {\n${code}..discord.Config.from_env()\n}\n}\n")
     } else {
-        around.push("$HANDLER$code}\n")
+        // The last line may have a value, which the handler doesn't return.
+        around.push("$HANDLER$code()\n}\n")
     }
     .Some(around)
 }

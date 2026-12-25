@@ -78,7 +78,7 @@ priv fn read_request(is_event: bool, body: [u8]) -> HttpAsk {
         let text = "{\"op\":0,\"t\":${std.json.encode(sent.type)},\"d\":${sent.data.text}}"
         return match (try { discord.Event.decode(discord.gateway.Envelope.parse(text)?)? }) { .Ok(event) => .Handle { event, status: 204 }, .Err(_) => .Bad }
     }
-    let .Ok(interaction) = (try std.json.decode_bytes<discord.Interaction>(body)) else { return .Bad }
+    let .Ok(interaction) = (try discord.decode_json<discord.Interaction>(body)) else { return .Bad }
     if interaction.type == .Ping { .Pong } else { .Handle { event: .InteractionCreate(interaction), status: 202 } }
 }
 

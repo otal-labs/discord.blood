@@ -1,0 +1,41 @@
+namespace discord
+
+/// A premium offer of an application. Discord's OpenAPI file doesn't have it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Sku {
+    pub id: Snowflake = Snowflake { value: 0 },
+    pub type: SkuTypes = .Unknown(-1),
+    pub application_id: Snowflake = Snowflake { value: 0 },
+    pub name: str = "",
+    /// The last part of its address in the store.
+    pub slug: str = "",
+    pub flags: SkuFlags = SkuFlags {},
+}
+
+@derive(std.Copy, std.Eq, std.Hash, std.Show)
+pub enum SkuTypes {
+    /// A one-time purchase that lasts.
+    Durable,
+    /// A one-time purchase that can be used up.
+    Consumable,
+    Subscription,
+    /// Discord makes one for each `Subscription`. Entitlements belong to the `Subscription`.
+    SubscriptionGroup,
+    /// A value this version has no name for.
+    Unknown(i64),
+}
+
+impl std.Json for SkuTypes {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let value = match x { .Durable => 2i64, .Consumable => 3, .Subscription => 5, .SubscriptionGroup => 6, .Unknown(n) => n }
+        std.Json.to_json(value, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let value: i64 = std.Json.from_json_at(bytes, mut at, depth)?
+        match value { 2 => .Durable, 3 => .Consumable, 5 => .Subscription, 6 => .SubscriptionGroup, _ => .Unknown(value) }
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}

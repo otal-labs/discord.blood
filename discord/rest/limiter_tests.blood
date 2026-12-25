@@ -182,3 +182,27 @@ test "waiting requests that fit the limit go together" {
         assert l.poll(mut others[i], 50) == .Send
     }
 }
+
+test "a global 429 without a token stops every request without one, whatever its lane" {
+    let l = Limiter.new(50)
+    let hook = l.enter("POST /hook", Major { id: 1 }, false, 0)
+    assert l.poll(mut hook, 0) == .Send
+    l.finish(hook, Reply { status: 429, retry_after_ms: 60_000, global: true }, 10)
+    l.again(mut hook, 10)
+    assert l.poll(mut hook, 11) == .Wait(.Some(60_010))
+    let callback = l.enter("POST /callback", Major { id: 2 }, false, 11)
+    assert l.poll(mut callback, 11) == .Wait(.Some(60_010))
+    // The bot's own requests have a limit of their own.
+    let own = l.enter("GET /a", Major {}, true, 11)
+    assert l.poll(mut own, 11) == .Send
+}
+
+test "a ban at the edge of Discord's network stops everything" {
+    let l = Limiter.new(50)
+    let first = l.enter("GET /a", Major {}, true, 0)
+    assert l.poll(mut first, 0) == .Send
+    l.finish(first, Reply { status: 429, retry_after_ms: 60_000, banned: true }, 10)
+    let own = l.enter("GET /b", Major {}, true, 20)
+    let hook = l.enter("POST /hook", Major { id: 1 }, false, 20)
+    assert l.poll(mut own, 20) == .Wait(.Some(60_010)) && l.poll(mut hook, 20) == .Wait(.Some(60_010))
+}

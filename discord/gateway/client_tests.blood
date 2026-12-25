@@ -148,7 +148,7 @@ test "a bot identifies, resumes after a dropped connection and fetches members, 
                             .MessageCreate(e) => {
                                 // Waits for an answer on the same connection, so the shard has to go on meanwhile.
                                 let everyone = MemberQuery { guild_id: e.guild_id ?? discord.Snowflake.new(0) }
-                                let too_soon = match (try discord.gateway.Client.members(everyone)) { .Err(.RateLimited { retry_after_ms }) => retry_after_ms, _ => 0 }
+                                let too_soon = match (try discord.gateway.Client.members(everyone)) { .Err(.RateLimited { retry_after_ms, .. }) => retry_after_ms, _ => 0 }
                                 let members = discord.gateway.Client.members(everyone) ?? []
                                 discord.gateway.Client.stop(true)
                                 "${members.len()} members, not before $too_soon ms"

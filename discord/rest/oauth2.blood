@@ -1,0 +1,90 @@
+/// The token endpoints of OAuth2, which Discord's OpenAPI file doesn't have. They need the application's secret instead
+/// of the bot's token.
+namespace discord.rest
+
+/// The application that asks. An application set up as a public client has no secret.
+pub struct OAuth2Client { pub id: discord.Snowflake, pub secret: Option<discord.Secret> = .None }
+
+pub struct CodeOptions {
+    /// The secret of PKCE, if the user's authorization began with its hash.
+    pub code_verifier: Option<str> = .None,
+}
+
+/// Turns the `code` that a user brings back from Discord into tokens. `redirect_uri` is the one the user was sent to.
+pub fn exchange_oauth2_code(
+    client: OAuth2Client,
+    code: str,
+    redirect_uri: str,
+    options: CodeOptions = CodeOptions {},
+) -> discord.OAuth2Token needs { discord.Rest } fails { discord.Error } {
+    let fields: Vec<(str, str)> = [field("grant_type", "authorization_code"), field("code", code), field("redirect_uri", redirect_uri)]
+    if options.code_verifier is .Some(verifier) { fields.push(field("code_verifier", verifier)) }
+    ask(client, "/oauth2/token", move fields)?.json()?
+}
+
+pub fn refresh_oauth2_token(client: OAuth2Client, refresh_token: discord.Secret) -> discord.OAuth2Token needs { discord.Rest } fails { discord.Error } {
+    let fields: Vec<(str, str)> = [field("grant_type", "refresh_token"), secret_field("refresh_token", refresh_token)]
+    ask(client, "/oauth2/token", move fields)?.json()?
+}
+
+/// A token for the application's owner, for trying things out.
+pub fn create_client_credentials_token(client: OAuth2Client, scopes: Vec<discord.OAuth2Scopes>) -> discord.OAuth2Token needs { discord.Rest } fails { discord.Error } {
+    ask(client, "/oauth2/token", [field("grant_type", "client_credentials"), scope_field(scopes)])?.json()?
+}
+
+/// Ends the authorization that an access or refresh token belongs to, with all of its tokens.
+pub fn revoke_oauth2_token(client: OAuth2Client, token: discord.Secret) needs { discord.Rest } fails { discord.Error } {
+    let _ = ask(client, "/oauth2/token/revoke", [secret_field("token", token)])?
+}
+
+/// Starts an authorization for a device without a browser.
+pub fn authorize_device(client: OAuth2Client, scopes: Vec<discord.OAuth2Scopes>) -> discord.DeviceAuthorization needs { discord.Rest } fails { discord.Error } {
+    ask(client, "/oauth2/device/authorize", [scope_field(scopes)])?.json()?
+}
+
+/// Fails with `Api` and the message `authorization_pending` until the user has agreed.
+pub fn exchange_device_code(client: OAuth2Client, device_code: discord.Secret) -> discord.OAuth2Token needs { discord.Rest } fails { discord.Error } {
+    let grant = field("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
+    ask(client, "/oauth2/token", [grant, secret_field("device_code", device_code)])?.json()?
+}
+
+@derive(std.Json)
+priv struct ChildToken {
+    parent_access_token: discord.Secret,
+    child_application_id: discord.Snowflake,
+    @std.Json(omit_empty: true) parent_client_secret: Option<discord.Secret>,
+}
+
+/// Turns a user's token for a publisher's application into one for a game that belongs to it.
+///
+/// `POST /partner-sdk/child-token`
+pub fn exchange_child_token(
+    parent: OAuth2Client,
+    parent_access_token: discord.Secret,
+    child_application_id: discord.Snowflake,
+) -> discord.OAuth2Token needs { discord.Rest } fails { discord.Error } {
+    let body = ChildToken { parent_access_token: parent_access_token.clone(), child_application_id, parent_client_secret: parent.secret.clone() }
+    let request = Request {
+        method: .Post,
+        route: "POST /partner-sdk/child-token",
+        path: "/partner-sdk/child-token",
+        body: .Json(std.json.encode(body)),
+        authorized: false,
+    }
+    discord.Rest.execute(request)?.json()?
+}
+
+priv fn field(name: str, value: str) -> (str, str) { (name.clone(), value.clone()) }
+
+priv fn secret_field(name: str, secret: discord.Secret) -> (str, str) { (name.clone(), secret.expose().to_owned()) }
+
+priv fn scope_field(scopes: Vec<discord.OAuth2Scopes>) -> (str, str) {
+    ("scope", std.text.join([scope.as_str().to_owned() for scope in scopes], " "))
+}
+
+priv fn ask(client: OAuth2Client, path: str, move fields: Vec<(str, str)>) -> Response needs { discord.Rest } fails { discord.Error } {
+    fields.push(field("client_id", "${client.id}"))
+    if client.secret is .Some(secret) { fields.push(secret_field("client_secret", secret)) }
+    let request = Request { method: .Post, route: "POST $path", path: path.clone(), body: .Fields(move fields), authorized: false }
+    discord.Rest.execute(request)?
+}

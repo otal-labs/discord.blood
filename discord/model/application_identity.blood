@@ -1,0 +1,100 @@
+namespace discord
+
+/// A user's account in an application's own system. Discord's OpenAPI file has none of the types here.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ApplicationIdentity {
+    pub user_id: Snowflake = Snowflake { value: 0 },
+    /// The kind of system the account is in, or `NONE`.
+    pub provider_type: str = "",
+    /// Tells accounts apart that have the same type and ID.
+    pub provider_id: Option<str> = .None,
+    /// The user's ID in that system.
+    pub provider_issued_user_id: str = "",
+}
+
+/// What the widgets on a user's Discord profile show about a game.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ApplicationIdentityProfile {
+    /// The user's name in the game.
+    pub username: Option<str> = .None,
+    /// Data of the application's own, which Discord doesn't look at.
+    pub metadata: Option<RawJson> = .None,
+    pub data: Option<ProfileData> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct UpdateApplicationIdentityProfileRequest {
+    @std.Json(omit_empty: true) pub username: Option<str> = .None,
+    /// Replaces all of the old data. `.None` leaves it as it is.
+    @std.Json(omit_empty: true) pub data: Option<ProfileData> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProfileData {
+    @std.Json(omit_empty: true) pub primary: Option<PrimaryProfileData> = .None,
+    /// Up to 30 statistics of the game's own.
+    @std.Json(omit_empty: true) pub dynamic: Vec<DynamicField> = [],
+}
+
+/// Statistics that many games have.
+@derive(std.Json, std.Eq, std.Show)
+pub struct PrimaryProfileData {
+    @std.Json(omit_empty: true) pub season: Option<str> = .None,
+    @std.Json(omit_empty: true) pub rank_name: Option<str> = .None,
+    @std.Json(omit_empty: true) pub rank_image: Option<ProfileMedia> = .None,
+    @std.Json(omit_empty: true) pub highest_rank: Option<str> = .None,
+    @std.Json(omit_empty: true) pub highest_rank_image: Option<ProfileMedia> = .None,
+    @std.Json(omit_empty: true) pub featured_played_character: Option<str> = .None,
+    @std.Json(omit_empty: true) pub featured_played_character_image: Option<ProfileMedia> = .None,
+    @std.Json(omit_empty: true) pub playtime_hours: Option<f64> = .None,
+    @std.Json(omit_empty: true) pub total_wins: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub current_period_wins: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub total_games: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub current_period_games: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub total_kills: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub current_period_kills: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub total_assists: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub current_period_assists: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub total_deaths: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub current_period_deaths: Option<i64> = .None,
+}
+
+/// An image that anyone on the internet can load.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProfileMedia { pub url: str = "" }
+
+/// A statistic of the game's own. The widget's settings refer to it by `name`.
+@derive(std.Eq, std.Show)
+pub enum DynamicField {
+    Text { name: str, value: str },
+    Number { name: str, value: f64 },
+    Media { name: str, value: ProfileMedia },
+    /// A kind this version has no type for.
+    Unknown(RawJson),
+}
+
+@derive(std.Json)
+priv struct DynamicWire<T> { type: i64, name: str, value: T }
+
+impl std.Json for DynamicField {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text { name, value } => std.Json.to_json(DynamicWire { type: 1, name: name.clone(), value: value.clone() }, mut out, mut at),
+            .Number { name, value } => std.Json.to_json(DynamicWire { type: 2, name: name.clone(), value }, mut out, mut at),
+            .Media { name, value } => std.Json.to_json(DynamicWire { type: 3, name: name.clone(), value: value.clone() }, mut out, mut at),
+            .Unknown(value) => std.Json.to_json(value, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        match number_tag(bytes, at, "type")? ?? -1 {
+            1 => { let w: DynamicWire<str> = std.Json.from_json_at(bytes, mut at, depth)?; .Text { name: w.name, value: w.value } }
+            2 => { let w: DynamicWire<f64> = std.Json.from_json_at(bytes, mut at, depth)?; .Number { name: w.name, value: w.value } }
+            3 => { let w: DynamicWire<ProfileMedia> = std.Json.from_json_at(bytes, mut at, depth)?; .Media { name: w.name, value: w.value } }
+            _ => .Unknown(raw_at(bytes, mut at, depth)?),
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
+}

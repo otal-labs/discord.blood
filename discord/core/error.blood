@@ -7,12 +7,13 @@ pub enum Error {
     Api(ApiError),
     /// Discord doesn't accept the token. Nothing more is sent with it, because Discord bans addresses that keep trying.
     Unauthorized,
+    /// Discord kept answering 429, although the request waited each time for as long as it was told. Or the bot asked
+    /// the gateway for all members of a guild too soon, which only this says.
+    RateLimited { route: str, retry_after_ms: u64 },
     /// No answer came, so for a change it's unknown whether Discord made it.
     Transport { detail: str },
     /// The answer isn't what this version expects.
     Decode { detail: str },
-    /// The gateway wants the bot to wait before it asks for this again. Requests over `Rest` wait by themselves.
-    RateLimited { retry_after_ms: u64 },
     /// Discord would refuse this, so it wasn't sent.
     Invalid { detail: str },
     /// A command that says no, such as to somebody without the permission. `discord.run` shows `why` to the user, so
@@ -51,6 +52,8 @@ pub fn ApiError.from_body(status: u16, route: str, body: [u8]) -> ApiError {
     let json = std.json.Value.parse_bytes(body) ?? .Null
     if json.get_view("code") is .Some(code) { error.code = code.as_i64() ?? 0 }
     if json.get_view("message") is .Some(message) { error.message = message.as_str() ?? "" }
+    // OAuth2 has its own form, such as `invalid_grant` with a description.
+    if json.get_view("error") is .Some(name) { if error.message.is_empty() { error.message = name.as_str() ?? "" } }
     if json.get_view("errors") is .Some(errors) { push_field_errors(mut error.fields, "", errors) }
     error
 }

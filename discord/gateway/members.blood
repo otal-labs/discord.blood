@@ -22,7 +22,7 @@ priv fn fetch_members(fleet: Fleet, query: MemberQuery) -> Vec<discord.GuildMemb
                 .None => (Vec.new<Vec<u8>>(), Option<u64>.None),
             }
         }
-        if rate_limited is .Some(retry_after_ms) { fail discord.Error.RateLimited { retry_after_ms } }
+        if rate_limited is .Some(retry_after_ms) { fail discord.Error.RateLimited { route: "gateway: request guild members", retry_after_ms } }
         for text in fresh {
             quiet_since = now_ms()
             chunks += 1
