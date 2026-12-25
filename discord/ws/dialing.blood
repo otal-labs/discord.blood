@@ -192,7 +192,7 @@ priv fn close_stage(move stage: Stage) needs { std.sys.Net, std.sys.Poll } {
 }
 
 /// Waits until `step` has something to do.
-priv fn wait_for_step(mut d: Dialing) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+priv fn wait_for_step(mut d: Dialing) needs { std.sys.Poll, std.sys.Clock } fails { Error } {
     let fd = d.raw_fd()
     let want = if d.interest().contains(.Writable) { std.sys.InterestFlag.Writable } else { std.sys.InterestFlag.Readable }
     let until = d.due()
