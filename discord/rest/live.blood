@@ -1,6 +1,5 @@
 namespace discord.rest
 
-pub const VERSION: str = "0.1.0"
 priv const USER_AGENT: str = "DiscordBot (https://github.com/otal-labs/discord.blood, 0.1.0)"
 
 /// How often a request that failed on the way is sent in all.
@@ -16,7 +15,7 @@ pub struct Config {
     pub requests_per_second: u64 = 50,
 }
 
-/// The requests that wait and the limits they wait for.
+/// The requests that wait and the limits they wait for. Only `Rest.Live` uses it.
 pub linear struct Line {
     limiter: Limiter,
     waiters: Vec<Waiter>,
@@ -144,7 +143,7 @@ pub fn send(line: std.sync.Mutex<Line>, config: Config, request: Request) -> Res
                 if !again { fail .Transport { detail: "${request.route}: $kind" } }
             }
         }
-        sleep_until(std.sync.Shared.new(std.sync.WaitFlag.new()), .Some(now_ms() + (250 << tries)))
+        sleep_until(std.sync.Shared.new(std.sync.WaitFlag.new()), .Some(now_ms() + (125 << tries)))
         tries += 1
         ticket = join_line(line, request, major)
     }
