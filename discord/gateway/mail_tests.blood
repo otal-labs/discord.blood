@@ -248,7 +248,8 @@ test "a guild with many events shares its worker with one that has a single even
             let _ = run() { event =>
                 let .TypingStart(typing) = event else { return }
                 // The first event alone takes longer than a turn.
-                if typing.timestamp == 0 { std.sys.Clock.sleep(std.time.nanos(TURN_NS * 2)) }
+                let began = std.perf.now_ns()
+                while typing.timestamp == 0 && std.perf.now_ns() - began <= TURN_NS {}
                 order.with { mut o => o.push(if typing.guild_id is .Some(id) { id.value } else { 0 }) }
             } ?? []
         }

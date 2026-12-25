@@ -208,7 +208,7 @@ test "each user has a cooldown of their own for each name" {
         let bob = context() { mut i =>
             i.member = .Some(discord.Boxed.new(discord.PrivateGuildMember { user: discord.User { id: BOB, ..std.Default.default() }, ..std.Default.default() }))
         }
-        let alice = context({ mut i => () })
+        let alice = context({ mut _i => () })
         alice.cooldown("roll", 5)?
         alice.cooldown("ban", 5)?
         bob.cooldown("roll", 5)?
@@ -218,7 +218,7 @@ test "each user has a cooldown of their own for each name" {
 
 test "more suggestions than Discord takes are cut to the first 25, or it would show none" {
     provide { discord.testing.Offline } {
-        context({ mut i => () }).suggest([discord.ChoiceDefinition { name: "tag", value: .Integer(n) } for n in 0..30i64])?
+        context({ mut _i => () }).suggest([discord.ChoiceDefinition { name: "tag", value: .Integer(n) } for n in 0..30i64])?
         let .Json(sent) = discord.RestStub.requests()[0].body else { fail std.NotFound {} }
         assert sent.contains("\"value\":24}") && !sent.contains("\"value\":25}")
     }
@@ -226,7 +226,7 @@ test "more suggestions than Discord takes are cut to the first 25, or it would s
 
 test "a defer that comes after the answer does nothing" {
     provide { discord.testing.Offline } {
-        let ctx = context({ mut i => () })
+        let ctx = context({ mut _i => () })
         ctx.reply("done")?
         ctx.defer()?
         ctx.defer_update()?
