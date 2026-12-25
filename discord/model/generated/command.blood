@@ -114,6 +114,8 @@ pub struct ApplicationCommandCreateRequest {
     /// Determines whether the interaction is handled by the app's interactions handler or by Discord
     @std.Json(omit_empty: true) pub handler: Option<ApplicationCommandHandler> = .None,
     @std.Json(omit_empty: true) pub type: Option<ApplicationCommandType> = .None,
+    /// Whether the command is only for channels with an age limit
+    @std.Json(omit_empty: true) pub nsfw: Option<bool> = .None,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -511,6 +513,8 @@ pub struct ApplicationCommandPatchRequestPartial {
     @std.Json(omit_empty: true) pub integration_types: Option<Nullable<Vec<ApplicationIntegrationType>>> = .None,
     /// Determines whether the interaction is handled by the app's interactions handler or by Discord
     @std.Json(omit_empty: true) pub handler: Option<Nullable<ApplicationCommandHandler>> = .None,
+    /// Whether the command is only for channels with an age limit
+    @std.Json(omit_empty: true) pub nsfw: Option<bool> = .None,
 }
 
 @derive(std.Json, std.Eq, std.Show)

@@ -22,7 +22,7 @@ priv fn count_threads(others: u64) -> u64 needs { discord.Settings, Queue, std.t
     let settings = discord.Settings.read()
     let handlers = std.num.max(settings.handlers, 1)
     let limit = std.tasks.Tasks.carrier_limit()
-    if others + handlers >= limit {
+    if others.saturating_add(handlers) >= limit {
         fail .CannotRun { detail: "$handlers handlers and $others threads for the network are more than the $limit this system allows" }
     }
     let threads = handlers + std.num.min(settings.waiting_handlers, (limit - others - handlers).saturating_sub(SPARE_THREADS))
@@ -94,7 +94,7 @@ pub fn conduct<C: discord.Commands>(handler: (discord.Update<C>) -> Result<(), d
 
 priv fn gateway_threads() -> u64 needs { discord.gateway.Runner } {
     let shape = discord.gateway.Runner.shape()
-    shape.shards + shape.workers
+    shape.shards.saturating_add(shape.workers)
 }
 
 priv fn listen_to_gateway() needs { Queue, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {

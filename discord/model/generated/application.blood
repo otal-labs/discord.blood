@@ -263,6 +263,8 @@ pub struct PrivateApplication {
     pub install_params: Option<ApplicationOAuth2InstallParamsResponse>,
     @std.Json(default: true) pub id: Snowflake,
     pub icon: Option<str>,
+    /// Some fields of the guild in `guild_id`
+    pub guild: Option<Boxed<Guild>>,
     pub flags_new: str = "",
     @std.Json(default: true) pub flags: ApplicationFlags,
     @std.Json(default: true) pub explicit_content_filter: ApplicationExplicitContentFilterTypes,

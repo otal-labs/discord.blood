@@ -91,11 +91,27 @@ priv const FLAG_TYPES: [FlagType; 15] = [
 ]
 
 /// Values that Discord's documentation has and the spec doesn't yet.
-priv struct ExtraValue { schema: str, title: str, value: i64 }
+priv struct ExtraValue { schema: str, title: str, value: str }
 
-priv const EXTRA_VALUES: [ExtraValue; 1] = [
-    ExtraValue { schema: "MessageReferenceType", title: "FORWARD", value: 1 },
+priv const EXTRA_VALUES: [ExtraValue; 12] = [
+    ExtraValue { schema: "MessageReferenceType", title: "FORWARD", value: "1" },
+    ExtraValue { schema: "ChannelTypes", title: "GUILD_MEDIA", value: "16" },
+    ExtraValue { schema: "MessageType", title: "PURCHASE_NOTIFICATION", value: "44" },
+    ExtraValue { schema: "EntitlementTypes", title: "PURCHASE", value: "1" },
+    ExtraValue { schema: "EntitlementTypes", title: "PREMIUM_SUBSCRIPTION", value: "2" },
+    ExtraValue { schema: "EntitlementTypes", title: "DEVELOPER_GIFT", value: "3" },
+    ExtraValue { schema: "EntitlementTypes", title: "TEST_MODE_PURCHASE", value: "4" },
+    ExtraValue { schema: "EntitlementTypes", title: "FREE_PURCHASE", value: "5" },
+    ExtraValue { schema: "EntitlementTypes", title: "USER_GIFT", value: "6" },
+    ExtraValue { schema: "EntitlementTypes", title: "PREMIUM_PURCHASE", value: "7" },
+    ExtraValue { schema: "ConnectedAccountProviders", title: "AMAZON_MUSIC", value: "\"amazon-music\"" },
+    ExtraValue { schema: "ConnectedAccountProviders", title: "CRUNCHYROLL", value: "\"crunchyroll\"" },
 ]
+
+/// Values from the documentation that make an object one of a union's members, where the spec leaves them out.
+priv struct ExtraTag { member: str, field: str, value: str }
+
+priv const EXTRA_TAGS: [ExtraTag; 1] = [ExtraTag { member: "GuildChannelResponse", field: "type", value: "16" }]
 
 /// Where a type goes: the file of the first row whose word is in the type's name.
 priv struct FileOf { word: str, file: str }
@@ -214,11 +230,20 @@ priv fn takes_files(operation: str) -> bool {
     }
 }
 
-/// A field that Discord adds to an object only in gateway events, so the spec doesn't have it.
-priv struct EventField { owner: str, field: str, type: str, about: str }
+/// A documented field that the spec doesn't have.
+priv struct ExtraField { owner: str, field: str, type: str, about: str }
 
-priv const EVENT_FIELDS: [EventField; 3] = [
-    EventField { owner: "Message", field: "member", type: "Boxed<GuildMember>", about: "In gateway events, the author as a member, without `user`. Missing for webhooks and outside of guilds." },
-    EventField { owner: "Message", field: "channel_type", type: "ChannelTypes", about: "Only in gateway events." },
-    EventField { owner: "Message", field: "guild_id", type: "Snowflake", about: "Only in gateway events, and missing in direct and ephemeral messages." },
+priv const EXTRA_FIELDS: [ExtraField; 12] = [
+    ExtraField { owner: "Message", field: "member", type: "Boxed<GuildMember>", about: "In gateway events, the author as a member, without `user`. Missing for webhooks and outside of guilds." },
+    ExtraField { owner: "Message", field: "channel_type", type: "ChannelTypes", about: "Only in gateway events." },
+    ExtraField { owner: "Message", field: "guild_id", type: "Snowflake", about: "Only in gateway events, and missing in direct and ephemeral messages." },
+    ExtraField { owner: "MessageInteraction", field: "member", type: "Boxed<GuildMember>", about: "Who used the command, in a guild. Without `user`" },
+    ExtraField { owner: "PrivateApplication", field: "guild", type: "Boxed<Guild>", about: "Some fields of the guild in `guild_id`" },
+    ExtraField { owner: "ApplicationCommandCreateRequest", field: "nsfw", type: "bool", about: "Whether the command is only for channels with an age limit" },
+    ExtraField { owner: "ApplicationCommandPatchRequestPartial", field: "nsfw", type: "bool", about: "Whether the command is only for channels with an age limit" },
+    ExtraField { owner: "GuildIncidentsData", field: "raid_detected_at", type: "Timestamp", about: "when a raid was detected" },
+    ExtraField { owner: "GuildIncidentsData", field: "dm_spam_detected_at", type: "Timestamp", about: "when spam in direct messages was detected" },
+    ExtraField { owner: "CreateGuildChannelRequest", field: "flags", type: "ChannelFlags", about: "" },
+    ExtraField { owner: "SDKMessageRequest", field: "metadata", type: "Map<str, str>", about: "" },
+    ExtraField { owner: "Entitlement", field: "subscription_id", type: "Snowflake", about: "The subscription it comes from. Only the examples in Discord's documentation have it" },
 ]

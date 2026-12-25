@@ -27,6 +27,19 @@ test "only a fresh request with Discord's signature is taken" {
     }
 }
 
+test "what a request had that doesn't fit is logged by name, not by content" {
+    let key = std.crypto.ed25519_public(SEED)
+    provide { discord.Bot.Live, std.sys.Clock.Test, std.sys.Stdio.Capture, discord.LogToStderr } {
+        provide { discord.interactions.Endpoint(std.enc.hex_str(key)) } {
+            let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+            let odd = r#"{"type":2,"id":"1","version":"private words","data":{"name":"ping","type":1}}"#
+            assert http.call(.Post, "/interactions", headers(now, odd), odd).status == 202
+            assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("an HTTP request had values that don't fit, which are left out: version")
+            assert !std.sys.Stdio.CaptureControl.stderr_text()?.contains("private")
+        }
+    }
+}
+
 test "a command and a webhook event reach the handlers as from the gateway" {
     let key = std.crypto.ed25519_public(SEED)
     provide { discord.Bot.Live, std.Log.Null, std.sys.Clock.Test } {

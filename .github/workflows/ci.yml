@@ -39,6 +39,8 @@ jobs:
           blood run tools/gen
           git status --porcelain
           test -z "$(git status --porcelain)"
+      - name: The types have what the documentation has
+        run: blood run tools/drift
       - run: blood check
       - run: blood lint
       - name: The code of the guides compiles

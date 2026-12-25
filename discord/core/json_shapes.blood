@@ -19,7 +19,18 @@ impl std.Json for Nonce {
         if start < bytes.len() && bytes[start] == '"' {
             .Text(std.Json.from_json_at(bytes, mut at, depth)?)
         } else {
-            .Number(std.Json.from_json_at(bytes, mut at, depth)?)
+            let end = start
+            std.json.skip_value_at(bytes, mut end, depth)?
+            match try std.Json.from_json_at<i64>(bytes, mut at, depth) {
+                .Ok(n) => .Number(n),
+                // Discord takes up to 25 digits.
+                .Err(bad) => {
+                    let digits = bytes[start..end]
+                    for c in digits { if c < '0' || c > '9' { fail bad } }
+                    at = end
+                    .Text(std.text.from_utf8_lossy(digits))
+                }
+            }
         }
     }
     fn absent() -> Self fails { std.json.Bad } { .Number(0) }
@@ -45,12 +56,12 @@ impl std.Json for NullMarker {
 
 /// The number at `key` of the object at `at`, or `.None` if it isn't there.
 priv fn number_tag(bytes: [u8], at: u64, key: str) -> Option<i64> fails { std.json.Bad } {
-    std.json.Cursor.new(bytes[at..]).opt_i64(key)?
+    std.json.Cursor.new(bytes[at..]).opt_i64(key) catch { bad => fail std.json.Bad { at: at + bad.at, ..bad } }
 }
 
 /// The string at `key` of the object at `at`, or `""` if it isn't there.
 priv fn text_tag(bytes: [u8], at: u64, key: str) -> str fails { std.json.Bad } {
-    std.json.Cursor.new(bytes[at..]).str_or(key, "")?
+    std.json.Cursor.new(bytes[at..]).str_or(key, "") catch { bad => fail std.json.Bad { at: at + bad.at, ..bad } }
 }
 
 priv fn raw_at(bytes: [u8], mut at: u64, depth: u64) -> RawJson fails { std.json.Bad } {

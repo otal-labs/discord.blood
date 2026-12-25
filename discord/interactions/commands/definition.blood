@@ -32,6 +32,8 @@ pub struct OptionDefinition {
     @std.Json(omit_empty: true) pub choices: Vec<ChoiceDefinition> = [],
     @std.Json(omit_empty: true) pub options: Vec<OptionDefinition> = [],
     @std.Json(omit_empty: true) pub channel_types: Vec<ChannelTypes> = [],
+    /// For an attachment.
+    @std.Json(omit_empty: true) pub file_types: Vec<str> = [],
     @std.Json(omit_empty: true) pub min_value: Option<InputValue> = .None,
     @std.Json(omit_empty: true) pub max_value: Option<InputValue> = .None,
     @std.Json(omit_empty: true) pub min_length: Option<u64> = .None,

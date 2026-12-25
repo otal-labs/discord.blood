@@ -70,7 +70,8 @@ Limits are counted in one process. Bots in several processes share Discord's lim
 A request is sent again after a lost connection or an error on Discord's side, up to 4 times in all, if doing it twice does no harm. So a
 `create_message` that failed on the way is not repeated, and the error is `Transport`.
 
-After Discord has refused the token, nothing more is sent with it. Discord blocks addresses that keep trying.
+After Discord has refused the token, nothing more is sent with it. Discord blocks addresses that keep trying. A user's own endpoints, such
+as `/oauth2/@me`, take only a user's token: if one refuses the bot's, only that request fails.
 
 ## Without a bot
 

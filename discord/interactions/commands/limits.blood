@@ -1,0 +1,42 @@
+/// What Discord takes of commands, for the compiler and for the registration.
+namespace discord.interactions
+
+/// Characters in one command, with all of its options, subcommands and choices.
+priv const MAX_COMMAND_CHARS: u64 = 8000
+
+/// How many commands of one kind a bot can have.
+priv fn most_of(kind: discord.ApplicationCommandType) -> u64 {
+    match kind { .User | .Message => 15, .PrimaryEntryPoint => 1, .Chat | .Unknown(_) => 100 }
+}
+
+/// Fails with the reason if one more command of this kind is too many.
+priv fn check_count(field: str, kind: discord.ApplicationCommandType, known: Vec<discord.CommandDefinition>) fails { std.meta.Refused } {
+    let most = most_of(kind)
+    if known.count({ other => other.type == kind }) < most { return }
+    let name = match kind { .User => "commands in the menu of a user", .Message => "commands in the menu of a message", .PrimaryEntryPoint => "entry point", _ => "slash commands" }
+    fail refuse(field, "Discord takes at most $most $name")
+}
+
+/// The characters that Discord counts: names, descriptions and values, each in its longest language.
+priv fn command_chars(command: discord.CommandDefinition) -> u64 {
+    longest(command.name, command.name_localizations) + longest(command.description, command.description_localizations) + option_chars(command.options)
+}
+
+priv fn option_chars(options: Vec<discord.OptionDefinition>) -> u64 {
+    let n: u64 = 0
+    for option in options {
+        n += longest(option.name, option.name_localizations) + longest(option.description, option.description_localizations)
+        for choice in option.choices {
+            n += longest(choice.name, choice.name_localizations)
+            n += match choice.value { .Text(text) => chars(text), .Integer(i) => "$i".len(), .Number(f) => "$f".len(), .Bool(_) => 0 }
+        }
+        n += option_chars(option.options)
+    }
+    n
+}
+
+priv fn longest(text: str, others: Option<Map<str, str>>) -> u64 {
+    let n = chars(text)
+    if others is .Some(texts) { for other in texts.values_view() { n = std.num.max(n, chars(other)) } }
+    n
+}

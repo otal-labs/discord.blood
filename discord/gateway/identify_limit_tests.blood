@@ -31,3 +31,9 @@ test "nonsense in Get Gateway Bot's answer gives a config that still works" {
     // No sessions left, so it has to wait for the reset, and that's a day at most.
     assert l.reserve(0, 0) == 86_400_000
 }
+
+test "limits as large as they get don't stop the bot" {
+    let huge = std.u64.MAX
+    let l = IdentifyLimit.new(SessionLimits { max_concurrency: huge, remaining: 0, reset_after_ms: huge, total: huge }, 1000)
+    assert l.reserve(0, 1000) == 1000 + DAY_MS
+}

@@ -13,6 +13,12 @@ pub fn replace_commands(application_id: discord.Snowflake, guild_id: Option<disc
     if guild_id.is_some() {
         wanted = [discord.CommandDefinition { contexts: .None, integration_types: .None, ..one.clone() } for one in wanted if one.type != .PrimaryEntryPoint]
     }
+    for command in wanted {
+        let size = command_chars(command)
+        if size > MAX_COMMAND_CHARS {
+            fail .Invalid { detail: "the command `${command.name}` has $size characters in its names, descriptions and values, and Discord takes 8000" }
+        }
+    }
     let ask = discord.rest.Request { method: .Get, route: "GET $route", path: "$path?with_localizations=true" }
     let live: Vec<discord.CommandDefinition> = discord.Rest.execute(ask)?.json_list()?
     if guild_id.is_none() && !wanted.any({ command => command.type == .PrimaryEntryPoint }) {
