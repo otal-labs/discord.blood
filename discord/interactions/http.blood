@@ -11,7 +11,7 @@ priv const EVENTS: u32 = 2
 /// the handlers of `discord.serve`. `public_key` is on the app's page in the Developer Portal.
 ///
 /// It answers at once, and the bot's answer goes over `Rest`, as it does for an interaction from the gateway.
-pub layer Endpoint(public_key: str): http.App needs { Queue, std.sys.Clock } fails { discord.Error } {
+pub layer Endpoint(public_key: str): http.App needs { Queue, std.sys.Clock, std.Log } fails { discord.Error } {
     let key: [u8; 32] = read_key(public_key)?
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -23,7 +23,10 @@ pub layer Endpoint(public_key: str): http.App needs { Queue, std.sys.Clock } fai
         let signature = req.header("X-Signature-Ed25519") ?? ""
         let timestamp = req.header("X-Signature-Timestamp") ?? ""
         if !is_from_discord(key, signature, timestamp, req.body_bytes(), std.sys.Clock.wall().ns) { return http.Response.status(401) }
-        match read_request(req.route_id == EVENTS, req.body_bytes()) {
+        let lost: Vec<str> = []
+        let ask = read_request(req.route_id == EVENTS, req.body_bytes(), mut lost)
+        if !lost.is_empty() { discord.gateway.log_lost("an HTTP request", lost) }
+        match ask {
             .Pong => http.Response.json(200, discord.PongInteractionCallbackRequest {}),
             .Nothing => http.Response.empty(204),
             .Bad => http.Response.status(400),
@@ -70,15 +73,15 @@ priv struct WebhookBody { type: i64 = 0, event: Option<WebhookEvent> = .None }
 @derive(std.Json)
 priv struct WebhookEvent { type: str = "", data: discord.RawJson = discord.RawJson {} }
 
-priv fn read_request(is_event: bool, body: [u8]) -> HttpAsk {
+priv fn read_request(is_event: bool, body: [u8], mut lost: Vec<str>) -> HttpAsk {
     if is_event {
         let .Ok(hook) = (try std.json.decode_bytes<WebhookBody>(body)) else { return .Bad }
         let .Some(sent) = hook.event else { return .Nothing }
         // Names and data are the gateway's, as far as it has the event.
         let text = "{\"op\":0,\"t\":${std.json.encode(sent.type)},\"d\":${sent.data.text}}"
-        return match (try { discord.Event.decode(discord.gateway.Envelope.parse(text)?)? }) { .Ok(event) => .Handle { event, status: 204 }, .Err(_) => .Bad }
+        return match (try { discord.Event.decode_noting(discord.gateway.Envelope.parse(text)?, mut lost)? }) { .Ok(event) => .Handle { event, status: 204 }, .Err(_) => .Bad }
     }
-    let .Ok(interaction) = (try discord.decode_json<discord.Interaction>(body)) else { return .Bad }
+    let .Ok(interaction) = (try discord.decode_json_noting<discord.Interaction>(body, mut lost)) else { return .Bad }
     if interaction.type == .Ping { .Pong } else { .Handle { event: .InteractionCreate(interaction), status: 202 } }
 }
 

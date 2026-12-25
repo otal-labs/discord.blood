@@ -66,7 +66,9 @@ On a variant it takes `name`, `names` and `descriptions` too, and:
 | `kind: .User`, `.Message`, `.EntryPoint` | Not a slash command, see below |
 
 A wrong name, a missing description, a required option after an optional one, or anything else in this list that Discord doesn't allow is
-a compile error at that field.
+a compile error at that field. So are more commands than Discord takes: 100 slash commands, 15 for users, 15 for messages and one entry
+point. A command may have 8000 characters in its names, descriptions and values. The compiler counts those in the variant itself, and the
+registration counts again with its subcommands and choices, before it sends anything.
 
 ## Subcommands
 

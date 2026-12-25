@@ -60,7 +60,8 @@ priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_00
 
 priv fn new_fleet(move config: Config) -> Fleet needs { std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
     let end = std.num.min(config.end_shard ?? config.shard_count, config.shard_count)
-    let shards = if end > config.first_shard { end - config.first_shard } else { 0 }
+    // `run` refuses as many as the limit, so more would only be prepared in vain.
+    let shards = std.num.min(end.saturating_sub(config.first_shard), std.tasks.Tasks.carrier_limit())
     let workers = if config.workers > 0 { config.workers } else { std.tasks.Tasks.width() }
     let pollers: Vec<Option<std.sys.Poller>> = []
     let wakers = Vec.new_linear<Option<std.sys.Waker>>()

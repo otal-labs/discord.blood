@@ -190,8 +190,8 @@ priv fn test_config(port: u16) -> Config {
     Config { token: "made-up-token", intents: Intents.none(), url: "ws://127.0.0.1:$port", allow_insecure: true, compression: .None, workers: 2, stop_on_signal: false }
 }
 
-/// As many large events as all shards may hold, in guilds that each stay far from being hopeless, and then small ones,
-/// which the connection holds while nobody reads.
+/// As many large events as all shards may hold, and then small ones: few enough for the connection to hold while nobody
+/// reads, and too many for the read that brings the last large one.
 priv const FLOOD: u64 = LARGE_EVENTS + 40
 priv const LARGE_EVENTS: u64 = MAX_MAIL_BYTES / FLOOD_EVENT_BYTES
 priv const FLOOD_EVENT_BYTES: u64 = 1_048_576
@@ -207,7 +207,7 @@ priv fn play_flood(listener: std.os.Fd, handlers_may_go: std.sync.WaitFlag) -> s
     peer.say(READY_FRAME)?
     let padding = std.text.from_utf8(Vec.filled(FLOOD_EVENT_BYTES, 'x'))?
     for i in 0..FLOOD {
-        peer.say(typing_in(i % FLOOD_GUILDS, i / FLOOD_GUILDS, 2 + i, if i < LARGE_EVENTS { padding } else { "" }))?
+        peer.say(typing_in(i % FLOOD_GUILDS, i / FLOOD_GUILDS, 2 + i, if i < LARGE_EVENTS { padding } else { padding[0..10_000] }))?
         peer.say(ACK)?
     }
     // A heartbeat names the last event the bot has read, so three that are the same are from a bot that reads no more. It
@@ -551,6 +551,18 @@ test "a process that has no shards to run says so" {
             let refused: bool = try { let _ = run({ _ => () })?; false } catch {
                 RunError.NoShards => true,
                 RunError.Refused(_) | RunError.TooManyShards { .. } | RunError.OutOfDescriptors | std.sys.IoError { .. } => false,
+            }
+            assert refused
+        }
+    }
+}
+
+test "settings that ask for absurdly many shards and workers are refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+        provide { discord.gateway.Client.Live(Config { shard_count: std.u64.MAX, workers: std.u64.MAX, ..test_config(1) }) } {
+            let refused: bool = try { let _ = run({ _ => () })?; false } catch {
+                RunError.TooManyShards { .. } => true,
+                RunError.Refused(_) | RunError.NoShards | RunError.OutOfDescriptors | std.sys.IoError { .. } => false,
             }
             assert refused
         }

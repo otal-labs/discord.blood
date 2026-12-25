@@ -29,9 +29,7 @@ priv fn fetch_members(fleet: Fleet, query: MemberQuery) -> Vec<discord.GuildMemb
         for text in fresh {
             quiet_since = now_ms()
             chunks += 1
-            let chunk: Result<discord.GuildMembersChunk, std.json.Bad> = try { Envelope.parse(text)?.decode()? }
-            // A chunk that can't be read still counts, or the caller would wait for it forever.
-            let .Ok(chunk) = move chunk else { continue }
+            let chunk = read_chunk(text)?
             members.append_move(move chunk.members)
             if chunks >= chunk.chunk_count { return members }
         }
@@ -40,6 +38,21 @@ priv fn fetch_members(fleet: Fleet, query: MemberQuery) -> Vec<discord.GuildMemb
         // The answer takes a round trip to Discord, so a few milliseconds more don't matter.
         std.sys.Clock.sleep(std.time.millis(5))
     }
+}
+
+/// A caller takes the answer for everybody, so one with a member missing is an error, not a shorter list.
+priv fn read_chunk(text: [u8]) -> discord.GuildMembersChunk fails { discord.Error } {
+    let lost: Vec<str> = []
+    let chunk: discord.GuildMembersChunk = try { Envelope.parse(text)?.decode_noting(mut lost)? } catch {
+        bad => fail .Decode { detail: "a part of the member list: ${bad.format()}" }
+    }
+    for path in lost {
+        match path {
+            "members" | "members[]" | "members[].user" | "chunk_count" => fail .Decode { detail: "$path in a part of the member list" },
+            _ => {},
+        }
+    }
+    chunk
 }
 
 /// Also takes back a request that hasn't gone out, which would only use up the guild's one in 30 seconds.

@@ -67,11 +67,19 @@ pub fn Envelope.parse(text: [u8]) -> Envelope fails { std.json.Bad } {
     Envelope { op, seq, kind: EventKind.from_name(name), name, data }
 }
 
-/// Reads `d` as `T`.
+/// Reads `d` as `T`. A value that doesn't fit its field is given up by itself, as in `discord.decode_json`.
 pub fn Envelope.decode<T: std.Json>(env: Envelope) -> T fails { std.json.Bad } {
+    let lost: Vec<str> = []
+    env.decode_noting(mut lost)?
+}
+
+/// As `decode`, and adds the path of every value it gave up to `lost`.
+pub fn Envelope.decode_noting<T: std.Json>(env: Envelope, mut lost: Vec<str>) -> T fails { std.json.Bad } {
     let at: u64 = 0
-    // On its own, `d` can be read again without a `null` that's in the way.
-    let value: T = std.Json.from_json_at(env.data, mut at, 1) catch { _ => return env.raw()?.decode()? }
+    // On its own, `d` can be read again without what's in the way.
+    let value: T = std.Json.from_json_at(env.data, mut at, 1) catch {
+        _ => return discord.decode_json_noting(env.raw()?.text, mut lost)?
+    }
     after_value(env.data, at)?
     value
 }

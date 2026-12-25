@@ -83,6 +83,8 @@ pub shareable service Runner {
     fn recycle(move batch: Batch)
     /// Whether other guilds wait for a worker.
     fn others_wait() -> bool { false }
+    /// Values of an event that couldn't be read, by their paths.
+    fn gave_up(_event: str, _lost: Vec<str>) {}
     fn end_events()
     fn is_stopping() -> bool
     fn finish() -> Vec<SavedSession> fails { RunError }
@@ -120,10 +122,16 @@ pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Clie
     fn recycle(move batch: Batch) { return_mail(fleet, move batch) }
     fn others_wait() -> bool { fleet.due.len() > 0 }
     fn end_events() { end_events(fleet) }
+    fn gave_up(event: str, lost: Vec<str>) { log_lost(event, lost) }
     fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
     fn finish() -> Vec<SavedSession> fails { RunError } {
         finish_fleet(fleet)?
     }
+}
+
+/// Says which values of an event couldn't be read. What they were may be a user's, so it stays out of the log.
+pub fn log_lost(event: str, lost: Vec<str>) needs { std.Log } {
+    std.Log.warn("$event had values that don't fit, which are left out: ${std.text.join(lost, ", ")}")
 }
 
 /// Shared by all layers, so that none forgets the sessions.
@@ -167,7 +175,7 @@ priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_even
     let limit = std.tasks.Tasks.carrier_limit()
     if shape.shards == 0 { fail RunError.NoShards }
     // One more for the caller, and at least one for the shards that are connecting.
-    if shape.shards + shape.workers + 1 >= limit { fail RunError.TooManyShards { limit } }
+    if shape.shards.saturating_add(shape.workers).saturating_add(1) >= limit { fail RunError.TooManyShards { limit } }
     if !shape.can_wait { fail RunError.OutOfDescriptors }
     // Before any thread starts, because a thread takes over which signals are blocked.
     let watched: Vec<std.sys.Signal> = if shape.on_signal is .Some(_) { [.Int, .Term] } else { [] }
@@ -189,8 +197,11 @@ priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_even
                         let .Ok(env) = (try Envelope.parse(message_of(batch, i))) else { continue }
                         if !is_decoded {
                             on_envelope(env)
-                        } else if (try discord.Event.decode(env)) is .Ok(event) {
+                        } else {
+                            let lost: Vec<str> = []
                             // One that isn't even JSON has nothing to show.
+                            let .Ok(event) = (try discord.Event.decode_noting(env, mut lost)) else { continue }
+                            if !lost.is_empty() { Runner.gave_up(std.text.from_utf8_lossy(env.name), lost) }
                             on_event(event)
                         }
                     }

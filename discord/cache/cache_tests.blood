@@ -148,6 +148,14 @@ test "permissions come from the cached roles, overwrites, parent channel and tim
     }
 }
 
+test "a media channel is a channel, although Discord's own file doesn't know it" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        feed("GUILD_CREATE", ACME)?
+        feed("CHANNEL_CREATE", r#"{"id":"8","type":16,"name":"gallery","guild_id":"1","permission_overwrites":[{"id":"1","type":0,"allow":"0","deny":"1024"}]}"#)?
+        assert Cache.permissions(GUILD, BOB, .Some(discord.Snowflake.new(8))) == .Some(NONE)
+    }
+}
+
 test "a kind that's switched off is never stored" {
     provide { std.sys.Clock.Test, Cache.Memory(Config { channels: false, roles: false, members: false, voice_states: false, emojis: false }) } {
         feed("GUILD_CREATE", ACME)?
@@ -157,5 +165,13 @@ test "a kind that's switched off is never stored" {
         assert Cache.guild(GUILD) is .Some(g) && g.member_count == 4
         assert Cache.channels(GUILD).is_empty() && Cache.roles(GUILD).is_empty() && Cache.members(GUILD).is_empty()
         assert Cache.voice_states(GUILD).is_empty() && Cache.emojis(GUILD).is_empty() && Cache.user(ALICE).is_none()
+    }
+}
+
+test "a member count at its edge stays there" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        feed("GUILD_CREATE", r#"{"id":"1","member_count":9223372036854775807}"#)?
+        feed("GUILD_MEMBER_ADD", r#"{"guild_id":"1","user":{"id":"5"}}"#)?
+        assert Cache.guild(GUILD) is .Some(g) && g.member_count == std.i64.MAX
     }
 }

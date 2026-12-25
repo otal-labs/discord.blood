@@ -1,0 +1,102 @@
+namespace drift
+
+/// A table of the documentation that lists an object's fields or an enum's values.
+priv struct Table {
+    /// The page, section, heading and number under it, which find the table again after an update.
+    place: str,
+    /// The type of the library that has these, several as `A|B` if they share them, or `-` for none.
+    type: str = "-",
+    members: Vec<str> = [],
+}
+
+/// One line for each table: type, place and members, with tabs between them.
+priv fn write_extract(tables: Vec<Table>) -> str {
+    std.text.join(["${table.type}\t${table.place}\t${std.text.join(table.members, " ")}\n" for table in tables], "")
+}
+
+priv fn read_extract(source: str) -> Vec<Table> {
+    let tables: Vec<Table> = []
+    for line in source.lines() {
+        let parts = line.split("\t")
+        if parts.len() == 3 { tables.push(Table { type: parts[0].clone(), place: parts[1].clone(), members: parts[2].split(" ") }) }
+    }
+    tables
+}
+
+/// The tables of one page. `page` is its path without the ending.
+priv fn read_page(page: str, source: str) -> Vec<Table> {
+    let tables: Vec<Table> = []
+    let (section, heading) = ("", "")
+    let columns: Vec<str> = []
+    let wanted = false
+    for line in source.lines() {
+        if line.starts_with("#") {
+            heading = plain(line.replace("#", ""))
+            if line.starts_with("## ") || line.starts_with("### ") { section = heading.clone() }
+        }
+        if !line.trim().starts_with("|") { columns = []; continue }
+        let cells = [plain(cell) for cell in line.trim().replace("\\|", "/").split("|")]
+        if columns.is_empty() {
+            columns = [cell.lower() for cell in cells]
+            wanted = is_listing(heading, columns)
+            if wanted {
+                let place = "$page: $section: $heading"
+                let same = tables.count({ table => table.place.starts_with("$place #") })
+                tables.push(Table { place: "$place #${same + 1}" })
+            }
+        } else if wanted && !cells[1].starts_with("--") && !cells[1].starts_with(":-") {
+            if member_in(columns, cells) is .Some(member) {
+                let last = tables.len() - 1
+                tables[last].members.push(member)
+            }
+        }
+    }
+    tables.retain({ table => table.members.len() > 1 })
+    tables
+}
+
+/// Whether a table lists something a type should have. Queries and paths are parameters of functions.
+priv fn is_listing(heading: str, columns: Vec<str>) -> bool {
+    let what = heading.lower()
+    if what.contains("query") || what.contains("path param") || what.contains("header") || what.contains("limits") { return false }
+    is_fields(columns) || value_column(columns).is_some()
+}
+
+priv fn is_fields(columns: Vec<str>) -> bool { columns.len() > 2 && columns[1] == "field" && columns[2] == "type" }
+
+priv fn value_column(columns: Vec<str>) -> Option<u64> {
+    for name in ["value", "id", "integer"] { if columns.find_index({ column => column == name }) is .Some(at) { return .Some(at) } }
+    .None
+}
+
+priv fn member_in(columns: Vec<str>, cells: Vec<str>) -> Option<str> {
+    if is_fields(columns) {
+        let name = cells[1].split("?")[0].split(" ")[0].split("(")[0].clone()
+        let is_name = name != "" && !has_others(name)
+        return if is_name { .Some(name) } else { .None }
+    }
+    let .Some(at) = value_column(columns) else { return .None }
+    if at >= cells.len() { return .None }
+    let value = cells[at].replace("(", "").replace(")", "")
+    if value.contains("<<") { return .Some("1<<${between(value, "<<", "~").trim().split(" ")[0]}") }
+    let word = value.split(" ")[0].clone()
+    if word == "" { .None } else { .Some(word) }
+}
+
+/// Whether a text has anything but lowercase letters, digits and `_`.
+priv fn has_others(text: str) -> bool {
+    let bytes: [u8] = text
+    for c in bytes { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return true } }
+    false
+}
+
+/// A cell or heading without its marks and links.
+priv fn plain(cell: str) -> str {
+    let text = cell.replace("\\", "").replace("*", "").replace("`", "")
+    while true {
+        let open = text.find("](") catch { std.NotFound { .. } => break }
+        let close = text.find_from(")", open) catch { std.NotFound { .. } => break }
+        text = "${text[0..open]}${text[close + 1..]}"
+    }
+    text.replace("[", "").replace("]", "").trim()
+}

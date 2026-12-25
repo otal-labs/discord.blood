@@ -16,7 +16,8 @@ pub fn Snowflake.from_str(text: str) -> Snowflake fails { std.Malformed, std.Ove
 
 /// The smallest ID made at `unix_ms`, for paging through history by time.
 pub fn Snowflake.from_unix_ms(unix_ms: u64) -> Snowflake {
-    Snowflake { value: (std.num.max(unix_ms, DISCORD_EPOCH_MS) - DISCORD_EPOCH_MS) << 22 }
+    // An ID has 42 bits for the time, which last until 2154.
+    Snowflake { value: std.num.min(std.num.max(unix_ms, DISCORD_EPOCH_MS) - DISCORD_EPOCH_MS, std.u64.MAX >> 22) << 22 }
 }
 
 /// When the ID was made, in milliseconds since the Unix epoch.

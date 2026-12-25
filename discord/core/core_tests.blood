@@ -37,3 +37,8 @@ test "raw JSON survives a round trip untouched" {
     let raw: RawJson = std.json.decode("{\"a\": [1, 2]}")?
     assert std.json.encode(raw) == "{\"a\": [1, 2]}"
 }
+
+test "times past what an ID or a timestamp can hold are the last ones they can" {
+    assert Timestamp.from_unix_ms(std.i64.MAX).unix_ns == std.i64.MAX && Timestamp.from_unix_ms(std.i64.MIN).unix_ns == std.i64.MIN
+    assert Snowflake.from_unix_ms(std.u64.MAX).value >> 22 == std.u64.MAX >> 22
+}

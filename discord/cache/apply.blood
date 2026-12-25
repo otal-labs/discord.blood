@@ -50,14 +50,14 @@ priv fn apply(store: Store, config: Config, event: discord.Event) {
             change(store, e.guild_id) { mut g => g.emojis = [emoji_of(x) for x in e.emojis] }
         },
         .GuildMemberAdd(e) => {
-            change(store, e.guild_id) { mut g => g.guild.member_count += 1 }
+            change(store, e.guild_id) { mut g => g.guild.member_count = g.guild.member_count.saturating_add(1) }
             keep_members(store, config, e.guild_id, [e.member.clone()])
         },
         .GuildMemberUpdate(e) => update_member(store, config, e),
         .GuildMemberRemove(e) => {
             let known = false
             change(store, e.guild_id) { mut g =>
-                g.guild.member_count -= 1
+                g.guild.member_count = g.guild.member_count.saturating_sub(1)
                 known = g.members.remove(e.user.id).is_some()
                 let _ = g.voice_states.remove(e.user.id)
             }
