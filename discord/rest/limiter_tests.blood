@@ -170,3 +170,15 @@ test "interactions, each with a lane of its own, don't pile up" {
     }
     assert l.lanes.len() < 3000
 }
+
+test "waiting requests that fit the limit go together" {
+    let l = Limiter.new(50)
+    let first = l.enter("GET /a", Major {}, true, 0)
+    let others = [l.enter("GET /a", Major {}, true, 0) for _ in 0..4]
+    assert l.poll(mut first, 0) == .Send
+    l.finish(first, Reply { status: 200, bucket: "a", limit: 5, remaining: 4, reset_after_ms: 1000 }, 50)
+    for i in 0..4 {
+        assert l.wake.contains(others[i].id)
+        assert l.poll(mut others[i], 50) == .Send
+    }
+}
