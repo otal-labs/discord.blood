@@ -77,7 +77,7 @@ priv const CLOSE_TIMEOUT_NS: u64 = 1_000_000_000
 
 /// Connects, and finishes the TLS and WebSocket handshakes.
 pub fn Socket.dial(url: str, options: Dial) -> Socket needs { Host } fails { Error } {
-    let deadline = std.sys.Clock.now() + options.timeout_ms * 1_000_000
+    let deadline = std.sys.Clock.now().saturating_add(options.timeout_ms.saturating_mul(1_000_000))
     let target = http.ws_parse_url(url) catch { _ => fail Error.BadUrl }
     let is_secure = target.scheme == .Https
     if !is_secure && !options.allow_insecure { fail Error.Insecure }

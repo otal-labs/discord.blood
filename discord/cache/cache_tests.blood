@@ -144,3 +144,11 @@ test "a kind that's switched off is never stored" {
         assert Cache.voice_states(GUILD).is_empty() && Cache.emojis(GUILD).is_empty() && Cache.user(ALICE).is_none()
     }
 }
+
+test "a member count at its edge stays there" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        feed("GUILD_CREATE", r#"{"id":"1","member_count":9223372036854775807}"#)?
+        feed("GUILD_MEMBER_ADD", r#"{"guild_id":"1","user":{"id":"5"}}"#)?
+        assert Cache.guild(GUILD) is .Some(g) && g.member_count == std.i64.MAX
+    }
+}

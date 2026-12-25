@@ -4,8 +4,8 @@ namespace discord
 @derive(std.Copy, std.Default, std.Eq, std.Ord, std.Hash)
 pub struct Timestamp { pub unix_ns: i64 = 0 }
 
-/// Traps past the year 2262.
-pub fn Timestamp.from_unix_ms(unix_ms: i64) -> Timestamp { Timestamp { unix_ns: unix_ms * 1_000_000 } }
+/// The nearest moment there is, for one before the year 1677 or after 2262.
+pub fn Timestamp.from_unix_ms(unix_ms: i64) -> Timestamp { Timestamp { unix_ns: unix_ms.saturating_mul(1_000_000) } }
 
 pub fn Timestamp.unix_ms(t: Timestamp) -> i64 { t.unix_ns / 1_000_000 }
 
