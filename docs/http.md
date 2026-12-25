@@ -28,7 +28,8 @@ the same `Event` as from the gateway. The others are `Event.Unknown`:
 
 ```blood
 .Event(.Unknown { name, data }) => if name == "APPLICATION_AUTHORIZED" {
-    let added: discord.ApplicationAuthorized = data.decode() ?? discord.ApplicationAuthorized {}
+    let added: Option<discord.ApplicationAuthorized> = try data.decode()
+    if added is .Some(app) { std.sys.Stdio.eprintln("${app.user.username} added the app") }
 },
 ```
 
