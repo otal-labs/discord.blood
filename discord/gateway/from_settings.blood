@@ -21,9 +21,7 @@ pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
     fn end_events() { for lane in fleet.lanes { lane.close() } }
     fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
     fn finish() -> Vec<SavedSession> fails { RunError } {
-        let refusal = fleet.shared.with { mut s => s.refusal }
-        if refusal is .Some(why) { fail RunError.Refused(why) }
-        []
+        finish_fleet(fleet)?
     }
 }
 
@@ -45,6 +43,7 @@ priv fn fleet_from_settings() -> Fleet needs { std.sys.Clock, std.sys.Poll, std.
         first_shard: settings.first_shard,
         end_shard: settings.end_shard,
     }
+        sessions: settings.sessions.clone(),
     if settings.gateway_url is .Some(url) {
         config.url = url.clone()
         config.allow_insecure = true

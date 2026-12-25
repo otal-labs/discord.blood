@@ -30,6 +30,8 @@ pub struct Config {
     pub public: bool = false,
     /// Another server than Discord's, for tests. The token then travels in the clear.
     pub api_url: Option<str> = .None,
+    /// Sessions that `gateway.run` returned earlier, to continue instead of starting over.
+    pub sessions: Vec<gateway.SavedSession> = [],
     pub gateway_url: Option<str> = .None,
 }
 
