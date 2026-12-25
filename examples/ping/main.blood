@@ -1,0 +1,20 @@
+namespace ping
+
+@derive(discord.Commands)
+enum Command {
+    /// Answers "Pong!"
+    Ping,
+}
+
+fn on_update(update: discord.Update<Command>) needs { discord.Rest } fails { discord.Error } {
+    match update {
+        .Command { ctx, command } => match command { .Ping => ctx.reply("Pong!")? },
+        _ => {},
+    }
+}
+
+pub fn main() needs { std.sys.Env } fails { discord.Error } {
+    provide { http.Client.Host, discord.Settings.Of(discord.Config.from_env()?), discord.Live } {
+        discord.run<Command>() { update => try on_update(update) }?
+    }
+}

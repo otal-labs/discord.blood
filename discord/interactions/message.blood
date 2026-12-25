@@ -1,0 +1,29 @@
+/// What the functions of `Context` share. It isn't meant for a bot.
+namespace discord.interactions
+
+pub fn message(text: str, options: discord.Reply) -> discord.IncomingWebhookInteractionRequest {
+    let flags = if options.ephemeral { discord.MessageFlags.EPHEMERAL } else { discord.MessageFlags {} }
+    let components: Vec<discord.MessageComponent> = []
+    let is_layout = options.components.any { component => !(component is .ActionRow(_)) }
+    if is_layout {
+        flags = flags.union(discord.MessageFlags.IS_COMPONENTS_V2)
+        if text != "" { components.push(discord.ui.text(text)) }
+    }
+    for component in options.components { components.push(component.clone()) }
+    discord.IncomingWebhookInteractionRequest {
+        content: if is_layout || text == "" { .None } else { .Some(text.clone()) },
+        embeds: if options.embeds.is_empty() { .None } else { .Some(options.embeds.clone()) },
+        components: if components.is_empty() { .None } else { .Some(components) },
+        allowed_mentions: options.allowed_mentions.clone(),
+        flags: if flags.bits == 0 { .None } else { .Some(flags) },
+    }
+}
+
+pub fn or_null<T: std.Clone>(value: Option<T>) -> discord.Nullable<T> { match value { .Some(x) => .Value(x.clone()), .None => .Null } }
+
+pub fn if_set<T: std.Clone>(value: Option<T>) -> Option<discord.Nullable<T>> { match value { .Some(x) => .Some(.Value(x.clone())), .None => .None } }
+
+/// What of `wanted` isn't in `has`. An administrator has everything.
+pub fn missing_permissions(has: discord.Permissions, wanted: discord.Permissions) -> discord.Permissions {
+    if has.contains(discord.Permissions.ADMINISTRATOR) { discord.Permissions {} } else { wanted.without(has) }
+}

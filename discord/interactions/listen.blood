@@ -1,0 +1,43 @@
+namespace discord.interactions
+
+/// Registers the commands and returns how many handlers may run at once.
+pub fn prepare<C: discord.Commands>() -> u64
+    needs { discord.Rest, discord.Settings, discord.gateway.Runner, std.tasks.Tasks } fails { discord.Error } {
+    let settings = discord.Settings.read()
+    if settings.register {
+        let _ = discord.register_commands<C>(discord.rest.get_my_application()?.id, guild_id: settings.register_in)?
+    }
+    let handlers = std.num.max(settings.handlers, 1)
+    let limit = std.tasks.Tasks.carrier_limit()
+    let shape = discord.gateway.Runner.shape()
+    if shape.shards + shape.workers + handlers >= limit {
+        fail .CannotRun { detail: "${shape.shards} shards and $handlers handlers need more than the $limit threads this system allows" }
+    }
+    handlers
+}
+
+pub fn listen() needs { Queue, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
+    let _ = discord.gateway.run({ event => Queue.push(event.clone()) }) catch {
+        discord.gateway.RunError.Refused(why) => fail refused(why),
+        discord.gateway.RunError.TooManyShards { limit } => fail too_many_shards(limit),
+        std.sys.IoError { kind, .. } => fail no_signals(kind),
+    }
+}
+
+/// The cache sees the events of each guild in their order, before a handler gets them.
+pub fn listen_with_cache() needs { Queue, discord.cache.Cache, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
+    let _ = discord.gateway.run({ event =>
+        discord.cache.Cache.update(event)
+        Queue.push(event.clone())
+    }) catch {
+        discord.gateway.RunError.Refused(why) => fail refused(why),
+        discord.gateway.RunError.TooManyShards { limit } => fail too_many_shards(limit),
+        std.sys.IoError { kind, .. } => fail no_signals(kind),
+    }
+}
+
+priv fn refused(why: discord.gateway.Refusal) -> discord.Error { .CannotRun { detail: "$why" } }
+
+priv fn too_many_shards(limit: u64) -> discord.Error { .CannotRun { detail: "more shards than the $limit threads this system allows" } }
+
+priv fn no_signals(kind: std.sys.IoKind) -> discord.Error { .CannotRun { detail: "it can't watch the system's signals: $kind" } }

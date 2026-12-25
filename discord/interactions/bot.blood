@@ -1,0 +1,32 @@
+namespace discord
+
+/// What a bot's handlers share: who waits for a click or a message, and cooldowns.
+pub shareable service Bot {
+    /// Takes the next turn of `key`, or says how many milliseconds are left until there is one.
+    fn take_turn(key: str, every_ms: u64) -> Option<u64>
+    /// Sends events that fit `filter` to `to` from now on, instead of to the bot's handler. `wait_for` does all of
+    /// this for you.
+    fn watch(filter: interactions.Filter, move to: std.sync.Sink<Event>) -> u64
+    fn unwatch(watch: u64)
+    /// Returns an event that a watch got and doesn't want. It goes to the next one, or to the bot's handler. It's lost
+    /// if a thousand events are waiting already.
+    fn hand_back(watch: u64, move event: Event)
+    /// Writes a line to the log.
+    fn log(line: str)
+}
+
+/// Keeps it all in this process's memory.
+pub layer Bot.Live: Bot, interactions.Queue needs { std.sys.Clock, std.sys.Stdio } {
+    let desk: interactions.Desk = interactions.open_desk()
+    defer interactions.close_desk(move desk)
+
+    fn take_turn(key: str, every_ms: u64) -> Option<u64> { interactions.take_turn(desk, key, every_ms, std.sys.Clock.now() / 1_000_000) }
+    fn watch(filter: interactions.Filter, move to: std.sync.Sink<Event>) -> u64 { interactions.add_watch(desk, filter, move to) }
+    fn unwatch(watch: u64) { interactions.remove_watch(desk, watch) }
+    fn hand_back(watch: u64, move event: Event) { interactions.hand_back(desk, move event, watch) }
+    fn log(line: str) { std.sys.Stdio.eprintln(line) }
+
+    fn push(move event: Event) { interactions.enqueue(desk, move event, 0) }
+    fn next() -> Option<Event> { interactions.next_unclaimed(desk) }
+    fn end() { interactions.end_queue(desk) }
+}
