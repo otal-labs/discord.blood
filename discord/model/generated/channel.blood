@@ -296,7 +296,7 @@ pub struct CreatedThread {
     pub member_count: i64 = 0,
     pub total_message_sent: i64 = 0,
     pub applied_tags: Option<Vec<Snowflake>> = .None,
-    pub member: Option<ThreadMember> = .None,
+    pub member: Option<Boxed<ThreadMember>> = .None,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -492,7 +492,7 @@ pub struct Thread {
     pub member_count: i64 = 0,
     pub total_message_sent: i64 = 0,
     pub applied_tags: Option<Vec<Snowflake>> = .None,
-    pub member: Option<ThreadMember> = .None,
+    pub member: Option<Boxed<ThreadMember>> = .None,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)

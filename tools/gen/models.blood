@@ -203,7 +203,10 @@ priv fn add_struct(mut g: Gen, spec: std.json.Value, name: str, schema: std.json
         if place.response {
             if ty.code == "NullMarker" || (always && !ty.nullable) {
                 code.push("    pub $label: ${ty.code} = ${ty.default},\n")
-            } else { code.push("    pub $label: Option<${ty.code}> = .None,\n") }
+            } else {
+                let held = if is_boxed(ty.code) { "Boxed<${ty.code}>" } else { ty.code.clone() }
+                code.push("    pub $label: Option<$held> = .None,\n")
+            }
         } else if always {
             if ty.nullable { code.push("    pub $label: Option<${ty.code}>,\n") }
             else if items(property, "enum").len() == 1 { code.push("    pub $label: ${ty.code} = ${ty.default},\n") }

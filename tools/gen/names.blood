@@ -57,6 +57,17 @@ priv fn is_skipped(schema: str) -> bool {
     }
 }
 
+/// Types of 500 bytes and more that many answers leave out. As a field that may be missing they go on the heap:
+/// `Message` takes 1.8 KB with them there, and 12 KB without.
+priv fn is_boxed(name: str) -> bool {
+    match name {
+        "Application" | "BasicApplicationResponseWithBot" | "InviteApplication" => true,
+        "BasicMessage" | "InteractionCallbackResource" | "InteractionMetadata" | "MessageInteraction" => true,
+        "ResolvedObjects" | "ScheduledEvent" | "Thread" | "ThreadMember" => true,
+        _ => false,
+    }
+}
+
 /// Hand-written flag types, for the integer fields whose name ends in `flags`. The first row that matches the
 /// schema's name counts. Discord doesn't document the others, so they stay numbers.
 priv struct FlagType { schema: str, name: str }

@@ -75,7 +75,7 @@ pub struct Interaction {
 @derive(std.Json, std.Eq, std.Show)
 pub struct InteractionCallback {
     pub interaction: Interaction = Interaction {},
-    pub resource: Option<InteractionCallbackResource> = .None,
+    pub resource: Option<Boxed<InteractionCallbackResource>> = .None,
 }
 
 @derive(std.Eq, std.Show)
