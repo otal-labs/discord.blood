@@ -1,0 +1,86 @@
+namespace discord.gateway
+
+/// Something a bot can ask of the gateway once its shard is ready.
+@derive(std.Eq, std.Show)
+pub enum Command {
+    UpdatePresence(Presence),
+    UpdateVoiceState(VoiceStateUpdate),
+    RequestMembers(MemberQuery),
+    /// Answered by one `SoundboardSounds` event per guild.
+    RequestSoundboardSounds { guild_ids: Vec<discord.Snowflake> },
+    /// Answered by a `ChannelInfo` event with the voice status and start time of the guild's channels.
+    RequestChannelInfo { guild_id: discord.Snowflake },
+}
+
+/// What the bot's profile shows.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Presence {
+    /// When the bot went idle, in Unix milliseconds.
+    pub since: Option<u64> = .None,
+    pub activities: Vec<Activity> = [],
+    pub status: Status = .Online,
+    pub afk: bool = false,
+}
+
+@derive(std.Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Status { Online, Dnd, Idle, Invisible, Offline }
+
+/// Joins, moves between or leaves (`channel_id: .None`) voice channels.
+@derive(std.Copy, std.Eq, std.Show, std.Json)
+pub struct VoiceStateUpdate {
+    pub guild_id: discord.Snowflake,
+    pub channel_id: Option<discord.Snowflake>,
+    pub self_mute: bool = false,
+    pub self_deaf: bool = false,
+}
+
+/// Which members to fetch: those whose name starts with `query`, or those in `user_ids`. The default asks for all of
+/// them, which needs `Intents.GUILD_MEMBERS` and works once per guild every 30 seconds.
+@derive(std.Eq, std.Show, std.Json)
+pub struct MemberQuery {
+    pub guild_id: discord.Snowflake,
+    @std.Json(omit_empty: true) pub query: Option<str> = .Some(""),
+    /// At most 100 with a `query`. 0 with an empty one means everybody.
+    pub limit: u64 = 0,
+    /// Needs `Intents.GUILD_PRESENCES`.
+    pub presences: bool = false,
+    /// At most 100. Set `query` to `.None` with it.
+    @std.Json(omit_empty: true) pub user_ids: Vec<discord.Snowflake> = [],
+    /// Comes back in the answer. At most 32 bytes.
+    @std.Json(omit_empty: true) pub nonce: str = "",
+}
+
+/// Discord closes the connection on anything longer.
+pub const MAX_PAYLOAD_BYTES: u64 = 4096
+
+/// The command is longer than `MAX_PAYLOAD_BYTES`. Ask for fewer guilds or members at a time.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct CommandTooLong { pub bytes: u64 }
+
+pub fn Command.encode(command: Command) -> str fails { CommandTooLong } {
+    let text = match command {
+        .UpdatePresence(presence) => payload(3, presence),
+        .UpdateVoiceState(update) => payload(4, update),
+        .RequestMembers(query) => payload(8, query),
+        .RequestSoundboardSounds { guild_ids } => payload(31, GuildIds { guild_ids: guild_ids.clone() }),
+        .RequestChannelInfo { guild_id } => payload(43, ChannelInfoQuery { guild_id }),
+    }
+    if text.len() > MAX_PAYLOAD_BYTES { fail CommandTooLong { bytes: text.len() } }
+    text
+}
+
+@derive(std.Json)
+priv struct GuildIds { guild_ids: Vec<discord.Snowflake> }
+
+@derive(std.Json)
+priv struct ChannelInfoQuery { guild_id: discord.Snowflake, fields: Vec<str> = ["status", "voice_start_time"] }
+
+priv fn payload<T: std.Json>(op: u64, data: T) -> str {
+    let w = std.json.Writer.new()
+    w.object { w =>
+        w.field_u64("op", op)
+        w.field("d", data)
+    }
+    w.finish()
+}

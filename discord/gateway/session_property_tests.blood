@@ -1,0 +1,175 @@
+namespace discord.gateway
+
+/// A gateway as the shard sees it, with what the rules allow the shard to do next.
+priv struct FakeGateway {
+    now: u64 = 0,
+    connected: bool = false,
+    greeted: bool = false,
+    /// Identify or Resume came on this connection.
+    authenticated: bool = false,
+    slot: Option<u64> = .None,
+    seq: u64 = 0,
+    /// The session the shard may resume, and the last event it got in it.
+    session: Option<str> = .None,
+    sessions: u64 = 0,
+    last_beat: u64 = 0,
+    sent: Vec<u64> = [],
+    refused: bool = false,
+}
+
+@derive(std.Json)
+priv struct SentFrame { op: u64, d: discord.RawJson }
+
+@derive(std.Json)
+priv struct SentResume { session_id: str, seq: u64 }
+
+/// Does what the shard says until it waits. Returns the broken rule, or "".
+priv fn obey(mut g: FakeGateway, mut s: Session, mut t: std.Tape) -> str fails { std.json.Bad } {
+    // Three steps get a shard from one wait to the next, so a longer run is a busy loop.
+    for _ in 0..8 {
+        match s.step(g.now) {
+            .Connect { url } => {
+                if g.connected { return "connects twice" }
+                if g.refused { return "connects after a refusal" }
+                if t.pick(4) == 3 {
+                    s.closed(.None, g.now)
+                    continue
+                }
+                g = FakeGateway { connected: true, greeted: false, authenticated: false, slot: .None, last_beat: g.now, sent: [], ..g }
+                s.opened(g.now)
+            },
+            .Send { text } => {
+                if !g.connected || !g.greeted { return "sends before Hello" }
+                g.sent.push(g.now)
+                let frame: SentFrame = std.json.decode(text)?
+                match frame.op {
+                    1 => {
+                        let want = if g.session.is_some() { "${g.seq}" } else { "null" }
+                        if frame.d.text != want { return "heartbeat with ${frame.d.text}, not $want" }
+                        if g.now > g.last_beat + 41_250 { return "misses a heartbeat" }
+                        g.last_beat = g.now
+                    },
+                    2 => {
+                        if g.authenticated { return "identifies twice" }
+                        if g.session.is_some() { return "identifies with a session to resume" }
+                        if g.now < (g.slot ?? std.u64.MAX) { return "identifies before its slot" }
+                        g.authenticated = true
+                    },
+                    6 => {
+                        if g.authenticated { return "resumes twice" }
+                        let resume: SentResume = frame.d.decode()?
+                        if g.session != .Some(resume.session_id) || resume.seq != g.seq { return "resumes the wrong place" }
+                        g.authenticated = true
+                    },
+                    _ => return "sends an unknown opcode",
+                }
+            },
+            .Close { code } => {
+                if !g.connected { return "closes twice" }
+                if code == 1000 || code == 1001 { return "ends a session it may resume" }
+                g.connected = false
+            },
+            .ReserveIdentify => {
+                g.slot = .Some(g.now + t.pick(90_000))
+                s.identify_at(g.slot ?? 0)
+            },
+            .Wait { until } => {
+                if until <= g.now { return "waits for the past" }
+                if g.greeted && g.connected && until > g.last_beat + 41_250 { return "plans a late heartbeat" }
+                return ""
+            },
+            .Refused(_) => return if g.refused { "" } else { "gives up without a reason" },
+            .Stopped => return "stops unasked",
+        }
+    }
+    "never waits"
+}
+
+/// Lets up to `ms` go by, but wakes the shard when it asked for it. Only right after `obey`: it drops other steps.
+priv fn pass(mut g: FakeGateway, mut s: Session, ms: u64) {
+    if s.step(g.now) is .Wait { until } { g.now = std.num.min(g.now + ms, until) }
+}
+
+priv fn say(mut g: FakeGateway, mut s: Session, text: str) {
+    let _ = s.receive(text, g.now)
+}
+
+priv fn dispatch(mut g: FakeGateway, mut s: Session, name: str, data: str) {
+    g.seq += 1
+    say(mut g, mut s, "{\"t\":\"$name\",\"s\":${g.seq},\"op\":0,\"d\":$data}")
+}
+
+/// What a gateway does when all is well: greet, start or continue a session, acknowledge.
+priv fn behave(mut g: FakeGateway, mut s: Session) {
+    if !g.connected { return }
+    if !g.greeted {
+        g.greeted = true
+        g.last_beat = g.now
+        say(mut g, mut s, HELLO)
+    } else if g.authenticated && !s.is_ready() {
+        if g.session.is_some() {
+            dispatch(mut g, mut s, "RESUMED", "{}")
+        } else {
+            g.sessions += 1
+            g.seq = 0
+            let id = "session-${g.sessions}"
+            g.session = .Some(id.clone())
+            dispatch(mut g, mut s, "READY", "{\"session_id\":\"$id\",\"resume_gateway_url\":\"wss://resume.example.com\"}")
+        }
+    } else {
+        say(mut g, mut s, ACK)
+    }
+}
+
+priv fn misbehave(mut g: FakeGateway, mut s: Session, mut t: std.Tape) {
+    if !g.connected { return }
+    match t.pick(8) {
+        0 => say(mut g, mut s, "{\"op\":7,\"d\":null}"),
+        1 => {
+            g.session = .None
+            say(mut g, mut s, "{\"op\":9,\"d\":false}")
+        },
+        2 => say(mut g, mut s, "{\"op\":9,\"d\":true}"),
+        3 => {
+            g.connected = false
+            s.closed(.None, g.now)
+        },
+        4 => {
+            let code = 4000 + t.pick(15)
+            if code == 4003 || code == 4007 || code == 4009 { g.session = .None }
+            g.refused = code == 4004 || code >= 4010
+            g.connected = false
+            s.closed(.Some(code.to_u16()), g.now)
+        },
+        5 => say(mut g, mut s, "{\"op\":1,\"d\":null}"),
+        6 => say(mut g, mut s, "{\"op\":99}"),
+        _ => if g.greeted { say(mut g, mut s, HELLO) },
+    }
+}
+
+test "whatever the gateway does, a shard keeps the rules and comes back once it behaves" {
+    verify.property(seed: 3, trials: 1500) { mut t =>
+        let s = new_session(t.draw<u64>())
+        let g = FakeGateway {}
+        let broken = ""
+        for _ in 0..60 {
+            broken = obey(mut g, mut s, mut t) catch { std.json.Bad { .. } => "sends broken JSON" }
+            if broken != "" || g.refused { break }
+            match t.pick(4) {
+                0 => misbehave(mut g, mut s, mut t),
+                1 => if g.authenticated && s.is_ready() { dispatch(mut g, mut s, "TYPING_START", "{}") },
+                2 => behave(mut g, mut s),
+                _ => pass(mut g, mut s, t.pick(60_000)),
+            }
+        }
+        // Ten calm minutes are more than any backoff and identify slot.
+        let calm_until = g.now + 600_000
+        while broken == "" && !g.refused && g.now < calm_until && !s.is_ready() {
+            broken = obey(mut g, mut s, mut t) catch { std.json.Bad { .. } => "sends broken JSON" }
+            pass(mut g, mut s, 500)
+            behave(mut g, mut s)
+        }
+        t.show("broken rule", broken)
+        broken == "" && (g.refused || s.is_ready())
+    }
+}
