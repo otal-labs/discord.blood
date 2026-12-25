@@ -7,6 +7,10 @@ pub struct Config {
     /// The events the handler wants besides interactions. They also choose the intents, and Discord doesn't even send
     /// what isn't here.
     pub events: Vec<gateway.EventKind> = [],
+    /// What the cache of `run_with_cache` keeps. The events for that come by themselves, and the handler doesn't see them.
+    /// For members that stay right, add `Intents.GUILD_MEMBERS` to `more_intents`: it's privileged, so nothing asks for
+    /// it by itself.
+    pub cache: Option<cache.Config> = .None,
     /// More intents than `events` needs, such as `Intents.MESSAGE_CONTENT` to see what other people write.
     pub more_intents: gateway.Intents = gateway.Intents { bits: 0 },
     pub presence: Option<gateway.Presence> = .None,
@@ -14,6 +18,9 @@ pub struct Config {
     pub handlers: u64 = 32,
     /// How many more can wait. Past it, waiting handlers count as running. Each has a thread.
     pub waiting_handlers: u64 = 96,
+    /// How many events may wait while all handlers are busy. Past it new ones are refused, and the log says so. A click
+    /// that a handler waits for always gets through.
+    pub queued_events: u64 = 10_000,
     /// Whether `discord.run` registers the commands when it starts.
     pub register: bool = true,
     /// Registers them for one guild instead of everywhere.
@@ -23,6 +30,8 @@ pub struct Config {
     /// This process runs the shards from `first_shard` up to, but not including, `end_shard`.
     pub first_shard: u64 = 0,
     pub end_shard: Option<u64> = .None,
+    /// Sessions that `gateway.run` returned earlier, to continue instead of starting over.
+    pub sessions: Vec<gateway.SavedSession> = [],
     /// Whether `discord.serve` listens on all of the machine's addresses.
     pub public: bool = false,
     /// Another server than Discord's, for tests. The token then travels in the clear.
@@ -39,7 +48,17 @@ pub fn Config.from_env() -> Config needs { std.sys.Env } { Config { token: (std.
 pub fn Config.intents(config: Config) -> gateway.Intents {
     let intents = config.more_intents
     for kind in config.events { intents = intents.with(kind.intents_to_ask()) }
+    if config.cache is .Some(cached) {
+        for kind in cached.events() { intents = intents.with(kind.intents().without(gateway.Intents.PRIVILEGED)) }
+    }
     intents
+}
+
+/// The events the handler gets.
+pub fn Config.event_set(config: Config) -> gateway.EventSet {
+    let events: Vec<gateway.EventKind> = [.InteractionCreate]
+    for kind in config.events { events.push(kind) }
+    gateway.EventSet.of(events)
 }
 
 /// Where the layers of `discord.Live` read the bot's `Config`.
@@ -56,6 +75,7 @@ pub layer Rest.FromSettings: Rest needs { http.Client, std.sys.Clock, Settings }
     defer rest.close_line(move line)
 
     fn execute(request: rest.Request) -> rest.Response fails { Error } { rest.send(line, config, request)? }
+    fn hurry(is_on: bool) { rest.hurry_line(line, is_on) }
 }
 
 /// Everything `discord.run` needs. Provide it together with `http.Client.Host` and `Settings.Of(...)`.

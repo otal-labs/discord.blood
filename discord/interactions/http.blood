@@ -31,7 +31,7 @@ pub layer Endpoint(public_key: str): http.App needs { Queue, std.sys.Clock, std.
             .Nothing => http.Response.empty(204),
             .Bad => http.Response.status(400),
             // Discord wants these without a body.
-            .Handle { event, status } => http.Response.empty(if Queue.push_now(move event) { status } else { 503 }),
+            .Handle { event, status } => http.Response.empty(if Queue.push(move event) { status } else { 503 }),
         }
     }
 }

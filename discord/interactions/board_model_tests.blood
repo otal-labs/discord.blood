@@ -1,0 +1,279 @@
+namespace discord.interactions
+
+/// Goes through everything a few threads can do to a `Board`. The model has no rules of its own about events: each
+/// step calls the board itself, and `check` compares where the events and threads are afterwards.
+@derive(std.Copy)
+priv struct BoardModel {
+    threads: u64 = 3,
+    places: u64 = 1,
+    room: u64 = 1,
+    events: u64 = 4,
+    /// Plants a bug: whom the board wants to wake sleeps on.
+    is_deaf: bool = false,
+}
+
+/// An odd number is a click, which handlers wait for. An even one is a command.
+priv struct WantsClicks {}
+
+impl Wants<u64> for WantsClicks { fn wants(filter: Self, event: u64) -> bool { event % 2 == 1 } }
+
+@derive(std.Copy, std.Eq, std.Hash, std.Show)
+priv enum Thread {
+    Free,
+    /// In `take`, asleep or just woken.
+    Asleep { id: u64 },
+    Woken { id: u64 },
+    Handling { event: u64, has_waited: bool },
+    /// In a wait, about to look for an event or asleep until one comes.
+    Looking { event: u64, watch: u64 },
+    Dozing { event: u64, watch: u64 },
+    Gone,
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+priv enum Move {
+    Push { is_click: bool },
+    Take { thread: u64 },
+    /// The thread's task is cancelled while it sleeps, or in the moment it wakes.
+    Cancel { thread: u64 },
+    Finish { thread: u64 },
+    Wait { thread: u64 },
+    /// Looks for an event, and keeps it or hands it back.
+    Look { thread: u64, is_wanted: bool },
+    /// The time is up, or the task was cancelled.
+    GiveUp { thread: u64 },
+    End,
+}
+
+priv struct Scene {
+    board: Board<WantsClicks, u64>,
+    threads: Vec<Thread>,
+    pushed: Vec<u64> = [],
+    handled: Vec<u64> = [],
+    refused: Vec<u64> = [],
+    /// A rule about a single step that was broken in it.
+    broken: Option<str> = .None,
+}
+
+/// All that tells two scenes apart. The board only compares IDs, so their order stands in for them, and it doesn't know
+/// one thread from another.
+priv fn Scene.key(s: Scene) -> Vec<u64> {
+    let ids = s.board.sleepers.clone()
+    for i in 0..s.board.queue.len() { if s.board.queue.get(i) is .Some(q) { ids.push(q.after) } }
+    for w in s.board.watches { ids.push(w.id) }
+    for t in s.threads { if t is .Woken { id } { ids.push(id) } }
+    ids.sort()
+
+    let key: Vec<u64> = [s.board.busy, if s.board.is_over { 1 } else { 0 }, s.board.queue.len()]
+    for i in 0..s.board.queue.len() { if s.board.queue.get(i) is .Some(q) { key.push(q.event); key.push(rank(ids, q.after)) } }
+    for w in s.board.watches {
+        key.push(rank(ids, w.id) + 1000)
+        for i in 0..w.inbox.len() { if w.inbox.get(i) is .Some(e) { key.push(e.to_owned()) } }
+    }
+    key.push(2000)
+    for id in s.board.sleepers { key.push(rank(ids, id)) }
+    for list in [s.pushed.view_of(), s.handled.view_of(), s.refused.view_of()] {
+        key.push(3000)
+        for e in list { key.push(e) }
+    }
+    let threads = [match t {
+        .Free => 0u64,
+        .Asleep { id } => 1 + 10 * rank(ids, id),
+        .Woken { id } => 2 + 10 * rank(ids, id),
+        .Handling { event, has_waited } => (if has_waited { 3 } else { 4 }) + 10 * event,
+        .Looking { event, watch } => 5 + 10 * event + 1000 * rank(ids, watch),
+        .Dozing { event, watch } => 6 + 10 * event + 1000 * rank(ids, watch),
+        .Gone => 7,
+    } for t in s.threads]
+    threads.sort()
+    key.append_move(move threads)
+    if s.broken.is_some() { key.push(4000) }
+    key
+}
+
+priv fn rank(ids: Vec<u64>, id: u64) -> u64 {
+    let below: u64 = 0
+    for i in 0..ids.len() { if ids[i] < id && (i == 0 || ids[i] != ids[i - 1]) { below += 1 } }
+    below
+}
+
+impl std.Eq for Scene { fn eq(a: Self, b: Self) -> bool { a.key() == b.key() } }
+impl std.Hash for Scene { fn hash(x: Self) -> u64 { std.Hash.hash(x.key()) } }
+
+priv fn Scene.refuse(mut s: Scene, event: u64, why_not: str) {
+    s.refused.push(event)
+    if why_not != "" { s.broken = .Some(why_not.clone()) }
+}
+
+impl verify.Model<Scene, Move> for BoardModel {
+    fn init(m: Self, mut out: Vec<Scene>) {
+        out.push(Scene { board: Board { places: m.places, room: m.room }, threads: Vec.filled(m.threads, Thread.Free) })
+    }
+
+    fn actions(m: Self, s: Scene, mut out: Vec<Move>) {
+        if s.pushed.len() < m.events { out.push(.Push { is_click: false }); out.push(.Push { is_click: true }) }
+        if !s.board.is_over { out.push(.End) }
+        for thread in 0..s.threads.len() {
+            match s.threads[thread] {
+                .Free => out.push(.Take { thread }),
+                .Woken { .. } => { out.push(.Take { thread }); out.push(.Cancel { thread }) },
+                .Asleep { .. } => out.push(.Cancel { thread }),
+                .Handling { event, has_waited } => {
+                    out.push(.Finish { thread })
+                    if !has_waited && event % 2 == 0 { out.push(.Wait { thread }) }
+                },
+                .Looking { .. } => {
+                    out.push(.Look { thread, is_wanted: true })
+                    out.push(.Look { thread, is_wanted: false })
+                    out.push(.GiveUp { thread })
+                },
+                .Dozing { .. } => out.push(.GiveUp { thread }),
+                .Gone => {},
+            }
+        }
+    }
+
+    fn step(m: Self, before: Scene, a: Move) -> Option<Scene> {
+        let s = before.clone()
+        match a {
+            .Push { is_click } => {
+                let event = s.pushed.len() * 2 + (if is_click { 1 } else { 0 })
+                let (is_over, has_room) = (s.board.is_over, s.board.queue.len() < m.room)
+                let is_awaited = is_click && !s.board.watches.is_empty()
+                s.pushed.push(event)
+                if !s.board.push(event) {
+                    s.refuse(event, if is_awaited { "a click that somebody waits for is refused" } else if !is_over && has_room { "refused with room left" } else { "" })
+                }
+            },
+            .Take { thread } => s.threads[thread] = match s.board.take() {
+                .Event(event) => .Handling { event, has_waited: false },
+                .Sleep(id) => .Asleep { id },
+                .Over => .Gone,
+            },
+            .Cancel { thread } => {
+                match s.threads[thread] { .Asleep { id } | .Woken { id } => s.board.leave(id), _ => return .None }
+                s.threads[thread] = .Gone
+            },
+            .Finish { thread } => {
+                let .Handling { event, .. } = s.threads[thread] else { return .None }
+                s.board.done()
+                s.handled.push(event)
+                s.threads[thread] = .Free
+            },
+            .Wait { thread } => {
+                let .Handling { event, .. } = s.threads[thread] else { return .None }
+                s.threads[thread] = .Looking { event, watch: s.board.watch(WantsClicks {}) }
+            },
+            .Look { thread, is_wanted } => {
+                let .Looking { event, watch } = s.threads[thread] else { return .None }
+                match s.board.poll(watch) {
+                    .Event(click) => if is_wanted {
+                        s.handled.push(click)
+                        s.stop_waiting(thread, event, watch)
+                    } else if !s.board.hand_back(watch, click) {
+                        s.refuse(click, if s.board.is_over { "" } else { "a click handed back is refused" })
+                    } else if s.board.watches.any({ w => w.id == watch && w.inbox.back() is .Some(last) && last == click }) {
+                        s.broken = .Some("a click comes back to who didn't want it")
+                    },
+                    .Sleep(_) => s.threads[thread] = .Dozing { event, watch },
+                    .Over => s.stop_waiting(thread, event, watch),
+                }
+            },
+            .GiveUp { thread } => match s.threads[thread] {
+                .Looking { event, watch } | .Dozing { event, watch } => s.stop_waiting(thread, event, watch),
+                _ => return .None,
+            },
+            .End => s.lose(before, s.board.end()),
+        }
+        for id in std.mem.take(mut s.board.wake) {
+            if m.is_deaf { continue }
+            for t in mut s.threads {
+                match t {
+                    .Asleep { id: mine } => if mine == id { t = .Woken { id } },
+                    .Dozing { event, watch } => if watch == id { t = .Looking { event, watch } },
+                    _ => {},
+                }
+            }
+        }
+        s.handled.sort()
+        s.refused.sort()
+        .Some(s)
+    }
+
+    fn check(m: Self, s: Scene, mut broken: Vec<verify.FailureId>) {
+        if s.rule_broken() is .Some(rule) { broken.push(verify.FailureId.invariant("state", .Custom(rule))) }
+    }
+}
+
+priv fn Scene.stop_waiting(mut s: Scene, thread: u64, event: u64, watch: u64) {
+    let before = s.clone()
+    s.threads[thread] = .Handling { event, has_waited: true }
+    s.lose(before, s.board.unwatch(watch))
+}
+
+/// Notes `count` events the board says are lost. They're those that it held before and doesn't now.
+priv fn Scene.lose(mut s: Scene, before: Scene, count: u64) {
+    let left = s.board.held()
+    let lost = [event for event in before.board.held() if !left.contains(event)]
+    if lost.len() != count { s.broken = .Some("the board miscounts what it loses") }
+    for event in lost { s.refuse(event, if s.board.is_over { "" } else { "an event is lost before the end" }) }
+}
+
+/// The events in the queue and in all inboxes.
+priv fn Board.held(b: Board<WantsClicks, u64>) -> Vec<u64> {
+    let held: Vec<u64> = []
+    for i in 0..b.queue.len() { if b.queue.get(i) is .Some(q) { held.push(q.event) } }
+    for w in b.watches { for i in 0..w.inbox.len() { if w.inbox.get(i) is .Some(e) { held.push(e.to_owned()) } } }
+    held
+}
+
+priv fn Scene.rule_broken(s: Scene) -> Option<str> {
+    if s.broken is .Some(rule) { return .Some(rule.clone()) }
+    let places = s.board.held()
+    places.append_cloned(s.handled)
+    places.append_cloned(s.refused)
+    let (busy, waiting, awake): (u64, u64, u64) = (0, 0, 0)
+    for t in s.threads {
+        match t {
+            .Handling { event, .. } => { busy += 1; places.push(event) },
+            .Looking { event, .. } | .Dozing { event, .. } => { busy += 1; waiting += 1; places.push(event) },
+            .Free | .Woken { .. } => awake += 1,
+            .Asleep { .. } | .Gone => {},
+        }
+    }
+    places.sort()
+    if places != s.pushed { return .Some("an event is lost or in two places") }
+    if s.board.busy != busy || s.board.watches.len() != waiting { return .Some("the board miscounts its handlers") }
+    for t in s.threads {
+        match t {
+            .Asleep { .. } => {
+                if s.board.is_over { return .Some("a thread sleeps after the end") }
+                if s.board.has_work() && awake == 0 { return .Some("everybody sleeps though there is work") }
+            },
+            .Dozing { watch, .. } => {
+                if s.board.is_over { return .Some("a handler waits after the end") }
+                if s.board.watches.any({ w => w.id == watch && !w.inbox.is_empty() }) { return .Some("a handler sleeps though its click is there") }
+            },
+            _ => {},
+        }
+    }
+    for w in s.board.watches {
+        for i in 0..s.board.queue.len() {
+            if s.board.queue.get(i) is .Some(q) { if w.id > q.after && w.filter.wants(q.event) { return .Some("a click waits in the queue though somebody wants it") } }
+        }
+    }
+    .None
+}
+
+@timeout(ms: 60000)
+test "whatever threads do, no event is lost and nobody sleeps while there is work" {
+    for (places, events) in [(1u64, 4u64), (2, 3)] {
+        let space = verify.spec<BoardModel, Scene, Move>(BoardModel { places, events }).explore(.{ name: "board", max_states: .Some(1_000_000) })
+        assert space.states_len() > 5_000
+    }
+}
+
+test "the model of the board notices a thread that isn't woken" {
+    let proof = verify.spec<BoardModel, Scene, Move>(BoardModel { is_deaf: true }).try_explore(.{ name: "board", deadlock: false }).verdict
+    verify.breaks("nobody is woken", proof, op: .Some("state")).assert_caught()
+}
