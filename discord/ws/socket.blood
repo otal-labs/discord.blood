@@ -364,6 +364,7 @@ priv fn Socket.send_all(mut s: Socket, bytes: [u8], deadline: u64) needs { std.s
 priv fn wait_for(fd: i32, mut poll: std.sys.Poller, want: std.sys.InterestFlag, deadline: u64) needs { std.sys.Poll, std.sys.Clock } fails { Error } {
     let now = std.sys.Clock.now()
     if now >= deadline { fail Error.TimedOut }
+    if std.tasks.scope_cancelled() { fail Error.Network(std.sys.io_of(std.os.ECANCELED, "")) }
     let events: Vec<std.sys.PollEvent> = []
     let waited = try {
         std.sys.Poll.modify(mut poll, fd, std.sys.Token { raw: 0 }, std.sys.Interest.of(want))?

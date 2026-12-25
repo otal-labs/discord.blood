@@ -84,7 +84,6 @@ priv fn forget_left_guilds(store: Store, e: discord.Ready) {
 /// Replaces the guild as a whole: after an outage nobody told what changed meanwhile.
 priv fn add_guild(store: Store, config: Config, e: discord.GuildCreate) {
     let id = e.guild.id
-    drop_guild(store, id)
     let entry = GuildEntry { guild: guild_of(e.guild, e.member_count) }
     if config.channels {
         for c in e.channels { if channel_of(c) is .Some(channel) { entry.channels.insert(channel.id, channel.clone()) } }
@@ -93,8 +92,17 @@ priv fn add_guild(store: Store, config: Config, e: discord.GuildCreate) {
     if config.roles { entry.roles = [role_of(r) for r in e.guild.roles] }
     if config.emojis { entry.emojis = [emoji_of(x) for x in e.guild.emojis] }
     if config.voice_states { for v in e.voice_states { keep_voice_state(mut entry, v) } }
-    store.guilds[stripe(id)].with { mut guilds => guilds.insert(id, move entry) }
-    keep_members(store, config, id, e.members)
+    if config.members {
+        for m in e.members {
+            let is_new = !entry.members.contains(m.user.id)
+            entry.members.insert(m.user.id, member_of(m))
+            if config.users { keep_user(store, m.user, is_new) }
+        }
+    }
+    // In one step, and the users of the old entry leave after those of the new one came, so that a guild that Discord
+    // sends again has no gap for others to see.
+    let old = store.guilds[stripe(id)].with { mut guilds => guilds.replace(id, move entry) }
+    if old is .Some(old) { release_users(store, old.members.keys_view()) }
 }
 
 priv fn channel_guild(channel: discord.Channel) -> Option<discord.Snowflake> {

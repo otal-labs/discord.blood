@@ -41,6 +41,29 @@ test "a guild that comes back after an outage forgets what changed meanwhile" {
     }
 }
 
+test "a guild stays whole for its readers while Discord sends it again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Cache.Memory(Config {}) } {
+        let members = std.text.join(["{\"user\":{\"id\":\"${1000 + i}\",\"username\":\"alice\"},\"roles\":[]}" for i in 0..1000u64], ",")
+        let guild = "{\"id\":\"1\",\"name\":\"Acme\",\"roles\":[{\"id\":\"1\",\"permissions\":\"1024\"}],\"members\":[$members]}"
+        feed("GUILD_CREATE", guild)?
+        let is_done: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+        let last = discord.Snowflake.new(1999)
+        let gaps = scope {
+            let reader = fork {
+                let gaps: u64 = 0
+                while is_done.load(.Acquire) == 0 {
+                    if Cache.guild(GUILD).is_none() || Cache.permissions(GUILD, last, .None).is_none() || Cache.user(last).is_none() { gaps += 1 }
+                }
+                gaps
+            }
+            for _ in 0..50 { feed("GUILD_CREATE", guild) ?? () }
+            is_done.store(1, .Release)
+            reader.join_ok()
+        }
+        assert gaps == 0
+    }
+}
+
 test "a new session drops the guilds the bot left while it was away, but only this shard's" {
     provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
         // With 2 shards, guild 1 is on shard 0 and 4194304 on shard 1.

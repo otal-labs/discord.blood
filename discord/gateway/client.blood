@@ -53,8 +53,8 @@ pub shareable service discord.gateway.Client {
     /// ready and Discord's send limit allows it. It fails if the command is too long, or if another process runs the
     /// guild's shard.
     fn send(command: Command) fails { discord.Error }
-    /// Asks for members and waits for all of them. For a very large guild, `send` a `Command.RequestMembers` and
-    /// handle each `GuildMembersChunk` instead, which doesn't hold everybody in memory.
+    /// Asks for members, once the shard is ready, and waits for all of them. For a very large guild, `send` a
+    /// `Command.RequestMembers` and handle each `GuildMembersChunk` instead, which doesn't hold everybody in memory.
     /// Discord allows a request for all members of a guild every 30 seconds, and it fails with `RateLimited` before.
     fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { discord.Error }
     /// How long the shard's last heartbeat took to be answered, in milliseconds.
@@ -68,6 +68,8 @@ pub enum RunError {
     Refused(Refusal),
     /// The system allows fewer threads than there are shards and workers. Split the shards over more processes.
     TooManyShards { limit: u64 },
+    /// `first_shard` isn't below `shard_count` and `end_shard`, so there is nothing for this process to do.
+    NoShards,
     /// The system has no file descriptors left, of which each shard takes four.
     OutOfDescriptors,
 }
@@ -77,7 +79,10 @@ pub shareable service Runner {
     fn shape() -> FleetShape
     fn run_shard(index: u64)
     fn next_batch(worker: u64) -> Option<Batch>
+    /// Takes the batch back. If some of it isn't handled yet, a worker gets it again later.
     fn recycle(move batch: Batch)
+    /// Whether other guilds wait for a worker.
+    fn others_wait() -> bool { false }
     /// Values of an event that couldn't be read, by their paths.
     fn gave_up(_event: str, _lost: Vec<str>) {}
     fn end_events()
@@ -113,14 +118,23 @@ pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Clie
         shape_of(fleet, if fleet.config.stop_on_signal { .Some(fleet.config.keep_sessions) } else { .None })
     }
     fn run_shard(index: u64) { shard_loop(fleet, index) }
-    fn next_batch(worker: u64) -> Option<Batch> { (try fleet.lanes[worker].recv()).ok() }
+    fn next_batch(_worker: u64) -> Option<Batch> { next_mail(fleet) }
+    fn recycle(move batch: Batch) { return_mail(fleet, move batch) }
+    fn others_wait() -> bool { fleet.due.len() > 0 }
+    fn end_events() { end_events(fleet) }
     fn gave_up(event: str, lost: Vec<str>) { log_lost(event, lost) }
-    fn recycle(move batch: Batch) { recycle_batch(fleet, move batch) }
-    fn end_events() { for lane in fleet.lanes { lane.close() } }
     fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
     fn finish() -> Vec<SavedSession> fails { RunError } {
         finish_fleet(fleet)?
     }
+}
+
+/// Decodes an event and has it logged if some of its values couldn't be read. One that isn't even JSON has nothing to show.
+pub fn read_event(env: Envelope) -> Option<discord.Event> needs { Runner } {
+    let lost: Vec<str> = []
+    let .Ok(event) = (try discord.Event.decode_noting(env, mut lost)) else { return .None }
+    if !lost.is_empty() { Runner.gave_up(std.text.from_utf8_lossy(env.name), lost) }
+    .Some(event)
 }
 
 /// Says which values of an event couldn't be read. What they were may be a user's, so it stays out of the log.
@@ -135,6 +149,8 @@ priv fn finish_fleet(fleet: Fleet) -> Vec<SavedSession> fails { RunError } {
     ended
 }
 
+/// How long a worker stays with one guild while others wait.
+priv const TURN_NS: u64 = 5_000_000
 /// How long `run` waits for a signal before it looks whether the shards are done.
 priv const SIGNAL_WAIT_NS: u64 = 250_000_000
 
@@ -142,7 +158,11 @@ priv const SIGNAL_WAIT_NS: u64 = 250_000_000
 /// Returns the sessions if it was told to keep them.
 ///
 /// `handler` runs on several tasks at once, but the events of one guild come one after another and in order. A slow
-/// one holds back only the guilds that share its worker, never a heartbeat. It has to deal with its own failures.
+/// one holds back its own guild and one of `Config.workers`, and never a heartbeat. Once 64 MB of events wait in all, a
+/// guild with 8 MB of them that is 10 seconds behind loses them, with a warning in the log, and goes on with the newest.
+/// A shard's `Ready` is handled before anything that comes after it. A handler has to deal with its own failures.
+///
+/// If the scope around it is cancelled, it leaves Discord and returns, without handling what still waits.
 pub fn run(handler: (discord.Event) -> () from { handler }) -> Vec<SavedSession>
     needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
     conduct(true, handler, { _ => () })?
@@ -161,8 +181,9 @@ priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_even
     needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
     let shape = Runner.shape()
     let limit = std.tasks.Tasks.carrier_limit()
-    // The caller has a thread too.
-    if shape.shards + shape.workers >= limit { fail RunError.TooManyShards { limit } }
+    if shape.shards == 0 { fail RunError.NoShards }
+    // One more for the caller, and at least one for the shards that are connecting.
+    if shape.shards.saturating_add(shape.workers).saturating_add(1) >= limit { fail RunError.TooManyShards { limit } }
     if !shape.can_wait { fail RunError.OutOfDescriptors }
     // Before any thread starts, because a thread takes over which signals are blocked.
     let watched: Vec<std.sys.Signal> = if shape.on_signal is .Some(_) { [.Int, .Term] } else { [] }
@@ -174,16 +195,17 @@ priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_even
             workers.push_linear(fork {
                 while true {
                     let .Some(batch) = Runner.next_batch(worker) else { break }
-                    for i in 0..batch.ends.len() {
+                    let began = std.perf.now_ns()
+                    while batch.next < batch.ends.len() {
+                        let i = batch.next
+                        // Somebody else's turn, so that a long queue doesn't keep a worker while others have none.
+                        if Runner.others_wait() && std.perf.now_ns() - began > TURN_NS { break }
+                        batch.next += 1
                         // The shard has read this frame before, so it can't fail.
                         let .Ok(env) = (try Envelope.parse(message_of(batch, i))) else { continue }
                         if !is_decoded {
                             on_envelope(env)
-                        } else {
-                            let lost: Vec<str> = []
-                            // One that isn't even JSON has nothing to show.
-                            let .Ok(event) = (try discord.Event.decode_noting(env, mut lost)) else { continue }
-                            if !lost.is_empty() { Runner.gave_up(std.text.from_utf8_lossy(env.name), lost) }
+                        } else if read_event(env) is .Some(event) {
                             on_event(event)
                         }
                     }
@@ -198,7 +220,7 @@ priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_even
                 let _ = running.fetch_sub(1, .Release)
             })
         }
-        while shape.on_signal is .Some(keep_sessions) && running.load(.Acquire) > 0 {
+        while shape.on_signal is .Some(keep_sessions) && running.load(.Acquire) > 0 && !std.tasks.scope_cancelled() {
             match (try std.sys.Signals.wait(signals, .Some(SIGNAL_WAIT_NS))) {
                 .Ok(.None) => (),
                 .Ok(.Some(_)) => {

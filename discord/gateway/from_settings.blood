@@ -16,9 +16,11 @@ pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
 
     fn shape() -> FleetShape { shape_of(fleet, .Some(false)) }
     fn run_shard(index: u64) { shard_loop(fleet, index) }
-    fn next_batch(worker: u64) -> Option<Batch> { (try fleet.lanes[worker].recv()).ok() }
-    fn recycle(move batch: Batch) { recycle_batch(fleet, move batch) }
-    fn end_events() { for lane in fleet.lanes { lane.close() } }
+    fn next_batch(_worker: u64) -> Option<Batch> { next_mail(fleet) }
+    fn recycle(move batch: Batch) { return_mail(fleet, move batch) }
+    fn others_wait() -> bool { fleet.due.len() > 0 }
+    fn end_events() { end_events(fleet) }
+    fn gave_up(event: str, lost: Vec<str>) { log_lost(event, lost) }
     fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
     fn finish() -> Vec<SavedSession> fails { RunError } {
         finish_fleet(fleet)?
