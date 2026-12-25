@@ -100,7 +100,7 @@ priv fn gateway_threads() -> u64 needs { discord.gateway.Runner } {
 
 priv fn listen_to_gateway() needs { Queue, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
     let _ = discord.gateway.run_envelopes({ env =>
-        if (try discord.Event.decode(env)) is .Ok(event) { let _ = Queue.push(event) }
+        if discord.gateway.read_event(env) is .Some(event) { let _ = Queue.push(event) }
     }) catch {
         discord.gateway.RunError.Refused(why) => fail refused(why),
         discord.gateway.RunError.TooManyShards { limit } => fail too_many_shards(limit),
@@ -122,7 +122,7 @@ priv fn listen_with_cache()
     // The cache needs events that the bot may not have asked for.
     let for_handlers = settings.event_set()
     let _ = discord.gateway.run_envelopes({ env =>
-        if (try discord.Event.decode(env)) is .Ok(event) {
+        if discord.gateway.read_event(env) is .Some(event) {
             if for_cache.contains(env.kind) { discord.cache.Cache.update(event) }
             if for_handlers.contains(env.kind) { let _ = Queue.push(event) }
         }

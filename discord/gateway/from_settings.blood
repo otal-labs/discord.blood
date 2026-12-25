@@ -20,6 +20,7 @@ pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
     fn recycle(move batch: Batch) { return_mail(fleet, move batch) }
     fn others_wait() -> bool { fleet.due.len() > 0 }
     fn end_events() { end_events(fleet) }
+    fn gave_up(event: str, lost: Vec<str>) { log_lost(event, lost) }
     fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
     fn finish() -> Vec<SavedSession> fails { RunError } {
         finish_fleet(fleet)?

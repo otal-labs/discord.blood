@@ -775,3 +775,46 @@ test "Client.stop(true) keeps the sessions with discord.Live too" {
         }
     }
 }
+
+@derive(discord.Commands)
+priv enum NoCommand {
+    /// Does nothing
+    Idle,
+}
+
+priv fn play_odd_event(listener: std.os.Fd) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    let peer = welcome(listener, .Zstd)?
+    defer peer.leave()
+    let _ = peer.hear()?
+    peer.say(READY_FRAME)?
+    peer.say("{\"t\":\"TYPING_START\",\"s\":2,\"op\":0,\"d\":{\"guild_id\":\"1\",\"timestamp\":\"private words\"}}")?
+    peer.hear()?
+}
+
+@timeout(ms: 20000)
+test "discord.run logs which values of an event it couldn't read, and not what they were" {
+    provide {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        std.sys.Stdio.Capture, discord.LogToStderr, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live,
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "ws://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let settings = discord.Config { token: "made-up-token", events: [.TypingStart], register: false, gateway_url: .Some(url) }
+        scope {
+            let gateway = fork { play_odd_event(listener) ?? "the gateway failed" }
+            let ended: Result<(), discord.Error> = try {
+                provide { discord.Settings.Of(move settings), discord.gateway.Client.FromSettings } {
+                    discord.run<NoCommand>() { _ =>
+                        discord.gateway.Client.stop(false)
+                        .Ok(())
+                    }?
+                }
+            }
+            assert gateway.join_ok() == "close 1000" && ended.is_ok()
+        }
+        let logged = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert logged.contains("TYPING_START had values that don't fit, which are left out: timestamp") && !logged.contains("private")
+    }
+}
