@@ -101,7 +101,7 @@ priv struct FleetShape {
 
 /// Provide it around everything that uses `Client`, and call `run` inside it.
 pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Client, Runner
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.Log } {
     let fleet: Fleet = new_fleet(move config)
     defer drop_fleet(move fleet)
 
@@ -127,13 +127,16 @@ pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Clie
     }
 }
 
+/// How long `run` waits for a signal before it looks whether the shards are done.
+priv const SIGNAL_WAIT_NS: u64 = 250_000_000
+
 /// Connects this process's shards and hands every event to `handler`, until `Client.stop`, a signal, or a refusal.
 /// Returns the sessions if it was told to keep them.
 ///
 /// `handler` runs on several tasks at once, but the events of one guild come one after another and in order. A slow
 /// one holds back only the guilds that share its worker, never a heartbeat. It has to deal with its own failures.
 pub fn run(handler: (discord.Event) -> () from { handler }) -> Vec<SavedSession>
-    needs { Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
+    needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
     let shape = Runner.shape()
     let limit = std.tasks.Tasks.carrier_limit()
     // The caller has a thread too.
@@ -141,17 +144,34 @@ pub fn run(handler: (discord.Event) -> () from { handler }) -> Vec<SavedSession>
     // Before any thread starts, because a thread takes over which signals are blocked.
     let watched: Vec<std.sys.Signal> = if shape.on_signal is .Some(_) { [.Int, .Term] } else { [] }
     let signals = std.sys.Signals.open(watched)?
+    let running: std.sync.Atomic<u64> = std.sync.Atomic.new(shape.shards)
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for worker in 0..shape.workers {
             workers.push_linear(fork { while Runner.next_event(worker) is .Some(event) { handler(event) } })
         }
         let shards = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for index in 0..shape.shards { shards.push_linear(fork { Runner.run_shard(index) }) }
+        for index in 0..shape.shards {
+            shards.push_linear(fork {
+                Runner.run_shard(index)
+                let _ = running.fetch_sub(1, .Release)
+            })
+        }
+        while shape.on_signal is .Some(keep_sessions) && running.load(.Acquire) > 0 {
+            match (try std.sys.Signals.wait(signals, .Some(SIGNAL_WAIT_NS))) {
+                .Ok(.None) => (),
+                .Ok(.Some(_)) => {
+                    discord.gateway.Client.stop(keep_sessions)
+                    break
+                },
+                .Err(_) => break,
+            }
+        }
+        // From here on a second Ctrl-C ends the process at once, should a handler never finish.
+        signals.close() ?? ()
         shards.drain_with { move shard => shard.join_ok() }
         Runner.end_events()
         workers.drain_with { move worker => worker.join_ok() }
     }
-    signals.close()?
     Runner.finish()?
 }
