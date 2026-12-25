@@ -1,0 +1,95 @@
+namespace discord.voice.mls
+
+/// An uncompressed P-256 point, the form MLS gives HPKE and signature public keys.
+@derive(std.Copy, std.Eq)
+pub struct Point { pub bytes: [u8; 65] }
+
+pub struct KeyPair { priv private: [u8; 32], pub public: Point }
+
+priv fn random_32() -> [u8; 32] needs { std.sys.Random } fails { Error } {
+    let bytes = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => fail Error.NoRandom }
+    let out: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut out, bytes)
+    std.mem.volatile_zero(mut bytes)
+    out
+}
+
+pub fn KeyPair.random() -> KeyPair needs { std.sys.Random } fails { Error } {
+    // Fails about once in 2^32 draws.
+    let private = random_32()?
+    while !tls.p256_scalar_valid(private) { private = random_32()? }
+    key_pair(private)
+}
+
+priv fn key_pair(private: [u8; 32]) -> KeyPair {
+    let public = Point { bytes: [0; 65] }
+    tls.p256_public_into(private, mut public.bytes)
+    KeyPair { private, public }
+}
+
+pub fn KeyPair.wipe(mut pair: KeyPair) { std.mem.volatile_zero(mut pair.private) }
+
+priv fn read_point(data: [u8], mut at: u64) -> Point fails { Error } {
+    let bytes = read_opaque(data, mut at)?
+    if !tls.ec_point_valid(.P256, bytes) { fail Error.Malformed }
+    let out = Point { bytes: [0; 65] }
+    let _ = std.slice.copy_bytes(mut out.bytes, bytes)
+    out
+}
+
+priv fn hash(bytes: [u8]) -> [u8; 32] { std.crypto.sha256(bytes) }
+
+priv fn extract(salt: [u8], input: [u8]) -> [u8; 32] { std.crypto.hkdf_sha256_extract(salt, input) }
+
+priv fn expand(secret: [u8], info: [u8], mut out: [u8]) requires out.len <= 255 * 32 {
+    // `requires` rules the failure out.
+    std.crypto.hkdf_sha256_expand_into(secret, info, mut out) catch { std.crypto.HkdfError.OutputTooLong => () }
+}
+
+/// A label and its content, the shape MLS signs, hashes and binds keys to.
+priv fn labelled(prefix: str, label: str, content: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(prefix.len() + label.len() + content.len + 8)
+    push_len(mut out, prefix.len() + label.len())
+    out.push_str(prefix)
+    out.push_str(label)
+    push_opaque(mut out, content)
+    out
+}
+
+/// ExpandWithLabel (RFC 9420 §8).
+priv fn expand_with_label(secret: [u8], label: str, context: [u8], mut out: [u8]) requires out.len <= 255 * 32 {
+    let info = std.bytes.Bytes.with_capacity(label.len() + context.len + 16)
+    info.push_u16_be(out.len.to_u16())
+    info.push_bytes(labelled("MLS 1.0 ", label, context))
+    expand(secret, info, mut out)
+}
+
+priv fn derive_secret(secret: [u8], label: str) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    expand_with_label(secret, label, "", mut out)
+    out
+}
+
+/// DeriveTreeSecret (RFC 9420 §9.1), the step of a sender ratchet.
+priv fn derive_tree_secret(secret: [u8], label: str, generation: u32, mut out: [u8]) requires out.len <= 255 * 32 {
+    let context: [u8; 4] = [0; 4]
+    std.bytes.store_u32_be_slice(mut context, 0, generation)
+    expand_with_label(secret, label, context, mut out)
+}
+
+/// RefHash (RFC 9420 §5.2), which names a key package or a proposal.
+priv fn ref_hash(label: str, value: [u8]) -> [u8; 32] { hash(labelled("", label, value)) }
+
+priv fn sign_with_label(key: KeyPair, label: str, content: [u8]) -> Vec<u8> {
+    tls.ecdsa_p256_sign(key.private, hash(labelled("MLS 1.0 ", label, content)))
+}
+
+priv fn verify_with_label(key: Point, label: str, content: [u8], signature: [u8]) fails { Error } {
+    tls.ecdsa_verify(.P256, key.bytes, hash(labelled("MLS 1.0 ", label, content)), signature) catch {
+        tls.BadSignature {} => fail Error.BadSignature
+    }
+}
+
+priv fn check_mac(key: [u8; 32], data: [u8], tag: [u8]) fails { Error } {
+    if !std.crypto.hmac_sha256_verify(key, data, tag) { fail Error.BadTag }
+}

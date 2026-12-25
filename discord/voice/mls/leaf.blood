@@ -1,0 +1,192 @@
+namespace discord.voice.mls
+
+priv const VERSION: u16 = 1
+/// MLS_128_DHKEMP256_AES128GCM_SHA256_P256, the only suite of DAVE version 1.
+priv const SUITE: u16 = 2
+priv const BASIC_CREDENTIAL: u16 = 1
+/// Extension and proposal types up to these are "default": leaves use them without listing them.
+priv const LAST_DEFAULT_EXTENSION: u16 = 5
+
+@derive(std.Eq)
+priv enum LeafSource { KeyPackage, Update, Commit { parent_hash: Vec<u8> } }
+
+/// A member's leaf. It keeps the bytes it came in, which hashes and signatures cover.
+@derive(std.Eq)
+pub struct LeafNode {
+    priv raw: Vec<u8>,
+    /// Where the signed part of `raw` ends.
+    priv signed: u64,
+    priv signature: Vec<u8>,
+    priv key: Point,
+    priv source: LeafSource,
+    pub signature_key: Point,
+    /// The basic credential.
+    pub identity: Vec<u8>,
+}
+
+/// Reads a vector of 16-bit types.
+priv fn read_types(data: [u8], mut at: u64) -> Vec<u16> fails { Error } {
+    let list = read_opaque(data, mut at)?
+    let i: u64 = 0
+    let out: Vec<u16> = []
+    while i < list.len { out.push(read_u16(list, mut i)?) }
+    out
+}
+
+/// Reads a list of extensions and returns their types.
+priv fn read_extension_types(data: [u8], mut at: u64) -> Vec<u16> fails { Error } {
+    let list = read_opaque(data, mut at)?
+    let i: u64 = 0
+    let out: Vec<u16> = []
+    while i < list.len {
+        let kind = read_u16(list, mut i)?
+        if out.contains(kind) { fail Error.Malformed }
+        out.push(kind)
+        let _ = read_opaque(list, mut i)?
+    }
+    out
+}
+
+/// Reads one leaf and checks everything about it that needs no group (RFC 9420 §7.3), except its
+/// signature.
+priv fn read_leaf(data: [u8], mut at: u64) -> LeafNode fails { Error } {
+    let start = at
+    let key = read_point(data, mut at)?
+    let signature_key = read_point(data, mut at)?
+    if read_u16(data, mut at)? != BASIC_CREDENTIAL { fail Error.Unsupported }
+    let identity = read_opaque(data, mut at)?.to_vec()
+    let versions = read_types(data, mut at)?
+    let suites = read_types(data, mut at)?
+    let extensions = read_types(data, mut at)?
+    let _ = read_types(data, mut at)?
+    let credentials = read_types(data, mut at)?
+    if !versions.contains(VERSION) || !suites.contains(SUITE) || !credentials.contains(BASIC_CREDENTIAL) {
+        fail Error.Unsupported
+    }
+    let source = match read_u8(data, mut at)? {
+        // DAVE leaves lifetimes unchecked: its key packages are always valid.
+        1 => { let _ = read_u64(data, mut at)?; let _ = read_u64(data, mut at)?; LeafSource.KeyPackage }
+        2 => LeafSource.Update,
+        3 => LeafSource.Commit { parent_hash: read_opaque(data, mut at)?.to_vec() },
+        _ => fail Error.Malformed,
+    }
+    for kind in read_extension_types(data, mut at)? {
+        if kind > LAST_DEFAULT_EXTENSION && !extensions.contains(kind) { fail Error.Unsupported }
+    }
+    let signed = at - start
+    let signature = read_opaque(data, mut at)?.to_vec()
+    let raw = data[start..at].to_vec()
+    LeafNode { raw, signed, signature, key, source, signature_key, identity }
+}
+
+/// What a leaf's signature covers: the group and position too, once it was made inside a group.
+priv fn leaf_content(signed: [u8], source: LeafSource, group_id: [u8], index: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(signed.len + group_id.len + 8)
+    out.push_bytes(signed)
+    if !(source is .KeyPackage) {
+        push_opaque(mut out, group_id)
+        out.push_u32_be(index)
+    }
+    out
+}
+
+priv fn check_leaf(leaf: LeafNode, group_id: [u8], index: u32) fails { Error } {
+    let content = leaf_content(leaf.raw[0..leaf.signed], leaf.source, group_id, index)
+    verify_with_label(leaf.signature_key, "LeafNodeTBS", content, leaf.signature)?
+}
+
+/// Makes and signs this client's own leaf.
+priv fn new_leaf(key: Point, signer: KeyPair, identity: [u8], move source: LeafSource, group_id: [u8], index: u32) -> LeafNode {
+    let out = std.bytes.Bytes.with_capacity(320)
+    push_opaque(mut out, key.bytes)
+    push_opaque(mut out, signer.public.bytes)
+    out.push_u16_be(BASIC_CREDENTIAL)
+    push_opaque(mut out, identity)
+    for supported in [VERSION, SUITE] {
+        push_len(mut out, 2)
+        out.push_u16_be(supported)
+    }
+    // No extensions or proposals beyond the default ones.
+    push_len(mut out, 0)
+    push_len(mut out, 0)
+    push_len(mut out, 2)
+    out.push_u16_be(BASIC_CREDENTIAL)
+    match source {
+        .KeyPackage => {
+            out.push_byte(1)
+            out.push_u64_be(0)
+            out.push_u64_be(std.u64.MAX)
+        }
+        .Update => out.push_byte(2),
+        .Commit { parent_hash } => {
+            out.push_byte(3)
+            push_opaque(mut out, parent_hash)
+        }
+    }
+    push_len(mut out, 0)
+    let signed = out.len()
+    let signature = sign_with_label(signer, "LeafNodeTBS", leaf_content(out, source, group_id, index))
+    push_opaque(mut out, signature)
+    LeafNode {
+        raw: out.into_vec(), signed, signature, key, source,
+        signature_key: signer.public, identity: identity.to_vec(),
+    }
+}
+
+/// What a client publishes so that a group can add it.
+@derive(std.Eq)
+pub struct KeyPackage {
+    priv raw: Vec<u8>,
+    priv init_key: Point,
+    pub leaf: LeafNode,
+}
+
+/// The private halves of a published key package.
+pub struct KeyPackageSecrets { priv init: KeyPair, priv leaf: KeyPair }
+
+pub fn KeyPackageSecrets.wipe(mut secrets: KeyPackageSecrets) {
+    secrets.init.wipe()
+    secrets.leaf.wipe()
+}
+
+/// Makes a key package with fresh keys, valid forever as DAVE requires.
+pub fn KeyPackage.new(signer: KeyPair, identity: [u8]) -> (KeyPackage, KeyPackageSecrets) needs { std.sys.Random } fails { Error } {
+    let init = KeyPair.random()?
+    let own = KeyPair.random()?
+    let leaf = new_leaf(own.public, signer, identity, .KeyPackage, "", 0)
+    let out = std.bytes.Bytes.with_capacity(leaf.raw.len() + 160)
+    out.push_u16_be(VERSION)
+    out.push_u16_be(SUITE)
+    push_opaque(mut out, init.public.bytes)
+    out.push_bytes(leaf.raw)
+    push_len(mut out, 0)
+    push_opaque(mut out, sign_with_label(signer, "KeyPackageTBS", out))
+    (KeyPackage { raw: out.into_vec(), init_key: init.public, leaf }, KeyPackageSecrets { init, leaf: own })
+}
+
+/// The key package as an MLSMessage, the form Discord's voice gateway takes.
+pub fn KeyPackage.to_message(package: KeyPackage) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(package.raw.len() + 4)
+    out.push_u16_be(VERSION)
+    out.push_u16_be(5)
+    out.push_bytes(package.raw)
+    out.into_vec()
+}
+
+/// Reads a key package and verifies it (RFC 9420 §10.1).
+priv fn read_key_package(data: [u8], mut at: u64) -> KeyPackage fails { Error } {
+    let start = at
+    if read_u16(data, mut at)? != VERSION || read_u16(data, mut at)? != SUITE { fail Error.Unsupported }
+    let init_key = read_point(data, mut at)?
+    let leaf = read_leaf(data, mut at)?
+    let _ = read_extension_types(data, mut at)?
+    let signed = at - start
+    let signature = read_opaque(data, mut at)?
+    let raw = data[start..at]
+    if !(leaf.source is .KeyPackage) || leaf.key == init_key { fail Error.BadProposal }
+    check_leaf(leaf, "", 0)?
+    verify_with_label(leaf.signature_key, "KeyPackageTBS", raw[0..signed], signature)?
+    KeyPackage { raw: raw.to_vec(), init_key, leaf }
+}
+
+priv fn key_package_ref(package: KeyPackage) -> [u8; 32] { ref_hash("MLS 1.0 KeyPackage Reference", package.raw) }
