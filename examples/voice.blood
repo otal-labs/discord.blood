@@ -1,0 +1,53 @@
+/// Plays an Ogg Opus file in a voice channel. Make one with `ffmpeg -i song.mp3 -c:a libopus song.opus`.
+namespace examples.voice
+
+@derive(discord.Commands)
+enum Command {
+    /// Plays song.opus
+    @discord.Commands(contexts: "Guild")
+    Play {
+        /// Where
+        @discord.Commands(channels: "GuildVoice") channel: discord.Channel,
+    },
+}
+
+bundle Voice = { discord.Rest, discord.Bot, discord.gateway.Client, discord.voice.Host }
+
+fn on_update(update: discord.Update<Command>) needs { Voice } fails { discord.Error } {
+    let .Command { ctx, command: .Play { channel } } = update else { return }
+    let guild = ctx.need_guild()?
+    ctx.defer()?
+    let .Some(server) = discord.enter_voice(guild, channel.id())? else { fail .Refused { why: "Discord didn't let me into the channel." } }
+    ctx.reply("Playing.")?
+    let played = try play(server)
+    // The bot stays in the channel until it says otherwise.
+    let _: Option<()> = try discord.gateway.Client.send(.UpdateVoiceState(discord.gateway.VoiceStateUpdate { guild_id: guild, channel_id: .None }))
+    if played is .Err(_) { fail .Refused { why: "I couldn't join the call." } }
+}
+
+/// Keeps its handler's thread until the song is over.
+fn play(server: discord.VoiceServer) needs { discord.voice.Host } fails { discord.voice.JoinError } {
+    let call = discord.voice.join(discord.voice.Server {
+        guild: server.guild_id,
+        channel: server.channel_id,
+        user: server.user_id,
+        session_id: server.session_id.expose().to_owned(),
+        token: server.token.expose().to_owned(),
+        endpoint: server.endpoint.clone(),
+    })?
+    loop {
+        match call.next_event(std.sys.Clock.now() / 1_000_000 + 1_000) {
+            .Some(.Connected) => call.play_file("song.opus") catch { std.sys.IoError { .. } => call.stop() },
+            .Some(.Finished) | .Some(.Closed(_)) => break,
+            _ => {},
+        }
+    }
+    call.leave()
+}
+
+pub fn main() needs { std.sys.Env } fails { discord.Error } {
+    let config = discord.Config { events: [.VoiceStateUpdate, .VoiceServerUpdate], ..discord.Config.from_env() }
+    provide { http.Client.Host, discord.Settings.Of(move config), discord.Live } {
+        discord.run<Command>() { update => try on_update(update) }?
+    }
+}

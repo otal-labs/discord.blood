@@ -1,0 +1,12 @@
+namespace discord
+
+/// The ID, whatever kind of channel it is. 0 for a kind this version has no type for.
+pub fn Channel.id(channel: Channel) -> Snowflake {
+    match channel {
+        .GuildChannel(c) => c.id,
+        .PrivateChannel(c) => c.id,
+        .PrivateGroupChannel(c) => c.id,
+        .Thread(c) => c.id,
+        .Unknown(_) => Snowflake { value: 0 },
+    }
+}

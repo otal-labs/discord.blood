@@ -21,6 +21,8 @@ pub struct Config {
     /// This process runs the shards from `first_shard` up to, but not including, `end_shard`.
     pub first_shard: u64 = 0,
     pub end_shard: Option<u64> = .None,
+    /// Whether `discord.serve` listens on all of the machine's addresses.
+    pub public: bool = false,
     /// Another server than Discord's, for tests. The token then travels in the clear.
     pub api_url: Option<str> = .None,
     pub gateway_url: Option<str> = .None,

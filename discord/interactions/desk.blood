@@ -12,7 +12,7 @@ pub struct Filter {
 }
 
 @derive(std.Copy, std.Eq, std.Show)
-pub enum WatchKind { Click, Modal, Message, Reaction }
+pub enum WatchKind { Click, Modal, Message, Reaction, Voice }
 
 /// What `discord.run` needs besides `Bot`: the events on their way to the handlers.
 pub shareable service Queue {
@@ -148,6 +148,8 @@ pub fn fits(filter: Filter, event: discord.Event) -> bool {
             && agrees(filter.user_id, .Some(m.message.author.id)),
         .MessageReactionAdd(r) => filter.kind == .Reaction && agrees(filter.guild_id, r.guild_id) && agrees(filter.channel_id, .Some(r.channel_id))
             && agrees(filter.message_id, .Some(r.message_id)) && agrees(filter.user_id, .Some(r.user_id)),
+        .VoiceStateUpdate(v) => filter.kind == .Voice && agrees(filter.guild_id, v.guild_id) && agrees(filter.user_id, .Some(v.user_id)),
+        .VoiceServerUpdate(v) => filter.kind == .Voice && agrees(filter.guild_id, .Some(v.guild_id)),
         _ => false,
     }
 }

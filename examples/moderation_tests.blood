@@ -1,0 +1,27 @@
+/// How to test a bot: no token, no network.
+namespace examples.moderation
+
+priv fn ban(permissions: discord.Permissions) -> discord.Event {
+    let resolved = discord.ResolvedData {}
+    resolved.users.insert("5", discord.User { id: discord.Snowflake.new(5), username: "bob" })
+    resolved.members.insert("5", discord.PrivateGuildMember {})
+    discord.testing.command("ban", options: [("who", .Text("5"))], resolved: resolved.clone(), permissions: permissions)
+}
+
+test "a moderator bans, with their name in the audit log" {
+    provide { discord.testing.Offline } {
+        discord.handle<Command>(ban(discord.Permissions.BAN_MEMBERS)) { update => try on_update(update) }
+        let request = discord.RestStub.requests()[0]
+        assert request.route == "PUT /guilds/{guild_id}/bans/{user_id}" && request.path.ends_with("/bans/5")
+        assert request.reason == .Some("alice: No reason given")
+        assert discord.testing.replies() == ["Banned bob."]
+    }
+}
+
+test "somebody without the permission bans nobody" {
+    provide { discord.testing.Offline } {
+        discord.handle<Command>(ban(discord.Permissions.KICK_MEMBERS)) { update => try on_update(update) }
+        assert discord.testing.replies() == ["You need these permissions for that: Ban members."]
+        assert discord.RestStub.requests().len() == 1
+    }
+}
