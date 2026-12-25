@@ -1,6 +1,6 @@
 # discord.blood
 
-**[Documentation](https://otal-discord.bloodpkgs.org/)** · [Getting started](https://otal-discord.bloodpkgs.org/docs/getting-started/) · [Changelog](https://otal-discord.bloodpkgs.org/changelog/)
+**[Documentation](https://otal-labs.github.io/discord.blood/)** · [Getting started](https://otal-labs.github.io/discord.blood/docs/getting-started/) · [Changelog](https://otal-labs.github.io/discord.blood/changelog/)
 
 A Discord bot library written in [Blood](https://github.com/anomalyco/blood). It has:
 
