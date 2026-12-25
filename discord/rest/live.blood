@@ -168,6 +168,11 @@ priv fn client_request(config: Config, request: Request, with_token: bool) -> ht
     match request.body {
         .None => {}
         .Json(text) => call = call.with_json_body(text),
+        .Fields(fields) => {
+            let pairs = ["${escaped(pair.0)}=${escaped(pair.1)}" for pair in fields]
+            call = call.with_text_body(std.text.join(pairs, "&"))
+            call.headers.set("Content-Type", "application/x-www-form-urlencoded") ?? ()
+        }
         .Form(parts) => {
             let (body, content_type) = encode_form(parts)
             call = call.with_bytes_body(move body)

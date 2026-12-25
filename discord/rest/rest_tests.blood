@@ -76,3 +76,56 @@ test "a form ends each part with a boundary that isn't in any of them, and a fil
     assert content_type == "multipart/form-data; boundary=discord.blood.boundary.0"
     assert body.to_str()? == "--discord.blood.boundary.0\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nhi\r\n--discord.blood.boundary.0\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a%22%0D%0AX: y.txt\"\r\nContent-Type: application/octet-stream\r\n\r\n--discord.blood.boundary--\r\n--discord.blood.boundary.0--\r\n"
 }
+
+test "SKUs and game profiles, which Discord's OpenAPI file leaves out, have the documented paths and shapes" {
+    provide { discord.Rest.Stub } {
+        discord.RestStub.reply("GET /applications/{application_id}/skus", 200, "[{\"id\":\"7\",\"type\":5,\"flags\":128,\"release_date\":null}]")
+        let skus = list_skus(ALICE)?
+        assert skus[0].type == .Subscription && skus[0].flags.contains(discord.SkuFlags.GUILD_SUBSCRIPTION)
+
+        let data = discord.ProfileData {
+            primary: .Some(discord.PrimaryProfileData { total_wins: .Some(57) }),
+            dynamic: [.Text { name: "guild", value: "Acme" }, .Number { name: "level", value: 1.5 }],
+        }
+        let _ = update_application_identity_profile(ALICE, CHANNEL, "a/1", discord.UpdateApplicationIdentityProfileRequest { data: .Some(data.clone()) })?
+        let read: discord.ProfileData = std.json.decode(std.json.encode(data))?
+        assert read == data
+
+        discord.RestStub.reply(
+            "GET /applications/{application_id}/application-identities/{provider_type}/{provider_issued_user_id}",
+            200,
+            "{\"identities\":[{\"user_id\":\"9\",\"provider_type\":\"OIDC\",\"provider_issued_user_id\":\"a\"}]}",
+        )
+        assert list_application_identities(ALICE, "OIDC", "a", provider_id: .Some("eu"))?[0].user_id.value == 9
+        delete_application_identity(CHANNEL, ALICE, "OIDC", "a")?
+
+        let sent = discord.RestStub.requests()
+        assert sent[1].path == "/applications/$ALICE/users/$CHANNEL/identities/a%2F1/profile"
+        assert sent[1].body == .Json(
+            "{\"data\":{\"primary\":{\"total_wins\":57},\"dynamic\":[{\"type\":1,\"name\":\"guild\",\"value\":\"Acme\"},{\"type\":2,\"name\":\"level\",\"value\":1.5}]}}",
+        )
+        assert sent[2].path == "/applications/$ALICE/application-identities/OIDC/a?provider_id=eu"
+        assert sent[3].path == "/users/$CHANNEL/application-identities/$ALICE/OIDC/a/delete" && sent[3].body == .Json("{}")
+    }
+}
+
+test "OAuth2 sends the application's secret in a form, and never the bot's token" {
+    provide { discord.Rest.Stub } {
+        discord.RestStub.reply("POST /oauth2/token", 200, "{\"access_token\":\"abc\",\"token_type\":\"Bearer\",\"expires_in\":604800,\"refresh_token\":\"def\",\"scope\":\"identify\"}")
+        let client = OAuth2Client { id: ALICE, secret: .Some(discord.Secret.new("s&1")) }
+        let token = exchange_oauth2_code(client, "c", "https://example.com/back")?
+        assert token.access_token.expose() == "abc" && token.expires_in == 604800
+        let sent = discord.RestStub.requests()
+        assert !sent[0].authorized
+        assert sent[0].body == .Fields([
+            ("grant_type", "authorization_code"),
+            ("code", "c"),
+            ("redirect_uri", "https://example.com/back"),
+            ("client_id", "$ALICE"),
+            ("client_secret", "s&1"),
+        ])
+        discord.RestStub.reply("POST /oauth2/token", 400, "{\"error\":\"authorization_pending\"}")
+        let .Err(.Api(waiting)) = (try exchange_device_code(client, discord.Secret.new("d"))) else { fail std.NotFound {} }
+        assert waiting.message == "authorization_pending"
+    }
+}

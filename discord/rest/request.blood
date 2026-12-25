@@ -18,12 +18,18 @@ pub struct Request {
 }
 
 @derive(std.Eq)
-pub enum Body { None, Json(str), Form(Vec<Part>) }
+pub enum Body {
+    None,
+    Json(str),
+    Form(Vec<Part>),
+    /// `name=value` pairs, which only OAuth2 takes.
+    Fields(Vec<(str, str)>),
+}
 
 /// The JSON of the body, for tests that look at what a bot sent.
 pub fn Request.json<T: std.Json>(request: Request) -> T fails { std.json.Bad } {
     match request.body {
-        .None => {}
+        .None | .Fields(_) => {}
         .Json(text) => return std.json.decode(text)?,
         .Form(parts) => for part in parts {
             if part is .Text { name, value } { if name == "payload_json" { return std.json.decode(value)? } }

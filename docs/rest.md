@@ -1,6 +1,7 @@
 # REST
 
-`discord.rest` has one function for each endpoint of Discord's API, with the names from Discord's OpenAPI file:
+`discord.rest` has a function for each endpoint of Discord's API. Most come from Discord's OpenAPI file and have its names. The
+[last section](#endpoints-that-arent-in-discords-file) has the others.
 
 ```blood
 let channel = discord.rest.get_channel(channel_id)?
@@ -39,3 +40,30 @@ After Discord has refused the token, nothing more is sent with it. Discord block
 ## Without a bot
 
 `discord.Rest.Live(discord.rest.Config { auth: .Bot(token) })` works in any program, together with `http.Client.Host`.
+
+## Endpoints that aren't in Discord's file
+
+These are only in Discord's documentation, so they are written by hand:
+
+| Function | Endpoint |
+|---|---|
+| `list_skus` | `GET /applications/{application_id}/skus` |
+| `update_application_identity_profile` | `PATCH /applications/{application_id}/users/{user_id}/identities/{provider_issued_user_id}/profile` |
+| `get_application_identity_profile` | `GET` of the same path |
+| `list_user_application_identities` | `GET /users/{user_id}/application-identities/{application_id}` |
+| `list_application_identities` | `GET /applications/{application_id}/application-identities/{provider_type}/{provider_issued_user_id}` |
+| `delete_application_identity` | `POST /users/{user_id}/application-identities/{application_id}/{provider_type}/{provider_issued_user_id}/delete` |
+| `exchange_oauth2_code`, `refresh_oauth2_token`, `create_client_credentials_token`, `exchange_device_code` | `POST /oauth2/token` |
+| `revoke_oauth2_token` | `POST /oauth2/token/revoke` |
+| `authorize_device` | `POST /oauth2/device/authorize` |
+| `exchange_child_token` | `POST /partner-sdk/child-token` |
+
+These are left out on purpose:
+
+| Endpoint | Why |
+|---|---|
+| `PUT /applications/{application_id}/guilds/{guild_id}/commands/permissions` | Discord has disabled it. Use `set_guild_application_command_permissions` |
+| `PATCH /guilds/{guild_id}/members/@me/nick` | Deprecated. Use `update_my_guild_member` |
+| `POST /oauth2/token/rpc` | Only for games that Discord has approved |
+
+For an endpoint that's newer than this version, build a `discord.rest.Request` and pass it to `discord.Rest.execute`.
