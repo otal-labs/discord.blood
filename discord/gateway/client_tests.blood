@@ -175,7 +175,8 @@ test "a bot identifies, resumes after a dropped connection and fetches members, 
 }
 
 priv const READY_FRAME: str = "{\"t\":\"READY\",\"s\":1,\"op\":0,\"d\":{\"session_id\":\"abc\",\"resume_gateway_url\":\"ws://127.0.0.1\"}}"
-priv const FAST_HELLO: str = "{\"op\":10,\"d\":{\"heartbeat_interval\":100}}"
+/// Fast enough for a test, and slow enough for a busy machine to answer each heartbeat before the next.
+priv const FAST_HELLO: str = "{\"op\":10,\"d\":{\"heartbeat_interval\":300}}"
 
 /// An event of `guild` with the number `n`, and `padding` to make it large.
 priv fn typing_in(guild: u64, n: u64, seq: u64, padding: str) -> str {
@@ -365,22 +366,23 @@ test "a presence that waits gives way to a newer one, and holds up no other comm
     }
 }
 
-/// Answers every heartbeat. Shard 0 gets ready, and after a few heartbeats an event. Shard 1 never gets ready. Returns
-/// how the bot left.
-priv fn play_one_of_two(listener: std.os.Fd) -> str
+/// Gets shard 0 ready, answers a heartbeat, and sends it an event once a command waits for shard 1, which never gets
+/// ready. Returns how the bot left.
+priv fn play_one_of_two(listener: std.os.Fd, other_is_there: std.sync.WaitFlag, command_waits: std.sync.WaitFlag) -> str
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
-    let peer = welcome(listener, .None, FAST_HELLO)?
+    let peer = welcome(listener, .None)?
     defer peer.leave()
-    let is_first = peer.hear()?.contains("\"shard\":[0,2]")
-    if is_first { peer.say("{\"t\":\"READY\",\"s\":1,\"op\":0,\"d\":{\"session_id\":\"abc\",\"resume_gateway_url\":\"ws://127.0.0.1\"}}")? }
-    let beats: u64 = 0
-    loop {
-        let text = peer.hear_any()?
-        if !text.starts_with("{\"op\":1,") { return text }
-        peer.say(ACK)?
-        beats += 1
-        if is_first && beats == 5 { peer.say("{\"t\":\"TYPING_START\",\"s\":2,\"op\":0,\"d\":{\"guild_id\":\"0\"}}")? }
+    if !peer.hear()?.contains("\"shard\":[0,2]") {
+        other_is_there.notify_all()
+        return peer.hear()?
     }
+    peer.say("{\"op\":1,\"d\":null}")?
+    while !peer.hear_any()?.starts_with("{\"op\":1,") {}
+    peer.say(ACK)?
+    peer.say(READY_FRAME)?
+    let _ = (other_is_there.wait_timeout(10_000_000_000), command_waits.wait_timeout(10_000_000_000))
+    peer.say(typing_in(0, 0, 2, ""))?
+    peer.hear()?
 }
 
 @timeout(ms: 20000)
@@ -397,15 +399,18 @@ test "a command that waits for one shard doesn't stop another from reading" {
             shard_count: 2, limits: SessionLimits { max_concurrency: 2 }, stop_on_signal: false,
         }
         let has_latency: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+        let (other_is_there, command_waits) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
         scope {
-            let one = fork { play_one_of_two(listener) ?? "the gateway failed" }
-            let other = fork { play_one_of_two(listener) ?? "the gateway failed" }
+            let one = fork { play_one_of_two(listener, other_is_there, command_waits) ?? "the gateway failed" }
+            let other = fork { play_one_of_two(listener, other_is_there, command_waits) ?? "the gateway failed" }
             provide { discord.gateway.Client.Live(move config) } {
                 let _ = run() { event =>
                     match event {
-                        .Ready(_) => discord.gateway.Client.send(.RequestChannelInfo { guild_id: discord.Snowflake.new(1 << 22) }) ?? (),
+                        .Ready(_) => {
+                            discord.gateway.Client.send(.RequestChannelInfo { guild_id: discord.Snowflake.new(1 << 22) }) ?? ()
+                            command_waits.notify_all()
+                        },
                         .TypingStart(_) => {
-                            // Five heartbeats were answered before this.
                             has_latency.store(discord.gateway.Client.latency(0).is_some(), .Release)
                             discord.gateway.Client.stop(false)
                         },
@@ -413,7 +418,7 @@ test "a command that waits for one shard doesn't stop another from reading" {
                     }
                 } ?? []
             }
-            // A shard that has stopped reading would close with 4000, for want of an answer to its heartbeats.
+            // A shard that has stopped reading would never get the event that ends this.
             let goodbyes = [one.join_ok(), other.join_ok()]
             assert goodbyes == ["close 1000", "close 1000"] && has_latency.load(.Acquire)
         }
@@ -597,11 +602,12 @@ test "the time for an answer about members starts when the request is sent" {
     provide { std.sys.Clock.Test, std.sys.Poll.Test, std.tasks.PoolTasks } {
         let fleet = new_fleet(Config { token: "made-up-token", intents: Intents.none(), workers: 1 })
         defer drop_fleet(move fleet)
-        fleet.shared.with { mut s => s.waits.push(MembersWait { nonce: "m0" }) }
+        fleet.shared.with { mut s => for nonce in ["m0", "m1"] { s.waits.push(MembersWait { nonce: nonce.clone() }) } }
         queue_command(fleet, .RequestMembers(MemberQuery { guild_id: discord.Snowflake.new(9), nonce: "m0" }))?
         assert !fleet.shared.with { mut s => s.waits[0].is_sent }
         let _ = pop_command(fleet, 0, ready_session(0), 0)
-        assert fleet.shared.with { mut s => s.waits[0].is_sent }
+        // The other one's request is still to come.
+        assert fleet.shared.with { mut s => s.waits[0].is_sent && !s.waits[1].is_sent }
     }
 }
 
@@ -670,7 +676,13 @@ priv fn play_until(listener: std.os.Fd, stage: StuckAt, is_there: std.sync.WaitF
     // Opcode 99 means nothing, so with it no Hello has come.
     let peer = welcome(listener, .None, if stage == .Hello { "{\"op\":99}" } else { HELLO })?
     defer peer.leave()
-    if stage == .Identify || stage == .Resume { let _ = peer.hear()? }
+    if stage == .Hello {
+        // Without a Hello the bot says nothing by itself, but it answers a ping once its side is open too.
+        let ping = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut ping, true, http.WS_OPCODE_PING, b"there?", .None)
+        peer.sock.write_all(ping, std.sys.Clock.now() + PEER_TIMEOUT_NS)?
+        while peer.hear_any()? != "there?" {}
+    } else { let _ = peer.hear()? }
     is_there.notify_all()
     peer.hear()?
 }
