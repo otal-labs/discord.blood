@@ -72,7 +72,7 @@ priv fn complete(code: str) -> Option<str> {
     if code.contains("Features_for_bot") { around.push(LIST) }
     if code.starts_with("namespace ") {
         // Every piece gets a namespace of its own, so names can't start with the one it shows.
-        around.push(code[code.find("\n") ?? 0..].clone().replace("acme.", ""))
+        around.push(code[code.find("\n") ?? 0..].clone().replace("hello.", ""))
         return .Some(around)
     }
     if !code.contains("enum Command") { around.push(COMMAND) }

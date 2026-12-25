@@ -9,7 +9,7 @@ A bot that does more than a few things is easier to keep as one struct for each:
 of the feature, so its fields are what somebody chose or typed. What it does is a function beside it.
 
 ```blood
-namespace acme
+namespace hello
 
 /// Rolls a die
 @derive(discord.Feature)
@@ -37,7 +37,7 @@ You need the `package.blood` of the first bot in the [README](../README.md) and 
 single features:
 
 ```blood
-namespace acme
+namespace hello
 
 pub fn main() needs { std.sys.Env } fails { discord.Error } {
     provide { http.Client.Host, discord.Settings.Of(discord.Config.from_env()), discord.Live } {
@@ -291,10 +291,10 @@ once. `events` is only needed for what a handler waits for itself, such as `.Mes
 `features.blood` is ordinary code, and `list.blood` only saves you from typing it. To write it by hand, leave the script out:
 
 ```blood
-namespace acme
+namespace hello
 
 @deriver(discord.features, attr_owner: discord.Feature, uses: [
-    acme.Roll, acme.Roll.run,
+    hello.Roll, hello.Roll.run,
 ])
 trait Features {}
 
