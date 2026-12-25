@@ -1,5 +1,7 @@
 # discord.blood
 
+**[Documentation](https://otal-discord.bloodpkgs.org/)** · [Getting started](https://otal-discord.bloodpkgs.org/docs/getting-started/) · [Changelog](https://otal-discord.bloodpkgs.org/changelog/)
+
 A Discord bot library written in [Blood](https://github.com/anomalyco/blood). It has:
 
 - every HTTP endpoint in Discord's documentation, except the deprecated ones
