@@ -132,6 +132,16 @@ An option with `autocomplete: true` sends `Update.Typing` while the user types:
 .Typing { ctx, typing } => ctx.suggest(matching_tags(typing.text))?,
 ```
 
+A suggestion is a `discord.ChoiceDefinition`: what the user sees, and the value the option gets. Discord shows the first 25.
+
+```blood
+fn matching_tags(typed: str) -> Vec<discord.ChoiceDefinition> {
+    [discord.ChoiceDefinition { name: tag.clone(), value: .Text(tag.clone()) } for tag in ["rules", "roles"] if tag.starts_with(typed)]
+}
+```
+
+For a number, the value is `.Integer(5)` or `.Number(0.5)`.
+
 `typing.command` is the command with its subcommand, such as `"tag show"`, and `typing.option` the option's name. Users can still send
 text you didn't suggest.
 
