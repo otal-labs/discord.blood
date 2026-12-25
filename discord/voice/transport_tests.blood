@@ -43,8 +43,31 @@ test "each packet has its own counter, sequence and time, and none is sent once 
         let out = std.bytes.Bytes.new()
         assert open_packet(transport, second, mut out) == .Some(PacketHeader { ssrc: 42, sequence: 0, timestamp: 0 })
         assert std.bytes.eq(out, "same")
+        // The clock moves by as much as the frame before was long.
+        assert seal_packet(mut transport, "short", 120, mut first)?
+        second.clear()
+        assert seal_packet(mut transport, "next", 960, mut second)?
+        assert open_packet(transport, second, mut out) is .Some(header) && header.timestamp == 960 + 120
         transport.count = 0x1_0000_0000
         assert !seal_packet(mut transport, "same", 960, mut first)?
+    }
+}
+
+test "an authentic packet that is something else than Opus, or lies about its extension, is dropped" {
+    let transport = new_transport(.Aes256Gcm, [7; 32], 1)?
+    let .Aes(key) = transport.cipher else { assert false; return }
+    let nonce: [u8; 12] = [0; 12]
+    let plain: Vec<u8> = [0x80, OPUS_PAYLOAD, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]
+    let video: Vec<u8> = [0x80, 0x65, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]
+    // Its extension has 1 or 9 words of 4 bytes.
+    let extended: Vec<u8> = [0x90, OPUS_PAYLOAD, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0xbe, 0xde, 0, 1]
+    let too_long: Vec<u8> = [0x90, OPUS_PAYLOAD, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0xbe, 0xde, 0, 9]
+    for (header, is_audio) in [(plain, true), (video, false), (extended, true), (too_long, false)] {
+        let (packet, out) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        packet.push_bytes(header)
+        key.seal(nonce, header, "eight by", mut packet)?
+        packet.push_bytes([0u8, 0, 0, 0])
+        assert open_packet(transport, packet, mut out).is_some() == is_audio
     }
 }
 

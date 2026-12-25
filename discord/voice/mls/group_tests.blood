@@ -179,8 +179,60 @@ test "outsiders can't propose, invite to another group or join twice" {
         assert (try Group.join(welcome, joiner.package, joiner.secrets, CALL, stranger)) is .Err(.WrongGroup)
 
         // Somebody with the name of a member, whoever signs for them.
+        // The gateway vouches for a key package that its owner didn't sign.
+        let unsigned = joiner.package.clone()
+        let last = unsigned.raw.len() - 1
+        unsigned.raw[last] = unsigned.raw[last] ^ 1
+        assert (try read_all(group, [test_add(call.gateway, CALL, 0, unsigned)])).is_err()
+
         let double = [test_add(call.gateway, CALL, 0, new_joiner("0")?.package)].to_vec()
         assert (try group.commit(read_all(group, double)?, call.clients[0].signer)) is .Err(.BadTree)
+    }
+}
+
+// Changing bytes, as the test above does, never gets past the signature or the last tag. A member signs what they like.
+test "a member who breaks the rules is refused by the others and by whoever they invite" {
+    provide { SeededRandom(5) } {
+        let call = new_call()?
+        let joiner = new_joiner("1")?
+        for (lie, is_fine, error) in [(Lie.None, true, Error.BadTree), (.Tree, false, .BadTree), (.Tag, false, .BadTag)] {
+            let welcome = test_welcome(joiner.package, call.sender, CALL, 1, [], lie)?
+            let joined = try Group.join(welcome, joiner.package, joiner.secrets, CALL, call.sender)
+            assert if is_fine { joined.is_ok() } else { joined is .Err(why) && why == error }
+        }
+
+        change(mut call, 0, [], [joiner, new_joiner("2")?])?
+        let lead = call.clients[0]
+        let other = call.clients[1].group
+        let leaving = [test_remove(call.gateway, CALL, 1, call.clients[2].group.own)].to_vec()
+        for (lie, is_fine, error) in [
+            (Lie.None, true, Error.BadTree),
+            // The members would go on in different groups.
+            (.Tag, false, .BadTag),
+            // Whoever was removed would go on listening.
+            (.NoPath, false, .BadPath),
+            // Somebody would turn into somebody else.
+            (.OtherName, false, .BadPath), (.UnsignedLeaf, false, .BadSignature),
+        ] {
+            let commit = test_commit(lead.group, read_all(lead.group, leaving)?, lead.signer, lie)?
+            let applied = try other.apply(commit, read_all(other, leaving)?)
+            assert if is_fine { applied.is_ok() } else { applied is .Err(why) && why == error }
+        }
+        // Nobody removes themselves: the others couldn't tell which keys are new.
+        let itself = [test_remove(call.gateway, CALL, 1, lead.group.own)].to_vec()
+        assert (try lead.group.commit(read_all(lead.group, itself)?, lead.signer)) is .Err(.BadProposal)
+    }
+}
+
+test "wiping a group clears its secrets and private keys" {
+    provide { SeededRandom(6) } {
+        let call = new_call()?
+        let Call { clients, .. } = move call
+        let group = Group { secrets: clients[0].group.secrets.clone(), keys: clients[0].group.keys.clone(), ..clients[0].group.clone() }
+        let clean: [u8; 32] = [0; 32]
+        assert group.secrets.exporter != clean && group.keys[0].pair.private != clean
+        group.wipe()
+        assert group.secrets.exporter == clean && group.secrets.init == clean && group.keys.all { key => key.pair.private == clean }
     }
 }
 
