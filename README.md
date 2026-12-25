@@ -39,7 +39,7 @@ Package {
     deps: [
         Dep {
             name: "discord",
-            source: .Git { url: "https://github.com/otal-labs/discord.blood", tag: "v0.1.0", path: "discord" },
+            source: .Git { url: "https://github.com/otal-labs/discord.blood", tag: "v0.2.0", path: "discord" },
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio],
         },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
@@ -109,16 +109,17 @@ Every library got the same bytes from the same fake Discord on one computer. Low
 
 | | discord.blood | discord.js | discordgo | Discord.Net |
 |---|---|---|---|---|
-| An event the bot has no handler for | **0.09 µs** | 12.8 µs | 10.3 µs | 18.5 µs |
-| A message, reading three fields of it | **0.64 µs** | | | |
-| A message, with all of its fields | **1.4 µs** | 9.8 µs | 22.4 µs | 27.8 µs |
-| Processor time to send a message | **27 µs** | 213 µs | 87 µs | 746 µs |
-| Processor time to start | **under 10 ms** | 314 ms | 17 ms | 423 ms |
-| Memory, after a flood of messages | **8 MB** | 313 MB | 18 MB | 126 MB |
+| An event the bot has no handler for | **0.11 µs** | 12.9 µs | 11.8 µs | 18.7 µs |
+| A message, reading three fields of it | **0.80 µs** | | | |
+| A message, with all of its fields | **1.5 µs** | 9.2 µs | 22.5 µs | 27.7 µs |
+| Processor time to send a message | **20 µs** | 208 µs | 83 µs | 745 µs |
+| Processor time to start | **under 10 ms** | 337 ms | 17 ms | 418 ms |
+| Memory, with a server of 900 members | **7 MB** | 98 MB | 15 MB | 107 MB |
+| Memory, after a flood of messages | 42 MB | 313 MB | **17 MB** | 126 MB |
 
 An event without a handler is over 100 times faster than in the others, because it is never parsed. The others parse it, and by default keep
-what it says in their cache; a bot that turns on this library's cache gives up part of that lead. Reading a whole message is 7 to 20 times
-faster. How long Discord takes to answer is the same for everybody, and it's far more than any of this.
+what it says in their cache; a bot that turns on this library's cache gives up part of that lead. Reading a whole message is 6 to 18 times
+faster. In a flood, events wait in memory so that one slow server can't hold up the others. How long Discord takes to answer is the same for everybody, and it's far more than any of this.
 
 [bench](bench) says how this was measured and how to repeat it.
 

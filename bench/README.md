@@ -23,20 +23,23 @@ node bench/run.mjs
 
 ## Results
 
-Medians of 5 rounds in which the libraries took turns, on an AMD Ryzen AI 9 HX 370 with Linux 7.0, 25 December 2026. Blood 0.0.23,
+Medians of 5 rounds in which the libraries took turns, on an AMD Ryzen AI 9 HX 370 with Linux 7.0, 25 December 2026. discord.blood 0.2.0 on Blood 0.0.23,
 discord.js 14.29.0 on Node 24.22.2, Discord.Net 3.20.2 on .NET 10, discordgo on Go 1.27.4.
 
 | Time per event or request (processor time) | discord.blood | discord.js | discordgo | Discord.Net |
 |---|---|---|---|---|
-| `presence` | 91 ns (90) | 12,797 ns (18,100) | 10,266 ns (15,005) | 18,501 ns (24,512) |
-| `message` | 1,418 ns (1,674) | 9,837 ns (13,881) | 22,436 ns (31,188) | 27,802 ns (34,270) |
-| `message`, three fields with `run_envelopes` | 643 ns (895) | | | |
-| `rest` | 55 µs (27) | 156 µs (213) | 85 µs (87) | 656 µs (746) |
+| `presence` | 105 ns (105) | 12,927 ns (18,303) | 11,753 ns (17,592) | 18,651 ns (24,743) |
+| `message` | 1,507 ns (1,934) | 9,221 ns (13,279) | 22,466 ns (32,146) | 27,673 ns (34,629) |
+| `message`, three fields with `run_envelopes` | 804 ns (1,170) | | | |
+| `rest` | 48 µs (20) | 159 µs (208) | 84 µs (83) | 646 µs (745) |
 
 | Peak memory | discord.blood | discord.js | discordgo | Discord.Net |
 |---|---|---|---|---|
-| `start` | 7 MB | 98 MB | 14 MB | 106 MB |
-| `message` | 8 MB | 313 MB | 18 MB | 126 MB |
+| `start` | 7 MB | 98 MB | 15 MB | 107 MB |
+| `message` | 42 MB | 313 MB | 17 MB | 126 MB |
+
+Version 0.1.0 took 91 ns, 1,418 ns and 643 ns for the first three rows, and 8 MB in `message`. Since 0.2.0 each server has its own queue, so
+that a slow handler can't hold up other servers, and a flood waits in it.
 
 ## What to keep in mind
 
