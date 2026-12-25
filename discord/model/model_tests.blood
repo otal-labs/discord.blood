@@ -1,0 +1,39 @@
+namespace discord
+
+/// A message as `GET /channels/{id}/messages/{id}` returns it, with a field this version doesn't know.
+priv const MESSAGE: str = r#"{"type":0,"content":"hello <@80351110224678912>","mentions":[{"id":"80351110224678912","username":"alice","discriminator":"0","global_name":"Alice","avatar":null,"public_flags":64,"flags":64,"bot":false}],"mention_roles":["41771983423143936"],"attachments":[{"id":"1100000000000000001","filename":"plan.png","size":48213,"url":"https://cdn.example.com/plan.png","proxy_url":"https://media.example.com/plan.png","width":640,"height":480,"content_type":"image/png"}],"embeds":[{"type":"rich","title":"Acme","color":5814783,"fields":[{"name":"a","value":"b","inline":true}]}],"timestamp":"2024-05-01T12:34:56.789000+00:00","edited_timestamp":null,"flags":4,"components":[{"components":[{"style":5,"label":"Open","url":"https://example.com","id":2,"type":2}],"id":1,"type":1},{"type":17,"id":3,"accent_color":null,"spoiler":false,"components":[{"type":10,"id":4,"content":"hi"}]},{"type":99,"id":5,"new":[1]}],"id":"1100000000000000000","channel_id":"290926798999357250","author":{"id":"80351110224678912","username":"alice","discriminator":"0","global_name":"Alice","avatar":"a_d5efa99b3eeaa7dd43acca82f5692432","public_flags":64,"flags":64},"pinned":false,"mention_everyone":false,"tts":false,"nonce":"abc","reactions":[{"emoji":{"id":null,"name":"👍"},"count":2,"count_details":{"burst":0,"normal":2},"burst_colors":[],"me_burst":false,"me":true}],"brand_new_field":{"x":1}}"#
+
+test "a message decodes with nested components, and an unknown component keeps its JSON" {
+    let message: Message = std.json.decode(MESSAGE)?
+    assert message.author.username == "alice" && message.author.public_flags.contains(UserFlags.HYPESQUAD_ONLINE_HOUSE_1)
+    assert message.flags == MessageFlags.SUPPRESS_EMBEDS
+    assert message.timestamp.unix_ms() == 1714566896789
+    assert message.nonce == .Some(.Text("abc"))
+    assert message.components.len() == 3
+    // The button's tag comes last in its object.
+    let .ActionRow(row) = message.components[0] else { fail std.NotFound {} }
+    let .Button(button) = row.components[0] else { fail std.NotFound {} }
+    assert button.style == .Link && button.url == .Some("https://example.com")
+    let .Container(container) = message.components[1] else { fail std.NotFound {} }
+    assert container.components[0] is .TextDisplay
+    assert message.components[2] == .Unknown(RawJson { text: "{\"type\":99,\"id\":5,\"new\":[1]}" })
+}
+
+test "a response without its fields still decodes" {
+    let message: Message = std.json.decode("{}")?
+    assert message.type == .Unknown(-1) && message.author.username == ""
+}
+
+test "a message request writes only what is set" {
+    assert std.json.encode(MessageCreateRequest { content: .Some("hi") }) == "{\"content\":\"hi\"}"
+    let row = ActionRowComponentForMessageRequest {
+        components: [.Button(ButtonComponentForMessageRequest { style: .Primary, custom_id: .Some("ok") })],
+    }
+    let sent = MessageCreateRequest { components: .Some([.ActionRow(move row)]), flags: .Some(MessageFlags.EPHEMERAL) }
+    assert std.json.encode(sent)
+        == "{\"components\":[{\"type\":1,\"components\":[{\"type\":2,\"custom_id\":\"ok\",\"style\":1}]}],\"flags\":64}"
+}
+
+test "only an edit can clear a field" {
+    assert std.json.encode(MessageEditRequestPartial { content: .Some(.Null) }) == "{\"content\":null}"
+}

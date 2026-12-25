@@ -1,0 +1,5 @@
+Package {
+    name: "gen",
+    entry: "gen.main",
+    caps: [.Env, .Fs, .Stdio],
+}

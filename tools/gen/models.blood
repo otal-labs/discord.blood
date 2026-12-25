@@ -1,0 +1,464 @@
+namespace gen
+
+/// One generated definition.
+priv struct Def { file: str, name: str, code: str }
+
+
+
+priv struct Gen {
+    defs: Vec<Def> = [],
+    /// Blood names by schema name.
+    names: Map<str, str> = Map.new(),
+    /// The members of each union, collected before it's written because several in the spec can share one name.
+    unions: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new(),
+    /// The body schemas of `PATCH` requests, where `null` clears a field.
+    edits: Set<str> = Set.new(),
+}
+
+/// A field's type in Blood.
+priv struct Ty {
+    code: str,
+    /// Its value when Discord leaves it out, or `""` if there is none.
+    default: str = "",
+    nullable: bool = false,
+}
+
+/// Where a type stands: the struct that has it, by its Blood name, and the field.
+priv struct Place { owner: str, field: str, response: bool, edit: bool = false }
+
+/// The spec has a problem that needs an entry in `names.blood` or a change here.
+@derive(std.Show)
+priv struct Unsupported { what: str }
+
+priv fn is_scalar_schema(name: str) -> bool {
+    match name { "SnowflakeType" | "Int53Type" | "UInt32Type" => true, _ => false }
+}
+
+priv fn is_enum(schema: std.json.Value) -> bool {
+    schema.get_view("oneOf").is_some() && text(schema, "type") != ""
+}
+
+/// Drops the suffix `Response` where that leaves a name nothing else has.
+priv fn name_schemas(schemas: std.json.Value) -> Map<str, str> {
+    let names: Map<str, str> = Map.new()
+    for schema in keys(schemas) {
+        let short = if schema.ends_with("Response") { schema[0..schema.len() - 8].clone() } else { schema.clone() }
+        // `Permissions` is a hand-written type.
+        let free = short == schema || (schemas.get_view(short).is_none() && short != "Permissions")
+        names.insert(schema.clone(), if free { short } else { schema.clone() })
+    }
+    names
+}
+
+priv fn blood_name(g: Gen, schema: str) -> str { g.names.get(schema) ?? schema.clone() }
+
+priv fn file_of(name: str) -> str {
+    for row in FILES { if name.contains(row.word) { return row.file.clone() } }
+    "other"
+}
+
+priv fn define(mut g: Gen, name: str, move code: str) fails { Unsupported } {
+    for def in g.defs { if def.name == name { fail Unsupported { what: "two types named $name" } } }
+    g.defs.push(Def { file: file_of(name), name: name.clone(), code })
+}
+
+/// The number type of an integer field, which is a set of flags if Discord documents them.
+priv fn integer_type(place: Place) -> Ty {
+    if place.field.ends_with("flags") {
+        for row in FLAG_TYPES {
+            if !place.owner.contains(row.schema) { continue }
+            if row.name.len() > 0 { return Ty { code: row.name.clone(), default: "${row.name} {}" } }
+            break
+        }
+    }
+    Ty { code: "i64", default: "0" }
+}
+
+/// The field's name in Blood, where `region` is a keyword.
+priv fn field_name(field: str) -> str { if field == "region" { "r#region" } else { field.clone() } }
+
+priv fn is_permissions(field: str) -> bool {
+    match field { "permissions" | "allow" | "deny" | "default_member_permissions" => true, _ => false }
+}
+
+priv fn named_type(g: Gen, spec: std.json.Value, schema: str, place: Place) -> Ty {
+    match schema {
+        "SnowflakeType" => return Ty { code: "Snowflake", default: "Snowflake { value: 0 }" },
+        "Int53Type" | "UInt32Type" => return integer_type(place),
+        _ => {}
+    }
+    let name = blood_name(g, schema)
+    let .Some(found) = find(spec, "components schemas $schema") else { return Ty { code: name } }
+    if !is_enum(found) { return Ty { default: "$name {}", code: name } }
+    let unknown = if text(found, "type") == "integer" { ".Unknown(-1)" } else { ".Unknown(\"\")" }
+    Ty { code: name, default: unknown }
+}
+
+/// The variant name of the enum schema's value `value`, which is JSON.
+priv fn variant_of(spec: std.json.Value, schema: str, value: str) -> str fails { Unsupported } {
+    let .Some(found) = find(spec, "components schemas $schema") else { fail Unsupported { what: "no enum $schema" } }
+    for item in items(found, "oneOf") {
+        if item.get_view("const") is .Some(const_value) {
+            if const_value.encode() == value { return camel(text(item, "title")) }
+        }
+    }
+    fail Unsupported { what: "$schema has no value $value" }
+}
+
+priv fn type_of(mut g: Gen, spec: std.json.Value, json: std.json.Value, place: Place) -> Ty fails { Unsupported } {
+    let schema = ref_name(json)
+    if schema.len() > 0 { return named_type(g, spec, schema, place) }
+
+    let options = items(json, "oneOf")
+    if options.is_empty() { options = items(json, "anyOf") }
+    if options.len() > 0 {
+        let real = [option.clone() for option in options if text(option, "type") != "null"]
+        let nullable = real.len() < options.len()
+        if real.len() == 1 {
+            let ty = type_of(mut g, spec, real[0], place)?
+            return Ty { nullable, ..ty }
+        }
+        // Where Discord takes one string or a list, a list says the same.
+        for option in real {
+            if text(option, "type") == "array" { return Ty { nullable, ..type_of(mut g, spec, option, place)? } }
+        }
+        if text(real[real.len() - 1], "format") == "nonce" {
+            return Ty { code: "Nonce", default: ".Number(0)", nullable }
+        }
+        let name = add_union(mut g, spec, [ref_name(option) for option in real])?
+        return Ty { default: ".Unknown(RawJson {})", code: name, nullable }
+    }
+
+    let kind = text(json, "type")
+    let nullable = false
+    if json.get_view("type") is .Some(kinds) {
+        if kinds.is_array() {
+            for one in items(json, "type") {
+                let name = one.as_str() ?? ""
+                if name == "null" { nullable = true } else { kind = name }
+            }
+        }
+    }
+
+    let base = items(json, "allOf")
+    if base.len() == 1 {
+        let enum_schema = ref_name(base[0])
+        let ty = named_type(g, spec, enum_schema, place)
+        let fixed = items(json, "enum")
+        // A field with one possible value has it from the start, so nobody needs to fill it in.
+        if fixed.len() == 1 { return Ty { default: ".${variant_of(spec, enum_schema, fixed[0].encode())?}", nullable, ..ty } }
+        return Ty { nullable, ..ty }
+    }
+
+    let ty = match kind {
+        "string" => if is_permissions(place.field) {
+            Ty { code: "Permissions", default: "Permissions {}" }
+        } else if text(json, "format") == "date-time" {
+            Ty { code: "Timestamp", default: "Timestamp {}" }
+        } else { Ty { code: "str", default: "\"\"" } },
+        "integer" => if is_permissions(place.field) {
+            Ty { code: "Permissions", default: "Permissions {}" }
+        } else { integer_type(place) },
+        "number" => Ty { code: "f64", default: "0.0" },
+        "boolean" => Ty { code: "bool", default: "false" },
+        "null" => Ty { code: "NullMarker", default: "NullMarker {}" },
+        "array" => {
+            let .Some(item) = json.get_view("items") else { fail Unsupported { what: "a list without items in ${place.owner}" } }
+            Ty { code: "Vec<${element_type(mut g, spec, item, place)?}>", default: "[]" }
+        }
+        "object" => match json.get_view("additionalProperties") {
+            .Some(value) => Ty { code: "Map<str, ${element_type(mut g, spec, value, place)?}>", default: "Map.new()" },
+            .None => {
+                let name = "${place.owner}${camel(place.field)}"
+                add_struct(mut g, spec, name, json, place)?
+                Ty { default: "$name {}", code: name }
+            }
+        },
+        "" => Ty { code: "RawJson", default: "RawJson {}" },
+        _ => fail Unsupported { what: "the type $kind in ${place.owner}" },
+    }
+    Ty { nullable, ..ty }
+}
+
+/// Discord may answer with a `null` element, but a bot has no reason to send one.
+priv fn element_type(mut g: Gen, spec: std.json.Value, json: std.json.Value, place: Place) -> str fails { Unsupported } {
+    let ty = type_of(mut g, spec, json, place)?
+    if ty.nullable && place.response { "Option<${ty.code}>" } else { ty.code.clone() }
+}
+
+priv fn add_struct(mut g: Gen, spec: std.json.Value, name: str, schema: std.json.Value, place: Place) fails { Unsupported } {
+    let required = [item.as_str() ?? "" for item in items(schema, "required")]
+    let code = ""
+    push_doc(mut code, "", text(schema, "description"))
+    code.push("@derive(std.Json, std.Eq, std.Show)\npub struct $name {\n")
+    let .Some(properties) = schema.get_view("properties") else { fail Unsupported { what: "$name has no properties" } }
+    for field in keys(properties) {
+        let .Some(property) = properties.get_view(field) else { continue }
+        // A file goes beside the JSON, so it's a parameter of the endpoint instead.
+        if text(property, "contentEncoding") == "binary" { continue }
+        let ty = type_of(mut g, spec, property, Place { owner: name.clone(), field: field.clone(), ..place })?
+        let always = required.contains(field)
+        let label = field_name(field)
+        push_doc(mut code, "    ", text(property, "description"))
+        if place.response {
+            if ty.code == "NullMarker" || (always && !ty.nullable) {
+                code.push("    pub $label: ${ty.code} = ${ty.default},\n")
+            } else { code.push("    pub $label: Option<${ty.code}> = .None,\n") }
+        } else if always {
+            if ty.nullable { code.push("    pub $label: Option<${ty.code}>,\n") }
+            else if items(property, "enum").len() == 1 { code.push("    pub $label: ${ty.code} = ${ty.default},\n") }
+            else { code.push("    pub $label: ${ty.code},\n") }
+        } else {
+            let inner = if ty.nullable && place.edit { "Nullable<${ty.code}>" } else { ty.code.clone() }
+            code.push("    @std.Json(omit_empty: true) pub $label: Option<$inner> = .None,\n")
+        }
+    }
+    code.push("}\n")
+    define(mut g, name, move code)?
+}
+
+priv fn add_enum(mut g: Gen, name: str, schema_name: str, schema: std.json.Value) fails { Unsupported } {
+    let numeric = text(schema, "type") == "integer"
+    let raw = if numeric { "i64" } else { "str" }
+    let variants = ""
+    let to_raw = ""
+    let from_raw = ""
+
+    let rows: Vec<(str, str, str)> = []
+    for item in items(schema, "oneOf") {
+        let .Some(value) = item.get_view("const") else { fail Unsupported { what: "$name has an item without a value" } }
+        rows.push((text(item, "title"), text(item, "description"), value.encode()))
+    }
+    for extra in EXTRA_VALUES {
+        if extra.schema == schema_name { rows.push((extra.title.clone(), "", "${extra.value}")) }
+    }
+    for row in rows {
+        let variant = camel(row.0)
+        // `Unknown` holds every value without a name, also the one Discord calls that.
+        if variant == "Unknown" { continue }
+        push_doc(mut variants, "    ", row.1)
+        variants.push("    $variant,\n")
+        to_raw.push("        .$variant => ${row.2},\n")
+        from_raw.push("        ${row.2} => .$variant,\n")
+    }
+    let code = ""
+    push_doc(mut code, "", text(schema, "description"))
+    let derives = if numeric { "std.Copy, std.Eq, std.Hash, std.Show" } else { "std.Eq, std.Hash, std.Show" }
+    code.push("@derive($derives)\npub enum $name {\n$variants    /// A value this version has no name for.\n    Unknown($raw),\n}\n\n")
+    if numeric {
+        code.push("pub fn $name.to_i64(x: $name) -> i64 {\n    match x {\n$to_raw        .Unknown(value) => value,\n    }\n}\n\n")
+        code.push("pub fn $name.from_i64(value: i64) -> $name {\n    match value {\n$from_raw        _ => .Unknown(value),\n    }\n}\n\n")
+    } else {
+        code.push("pub fn $name.as_str(x: $name) -> view str {\n    match x {\n$to_raw        .Unknown(value) => value,\n    }\n}\n\n")
+        code.push("pub fn $name.from_str(value: str) -> $name {\n    match value {\n$from_raw        _ => .Unknown(value.clone()),\n    }\n}\n\n")
+    }
+    let write = if numeric { "std.Json.to_json(x.to_i64(), mut out, mut at)" } else { "std.json.put_str(mut out, mut at, x.as_str())" }
+    let read = if numeric { "from_i64" } else { "from_str" }
+    let missing = if numeric { "-1" } else { "\"\"" }
+    push_json_impl(
+        mut code,
+        name,
+        "        $write\n",
+        "        let value: $raw = std.Json.from_json_at(bytes, mut at, depth)?\n        $name.$read(value)\n",
+        ".Unknown($missing)",
+    )
+    define(mut g, name, move code)?
+}
+
+priv fn push_json_impl(mut code: str, name: str, write: str, read: str, missing: str) {
+    code.push("impl std.Json for $name {\n    fn to_json(x: Self, mut out: [u8], mut at: u64) {\n$write    }\n")
+    code.push("    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {\n")
+    code.push("        std.Json.from_json_at(bytes, mut at, 0)?\n    }\n")
+    code.push("    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {\n$read    }\n")
+    code.push("    fn absent() -> Self fails { std.json.Bad } { $missing }\n}\n")
+}
+
+/// Notes the union of these schemas and returns its name.
+priv fn add_union(mut g: Gen, spec: std.json.Value, move members: Vec<str>) -> str fails { Unsupported } {
+    for row in UNION_NAMES {
+        if !members.contains(row.member.clone()) { continue }
+        if row.name.starts_with("=") { return blood_name(g, row.name[1..row.name.len()].clone()) }
+        let name = row.name.clone()
+        let union = g.unions.get(name) ?? []
+        for member in members { if !union.contains(member) && !is_skipped(member) { union.push(member.clone()) } }
+        g.unions.insert(name.clone(), move union)
+        return name
+    }
+    fail Unsupported { what: "a union without a name: ${std.text.join(members, ", ")}" }
+}
+
+/// The values, as JSON, that `field` can have in this schema.
+priv fn tag_values(spec: std.json.Value, member: str, field: str) -> Vec<str> {
+    match find(spec, "components schemas $member properties $field") {
+        .Some(property) => [value.encode() for value in items(property, "enum")],
+        .None => [],
+    }
+}
+
+/// The field that tells the members apart, or `""`.
+priv fn tag_field(spec: std.json.Value, members: Vec<str>) -> str {
+    let .Some(first) = find(spec, "components schemas ${members[0]} properties") else { return "" }
+    for field in keys(first) {
+        let seen: Set<str> = Set.new()
+        let apart = true
+        for member in members {
+            let values = tag_values(spec, member, field)
+            if values.is_empty() { apart = false }
+            for value in move values { if !seen.insert(move value) { apart = false } }
+        }
+        if apart { return field.clone() }
+    }
+    ""
+}
+
+/// The members' names without the words they all start or end with.
+priv fn variant_names(members: Vec<str>) -> Vec<str> {
+    let split = [words(if member.ends_with("Response") { member[0..member.len() - 8].clone() } else { member.clone() }) for member in members]
+    let shortest: u64 = split[0].len()
+    for parts in split { shortest = std.num.min(shortest, parts.len()) }
+    let front: u64 = 0
+    while front + 1 < shortest && split.all({ parts => parts[front] == split[0][front] }) { front += 1 }
+    let back: u64 = 0
+    while front + back + 1 < shortest && split.all({ parts =>
+        parts[parts.len() - 1 - back] == split[0][split[0].len() - 1 - back]
+    }) { back += 1 }
+    let names: Vec<str> = []
+    for parts in split {
+        let end = parts.len() - back
+        // `CreateMessageInteraction` in a callback says no more than `CreateMessage`.
+        if end - front > 1 && parts[end - 1] == "Interaction" { end -= 1 }
+        names.push(std.text.join(parts.slice(front, end), ""))
+    }
+    names
+}
+
+priv fn write_union(mut g: Gen, spec: std.json.Value, name: str, move members: Vec<str>) fails { Unsupported } {
+    members.sort()
+    let tag = tag_field(spec, members)
+    let variants = variant_names(members)
+    let code = "@derive(std.Eq, std.Show)\npub enum $name {\n"
+    let write = "        match x {\n"
+    let arms = ""
+    let numeric = false
+    for i in 0..members.len() {
+        code.push("    ${variants[i]}(${blood_name(g, members[i])}),\n")
+        write.push("            .${variants[i]}(value) => std.Json.to_json(value, mut out, mut at),\n")
+        if tag.is_empty() { continue }
+        let values = tag_values(spec, members[i], tag)
+        numeric = !values[0].starts_with("\"")
+        arms.push("            ${std.text.join(values, " | ")} => .${variants[i]}(std.Json.from_json_at(bytes, mut at, depth)?),\n")
+    }
+    if tag.is_empty() {
+        code.push("}\n\n/// Only for sending: nothing in the JSON tells the variants apart.\n")
+        write.push("        }\n")
+        let refuse = "std.json.Bad { at, field: .None, expected: \"a type Discord sends\", found: .Other }"
+        push_json_impl(mut code, name, write, "        fail $refuse\n", "fail std.json.Bad { at: 0, expected: \"$name\", found: .Missing }")
+    } else {
+        code.push("    /// A kind this version has no type for.\n    Unknown(RawJson),\n}\n\n")
+        write.push("            .Unknown(value) => std.Json.to_json(value, mut out, mut at),\n        }\n")
+        let look = if numeric { "number_tag(bytes, at, \"$tag\")? ?? -1" } else { "text_tag(bytes, at, \"$tag\")?" }
+        let read = "        match $look {\n$arms            _ => .Unknown(raw_at(bytes, mut at, depth)?),\n        }\n"
+        push_json_impl(mut code, name, write, read, ".Unknown(RawJson {})")
+    }
+    define(mut g, name, move code)?
+}
+
+/// Every operation as its method, path and description.
+priv fn operations(spec: std.json.Value) -> Vec<(str, str, std.json.Value)> {
+    let out: Vec<(str, str, std.json.Value)> = []
+    let .Some(paths) = spec.get_view("paths") else { return out }
+    for path in keys(paths) {
+        let .Some(methods) = paths.get_view(path) else { continue }
+        for method in keys(methods) {
+            if method == "parameters" { continue }
+            if methods.get_view(method) is .Some(operation) { out.push((method.clone(), path.clone(), operation.to_owned())) }
+        }
+    }
+    out
+}
+
+/// The schema of a request's body: its JSON one if it has several.
+priv fn body_schema(operation: std.json.Value) -> Option<view std.json.Value> {
+    let .Some(content) = find(operation, "requestBody content") else { return .None }
+    match content.get_view("application/json") {
+        .Some(json) => json.get_view("schema"),
+        .None => find(content, "multipart/form-data schema"),
+    }
+}
+
+/// The schemas in `$ref`s anywhere in `json`, and those they lead to.
+priv fn reach(spec: std.json.Value, json: std.json.Value, mut seen: Set<str>) {
+    let schema = ref_name(json)
+    if schema.len() > 0 && !is_scalar_schema(schema) && seen.insert(schema.clone()) {
+        if find(spec, "components schemas $schema") is .Some(found) { reach(spec, found, mut seen) }
+    }
+    match json {
+        .Object { values, .. } => for i in 0..std.buf.len(values) { reach(spec, std.buf.get(values, i), mut seen) },
+        .List { items } => for i in 0..std.buf.len(items) { reach(spec, std.buf.get(items, i), mut seen) },
+        _ => {}
+    }
+}
+
+priv fn note_edit(mut g: Gen, schema: std.json.Value) {
+    let name = ref_name(schema)
+    if name.len() > 0 { g.edits.insert(name) }
+    for option in items(schema, "anyOf") { note_edit(mut g, option) }
+    if schema.get_view("items") is .Some(item) { note_edit(mut g, item) }
+}
+
+priv fn write_models(mut g: Gen, spec: std.json.Value) fails { Unsupported } {
+    let .Some(schemas) = find(spec, "components schemas") else { fail Unsupported { what: "a spec without schemas" } }
+    let ops = operations(spec)
+    let received: Set<str> = Set.new()
+    // The callback that edits a message is a POST, but clears fields like an edit does.
+    g.edits.insert("IncomingWebhookUpdateForInteractionCallbackRequestPartial")
+    for op in ops {
+        if op.2.get_view("responses") is .Some(responses) { reach(spec, responses, mut received) }
+        if op.0 == "patch" { if body_schema(op.2) is .Some(body) { note_edit(mut g, body) } }
+    }
+    for schema_name in keys(schemas) {
+        if is_skipped(schema_name) || is_scalar_schema(schema_name) { continue }
+        let .Some(schema) = schemas.get_view(schema_name) else { continue }
+        let name = blood_name(g, schema_name)
+        if is_enum(schema) {
+            add_enum(mut g, name, schema_name, schema)?
+        } else {
+            let place = Place { owner: name.clone(), field: "", response: received.contains(schema_name), edit: g.edits.contains(schema_name) }
+            add_struct(mut g, spec, name, schema, place)?
+        }
+    }
+    for op in ops {
+        let .Some(body) = body_schema(op.2) else { continue }
+        let place = Place { owner: "${camel(text(op.2, "operationId"))}Request", field: "", response: false, edit: op.0 == "patch" }
+        let item = if body.get_view("items") is .Some(item) { item } else { body }
+        if item.get_view("properties").is_some() {
+            if has_json_field(item) { add_struct(mut g, spec, place.owner, item, place)? }
+        } else { let _ = type_of(mut g, spec, item, place)? }
+    }
+    for op in ops {
+        if op.2.get_view("responses") is .Some(responses) { note_response_unions(mut g, spec, responses)? }
+    }
+    let names = g.unions.keys()
+    for name in names {
+        let members = g.unions.get(name) ?? []
+        write_union(mut g, spec, name, move members)?
+    }
+}
+
+/// Whether a body has anything but files.
+priv fn has_json_field(schema: std.json.Value) -> bool {
+    let .Some(properties) = schema.get_view("properties") else { return false }
+    for field in keys(properties) {
+        if properties.get_view(field) is .Some(property) { if text(property, "contentEncoding") != "binary" { return true } }
+    }
+    false
+}
+
+priv fn note_response_unions(mut g: Gen, spec: std.json.Value, responses: std.json.Value) fails { Unsupported } {
+    for status in keys(responses) {
+        if !status.starts_with("2") { continue }
+        if find(responses, "$status content application/json schema") is .Some(schema) {
+            let _ = type_of(mut g, spec, schema, Place { owner: "Response", field: "", response: true })?
+        }
+    }
+}
