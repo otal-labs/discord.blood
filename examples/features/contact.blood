@@ -22,7 +22,7 @@ struct ContactForm {
 
 fn ContactForm.run(form: ContactForm, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } {
     if form.topic is .Billing { need_email(form.email)? }
-    ctx.reply("Thanks, that's ${form.message.len()} bytes we'll read.", ephemeral: true)?
+    ctx.reply("Thanks, we'll read it.", ephemeral: true)?
 }
 
 /// A check that several features can share is a function that fails with `Refused`.

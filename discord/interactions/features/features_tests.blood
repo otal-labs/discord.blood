@@ -94,6 +94,9 @@ fn Star.removed(star: Star, reaction: discord.MessageReactionRemove) needs { dis
 @discord.Feature(kind: .Events)
 struct Watch {}
 fn Watch.guild_member_add(watch: Watch, joined: discord.GuildMemberAdd) needs { discord.Rest } fails { discord.Error } { say("welcome")? }
+fn Watch.unknown(watch: Watch, event: discord.Event) needs { discord.Rest } fails { discord.Error } {
+    if event is .Unknown { name, .. } { say("heard of $name")? }
+}
 fn Watch.message_create(watch: Watch, message: discord.Message) fails { discord.Error } { fail .Invalid { detail: "made-up trouble" } }
 
 /// Is off
@@ -117,7 +120,7 @@ fn say(text: str) needs { discord.Rest } fails { discord.Error } {
     Ping, Ping.run,
     Shout, Shout.matches, Shout.run,
     Star, Star.added, Star.removed,
-    Watch, Watch.guild_member_add, Watch.message_create,
+    Watch, Watch.guild_member_add, Watch.message_create, Watch.unknown,
     Old, Old.run,
     discord.Help, discord.Help.run,
 ])
@@ -205,6 +208,9 @@ test "a reaction with another emoji is none of the feature's business" {
             let emoji = discord.MessageReactionEmoji { name: .Some(name.clone()), ..std.Default.default() }
             feed(.MessageReactionAdd(discord.MessageReactionAdd { user_id: discord.testing.USER_ID, emoji, ..std.Default.default() }))
         }
+        let own = discord.GuildMember { user: discord.User { bot: .Some(true), ..std.Default.default() }, ..std.Default.default() }
+        let star = discord.MessageReactionEmoji { name: .Some("⭐"), ..std.Default.default() }
+        feed(.MessageReactionAdd(discord.MessageReactionAdd { member: .Some(own), emoji: star, ..std.Default.default() }))
         feed(.MessageReactionRemove(discord.MessageReactionRemove { emoji: discord.MessageReactionEmoji { name: .Some("⭐"), ..std.Default.default() }, ..std.Default.default() }))
         assert discord.testing.replies() == ["starred by ${discord.testing.USER_ID}", "starred by ${discord.testing.USER_ID}", "star gone"]
     }
@@ -217,6 +223,13 @@ test "one feature's trouble with an event doesn't keep it from the others, and t
         assert replies.count({ text => text == "Pong!" }) == 2
         assert replies.count({ text => text.starts_with("**Watch** failed") && text.contains("made-up trouble") }) == 1
         assert discord.RestStub.requests().any({ request => request.path == "/channels/7/messages" })
+    }
+}
+
+test "an event without a type of its own reaches the feature that asks for those" {
+    provide { discord.testing.Offline } {
+        feed(.Unknown { name: "APPLICATION_AUTHORIZED", data: discord.RawJson { text: "{}" } })
+        assert discord.testing.replies() == ["heard of APPLICATION_AUTHORIZED"]
     }
 }
 

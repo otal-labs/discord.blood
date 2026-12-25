@@ -297,6 +297,43 @@ test "with a cache, the handler finds the guild and isn't bothered with the cach
     }
 }
 
+/// Counts guilds
+@derive(discord.Feature)
+priv struct Guilds {}
+priv fn Guilds.run(guilds: Guilds, ctx: discord.Context) needs { discord.Rest, discord.cache.Cache } fails { discord.Error } {
+    ctx.reply("${discord.cache.Cache.guild_ids().len()} guilds")?
+}
+
+@derive(discord.Feature)
+@discord.Feature(kind: .Events)
+priv struct Joins {}
+priv fn Joins.guild_member_add(joins: Joins, joined: discord.GuildMemberAdd) needs { discord.Rest } fails { discord.Error } {
+    let _ = discord.rest.create_message(discord.testing.CHANNEL_ID, discord.MessageCreateRequest { content: .Some("joined ${joined.guild_id}") })?
+}
+
+@deriver(discord.features, attr_owner: discord.Feature, uses: [Guilds, Guilds.run, Joins, Joins.guild_member_add])
+priv trait Cached {}
+@derive(Cached)
+priv fn features(call: discord.Call) {}
+
+@timeout(ms: 30000)
+test "with a cache, features get the events they want although the settings don't name them" {
+    let config = discord.Config { cache: .Some(discord.cache.Config {}), ..bot_config(1) }
+    let script: Vec<discord.Event> = [
+        discord.Event.Unknown { name: "GUILD_CREATE", data: discord.RawJson { text: "{\"id\":\"1\",\"name\":\"Acme\"}" } },
+        discord.Event.Unknown { name: "GUILD_MEMBER_ADD", data: discord.RawJson { text: "{\"guild_id\":\"1\"}" } },
+        discord.testing.command("guilds"),
+    ]
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, std.Log.Null, NoGateway,
+        discord.Settings.Of(move config), discord.cache.Cache.Memory(discord.cache.Config {}),
+    } {
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")
+        provide { Scripted(script, .None, 5) } { discord.run_features_with_cache() { call => Cached_for_features(call) }? }
+        assert discord.testing.replies() == ["joined 1", "1 guilds"]
+    }
+}
+
 test "a cache that the settings don't know of is refused, since its events would be missing" {
     provide {
         std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, std.Log.Null, NoGateway,

@@ -114,6 +114,13 @@ priv fn with_message(mut b: std.meta.Builder, call: std.meta.Expr, text: str, pl
 priv fn event_step(mut b: std.meta.Builder, s: std.meta.Schema, one: Listed, function: std.meta.Def, call: std.meta.Expr, event: std.meta.Def, v: std.meta.Variant) -> std.meta.Expr {
     let feature = one.def
     let name = one.name
+    if v.name == "Unknown" {
+        // It has a name and its data, so the function gets the event itself.
+        let whole = std.meta.local(mut b, "event")
+        let bound = std.meta.bind_pat(mut b, "event")
+        let body = guarded(mut b, call, name, quote { $function($feature {}, $whole)? })
+        return quote { match discord.interactions.unknown_event_of($call) { std.Option.Some { value: $bound } => $body, _ => () } }
+    }
     let pattern = std.meta.variant_bind_pat(mut b, event, v.name, "p_", v.fields)
     let work = if v.fields.is_empty() { quote { $function($feature {})? } } else {
         let payload = std.meta.local(mut b, "p_${v.fields[0].name}")

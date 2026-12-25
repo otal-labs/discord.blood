@@ -16,11 +16,15 @@ test "roll answers" {
 |---|---|
 | `testing.command("tag show", options: [...])` | A command, also with subcommands. `permissions` is what the user may do |
 | `testing.click(Click.Tea { cups: 1 })` | A button, or a select menu with `values: [...]` |
+| `testing.menu_command("Quote", .Message, message_id, resolved: ...)` | A command in the menu of a user or message |
+| `testing.typing("tag", "name", "ru")` | Somebody who has typed "ru" into an option with `autocomplete` |
 | `testing.modal(id, [("name", "alice")])` | A submitted form |
 | `testing.message("hi")` | A message in a server |
 | `testing.replies()` | The texts the bot sent |
 
 For any other event, build the `discord.Event` yourself.
+
+A bot made of [features](features.md) gets the same events with `discord.testing.feed` instead of `discord.handle`.
 
 Users, roles and channels in options are IDs, and the objects come beside them, as Discord sends them:
 

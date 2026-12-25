@@ -78,16 +78,16 @@ features once the bot has jobs, triggers or buttons, or more than one file. A pr
 | `text: "!ping"` | An answer to messages with exactly this text | `run(ping: Ping, message: discord.Message)` |
 | `kind: .Trigger` | An answer to messages that its own function picks | `matches(shout: Shout, message: discord.Message) -> bool`, which can't fail, and `run` as for `text` |
 | `reaction: "⭐"` | An answer to reactions. A server's own emoji is `"name:id"` | `added(star: Star, reaction: discord.MessageReactionAdd)`, `removed(star: Star, reaction: discord.MessageReactionRemove)`, or one of them |
-| `kind: .Events` | Anything else the gateway sends | One for each event, named after it: `guild_member_add(welcome: Welcome, joined: discord.GuildMemberAdd)` |
+| `kind: .Events` | Anything else that happens | One for each event, named after it in `discord.Event`: `guild_member_add(welcome: Welcome, joined: discord.GuildMemberAdd)`. `unknown(added: Added, event: discord.Event)` gets those without a type, such as the webhook events of a bot over HTTP |
 
 Slash and menu commands take every attribute from [Commands](commands.md), on the struct and on its fields: `permissions`, `contexts`,
 `names`, `min`, `channels` and so on. It's `@discord.Feature` here instead of `@discord.Commands`.
 
-Two more go on any command, component or form, or on every feature:
+Two more:
 
-- `cooldown: 10` makes each user wait 10 seconds between two uses. For `kind: .Component`, all buttons of the struct share it.
-- `disabled: true` switches a feature off. A command disappears from Discord, a job doesn't run, and whoever clicks an old button reads that
-  it's switched off.
+- `cooldown: 10`, on a command, component or form, makes each user wait 10 seconds between two uses. All buttons of a struct share it.
+- `disabled: true`, on anything, switches the feature off. A command disappears from Discord, a job doesn't run, and whoever clicks an old
+  button reads that it's switched off.
 
 ## Subcommands
 
@@ -197,6 +197,12 @@ one. In servers, what people write needs the intent Message Content, which has t
 it only if a feature of this kind works in servers.
 
 `message.reply("...")` answers with a reference to the message.
+
+## Reactions
+
+A reaction that a bot added doesn't count, so the bot can add the first one itself. When one is taken back, Discord doesn't say whether it was
+a bot's. The emoji is all that the feature picks by, so check `reaction.message_id` if only one message matters.
+[examples/features/subscribe.blood](../examples/features/subscribe.blood) gives a role this way.
 
 ## Errors
 

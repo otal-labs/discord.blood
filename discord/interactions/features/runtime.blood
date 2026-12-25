@@ -15,6 +15,11 @@ pub fn is_for(call: discord.Call, key: str) -> bool { call.key == key }
 
 pub fn event_of(call: discord.Call) -> Option<view discord.Event> from { call } { call.event }
 
+/// The event, if this library has no type for it.
+pub fn unknown_event_of(call: discord.Call) -> Option<view discord.Event> from { call } {
+    if call.event is .Some(.Unknown { .. }) { call.event } else { .None }
+}
+
 /// The message, if it's one that a feature for messages may answer. No bot's message is, or two could answer each other
 /// forever.
 pub fn message_of(call: discord.Call, text: str, in_guild: bool, in_dm: bool) -> Option<view discord.Message> from { call } {
@@ -24,10 +29,15 @@ pub fn message_of(call: discord.Call, text: str, in_guild: bool, in_dm: bool) ->
     if is_right_place && !is_from_bot && (text == "" || message.content == text) { .Some(message) } else { .None }
 }
 
-/// `emoji` is an ID or an emoji. Discord leaves out the invisible character that some hearts and stars end with, or not.
+/// Whether somebody reacted with `emoji`, which is an ID or the emoji itself. A bot's reaction doesn't count, because
+/// bots often add the first one for people to click. Of one that's taken back, Discord doesn't say whose it was.
+/// Some hearts and stars end with an invisible character, which Discord sends or leaves out.
 pub fn is_reaction(call: discord.Call, emoji: str) -> bool {
     let found = match call.event {
-        .Some(.MessageReactionAdd(reaction)) => reaction.emoji,
+        .Some(.MessageReactionAdd(reaction)) => {
+            if reaction.member is .Some(member) && member.user.bot == .Some(true) { return false }
+            reaction.emoji
+        },
         .Some(.MessageReactionRemove(reaction)) => reaction.emoji,
         _ => return false,
     }
@@ -160,7 +170,7 @@ priv fn first_bytes(text: str, most: u64) -> [u8] from { text } {
 /// Whether a feature's function with this name would be called if the list had it.
 pub fn is_called(name: str) -> bool {
     match name {
-        "run" | "suggest" | "matches" | "added" | "removed" => true,
+        "run" | "suggest" | "matches" | "added" | "removed" | "unknown" => true,
         _ => discord.gateway.EventKind.from_name(name.upper()) != .Unknown,
     }
 }

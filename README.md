@@ -9,7 +9,7 @@ A Discord bot library written in [Blood](https://github.com/anomalyco/blood). It
 
 What it does for you:
 
-- A command is a variant of an enum. The compiler refuses one that Discord would refuse.
+- A command is a variant of an enum, or in a larger bot a struct of its own. The compiler refuses one that Discord would refuse.
 - Rate limits, reconnects and resumes are handled for you.
 - A bot's tests run without a token or a network.
 - Bots that don't need a cache don't pay for one.
@@ -101,6 +101,23 @@ DISCORD_TOKEN=your-token ./hello
 
 Type `/roll` in the server. Ctrl-C stops the bot once its handlers have finished.
 
+When the bot outgrows one enum, give each thing it does a struct and a file of its own. Buttons, forms, jobs and answers to messages work the
+same way, and the library asks Discord for what they need:
+
+```blood
+/// Every weekday at nine, in UTC.
+@derive(discord.Feature)
+@discord.Feature(job: "0 9 * * mon-fri")
+struct Morning {}
+
+fn Morning.run(morning: Morning, due: discord.Timestamp) needs { discord.Rest } fails { discord.Error } {
+    let lobby = discord.Snowflake.new(1100000000000000000)
+    let _ = discord.rest.create_message(lobby, discord.MessageCreateRequest { content: .Some("Good morning!") })?
+}
+```
+
+[Features](docs/features.md) has the rest.
+
 The `caps` say what the bot may touch. Blood asks for them again for the packages that `http` uses, which are the three `grants`.
 
 ## Speed
@@ -128,6 +145,7 @@ faster. In a flood, events wait in memory so that one slow server can't hold up 
 | | |
 |---|---|
 | [Commands](docs/commands.md) | Options, choices, subcommands, menus, autocomplete, permissions |
+| [Features](docs/features.md) | One struct for each command, button, form, job or trigger |
 | [Components](docs/components.md) | Buttons, menus, forms, layouts, waiting for a click |
 | [Events and intents](docs/events.md) | Messages, members and everything else the gateway sends |
 | [Interactions over HTTP](docs/http.md) | A bot without a gateway connection, and webhook events |

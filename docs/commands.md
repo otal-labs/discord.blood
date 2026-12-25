@@ -21,6 +21,9 @@ snake_case, so `BanMember` is `/ban_member`.
 An option is optional if its type is an `Option` or if it has a default. Discord wants the optional ones last. A default has to be a
 plain number, text or bool, and one the user could have given: inside `min` and `max`, for example.
 
+A bot that has more than commands can give each one a struct of its own: see [Features](features.md). Everything about types and attributes
+below holds there too.
+
 ## Types
 
 | Field | What the user gives |

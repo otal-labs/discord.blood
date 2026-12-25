@@ -2,6 +2,24 @@
 
 Until 1.0, a new minor version may change the API. Each version names the Blood version it needs.
 
+## Unreleased
+
+One struct for each thing a bot does. [docs/features.md](docs/features.md) is the guide, and [examples/features](examples/features) a bot.
+
+**Added**
+
+- `@derive(discord.Feature)` makes a struct a command, a button, a form, a job, or an answer to messages, reactions or events. The bot lists
+  its features once and runs with `discord.run_features`, `run_features_with_cache` or `serve_features`. Events and intents follow from the
+  list. The compiler refuses two commands with one name, custom IDs that collide, bad cron lines and functions that nothing would call.
+- For these: cooldowns, switching one off, `discord.Help` as a ready `/help`, and `Config.log_channel` for unexpected errors.
+- `discord.Cron` reads cron lines, and `Message.reply` answers a message.
+- `discord.testing` has `feed`, `run_job`, `menu_command`, `typing` and `unlisted_features`, which finds what the list has forgotten.
+
+**Changed**
+
+- `interactions.Source` has one more operation, `want`, and its `listen` gets the events to hand on. `interactions.prepare` gets the commands.
+  That only matters to code that calls or replaces them itself.
+
 ## 0.2.0, Blood 0.0.23
 
 A round of bug hunting on 0.1.0. If you use 0.1.0, update: a user could hide a message from a bot with one odd value, and one slow server
