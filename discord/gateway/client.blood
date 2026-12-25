@@ -99,7 +99,8 @@ priv struct FleetShape {
     on_signal: Option<bool>,
 }
 
-/// Provide it around everything that uses `Client`, and call `run` inside it.
+/// Provide it around everything that uses `Client`, and call `run` inside it. Lost connections go to `std.Log`: provide
+/// `std.Log.Null` if nobody should hear of them.
 pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Client, Runner
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.Log } {
     let fleet: Fleet = new_fleet(move config)

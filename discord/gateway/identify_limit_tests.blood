@@ -17,3 +17,15 @@ test "a bot out of new sessions waits for the reset, which brings a full day's w
     assert second < 70_000
     assert l.reserve(0, 70_000) == 60_000 + 86_400_000
 }
+
+test "nonsense in Get Gateway Bot's answer gives a config that still works" {
+    let config = Config { token: "made-up-token", intents: Intents.none() }.with_info(discord.GatewayBot {
+        url: "wss://gateway.example.com",
+        shards: -3,
+        session_start_limit: discord.GatewayBotSessionStartLimit { max_concurrency: 0, remaining: -1, reset_after: std.i64.MAX, total: 0 },
+    })
+    assert config.url == "wss://gateway.example.com" && config.shard_count == 1
+    let l = IdentifyLimit.new(config.limits, 0)
+    // No sessions left, so it has to wait for the reset, and that's a day at most.
+    assert l.reserve(0, 0) == 86_400_000
+}
