@@ -57,7 +57,7 @@ priv fn read_file(source: str, mut types: Types) {
 
 /// The text after `from` and before the next `to`, or up to the end. `""` if there's no `from`.
 priv fn between(text: str, from: str, to: str) -> str {
-    let start = (text.find(from) catch { _ => return "" }) + from.len()
+    let start = (text.find(from) catch { std.NotFound { .. } => return "" }) + from.len()
     let end = text.find_from(to, start) ?? text.len()
     text[start..end].clone()
 }

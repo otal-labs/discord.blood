@@ -94,8 +94,8 @@ priv fn has_others(text: str) -> bool {
 priv fn plain(cell: str) -> str {
     let text = cell.replace("\\", "").replace("*", "").replace("`", "")
     while true {
-        let open = text.find("](") catch { _ => break }
-        let close = text.find_from(")", open) catch { _ => break }
+        let open = text.find("](") catch { std.NotFound { .. } => break }
+        let close = text.find_from(")", open) catch { std.NotFound { .. } => break }
         text = "${text[0..open]}${text[close + 1..]}"
     }
     text.replace("[", "").replace("]", "").trim()
