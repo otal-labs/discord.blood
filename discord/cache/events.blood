@@ -1,0 +1,18 @@
+namespace discord.cache
+
+/// The events that keep what `config` asks for right. `Ready` is one of them: it tells which guilds the bot has left
+/// while it was away.
+pub fn Config.events(config: Config) -> Vec<discord.gateway.EventKind> {
+    let events: Vec<discord.gateway.EventKind> = [.Ready, .GuildCreate, .GuildUpdate, .GuildDelete]
+    if config.channels {
+        for kind in [discord.gateway.EventKind.ChannelCreate, .ChannelUpdate, .ChannelDelete, .ThreadCreate, .ThreadUpdate, .ThreadDelete, .ThreadListSync] { events.push(kind) }
+    }
+    if config.roles { for kind in [discord.gateway.EventKind.GuildRoleCreate, .GuildRoleUpdate, .GuildRoleDelete] { events.push(kind) } }
+    if config.emojis { events.push(.GuildEmojisUpdate) }
+    if config.voice_states { events.push(.VoiceStateUpdate) }
+    if config.members {
+        for kind in [discord.gateway.EventKind.GuildMemberAdd, .GuildMemberUpdate, .GuildMemberRemove, .GuildMembersChunk] { events.push(kind) }
+        if config.users { events.push(.UserUpdate) }
+    }
+    events
+}

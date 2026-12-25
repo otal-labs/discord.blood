@@ -77,6 +77,11 @@ pub fn main() needs { std.sys.Env } fails { discord.Error, discord.gateway.RunEr
 `wait_for_click` don't exist here, and what the handler fails with is yours to deal with. Like `gateway.run`, it keeps each server's
 events in order.
 
+## Restarting without losing events
+
+`gateway.run` and `run_envelopes` return the sessions if you end them with `discord.gateway.Client.stop(true)`. Give them to the next start as
+`Config.sessions` within a few minutes, and Discord sends what happened in between. `discord.run` doesn't return them.
+
 ## Talking to the gateway
 
 Add `discord.gateway.Client` to a handler's `needs`:

@@ -22,4 +22,6 @@ limits are each process's own. Let only one register the commands, and set `regi
 Each shard has a thread, and so has each handler: `Config.handlers` (32 at first) that run, and `Config.waiting_handlers` (96) more so that
 others can wait for a click. If the shards and running handlers are more than the system allows, the bot says so when it starts. Handlers that wait for Discord or a database use no processor time, so more of them than processors is fine.
 
-If all handlers are busy, events wait, up to [the limits](events.md#order) of 8 MB for a server and 64 MB for all. Heartbeats go on.
+If all handlers are busy, up to `Config.queued_events` (10,000) events wait. Past that, new ones are refused, and the log says how many.
+A click that a handler waits for always gets through. When the bot stops, running handlers finish, and events nobody has begun with are
+refused as well.

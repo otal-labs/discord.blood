@@ -1,0 +1,147 @@
+/// Which event goes to whom: the state of `discord.Bot` without threads, locks or time, so that a model can go through
+/// everything that can happen. `desk.blood` adds those.
+namespace discord.interactions
+
+/// Whether a handler that waits for `Self` wants an event.
+pub trait Wants<E> { fn wants(filter: Self, event: E) -> bool; }
+
+pub struct Board<F: Discard, E: Discard> {
+    /// How many handlers may run at once, not counting those that wait for an event.
+    pub places: u64 = std.u64.MAX,
+    /// How many events may be in `queue`.
+    pub room: u64 = std.u64.MAX,
+    queue: std.VecDeque<Queued<E>> = std.VecDeque.new(),
+    /// One for each handler that waits, the oldest first.
+    watches: Vec<Watch<F, E>> = [],
+    /// Threads that sleep because there is nothing for them to handle.
+    sleepers: Vec<u64> = [],
+    /// Handlers that have begun, waiting ones too.
+    busy: u64 = 0,
+    last_id: u64 = 0,
+    is_over: bool = false,
+    /// Who sleeps and has something to do now. The caller wakes them and clears this.
+    pub wake: Vec<u64> = [],
+}
+
+priv struct Watch<F: Discard, E: Discard> { id: u64, filter: F, inbox: std.VecDeque<E> }
+
+/// `after` is the last watch that didn't want the event. The ones before it have seen it too.
+priv struct Queued<E: Discard> { event: E, after: u64 }
+
+/// What a thread does next.
+pub enum Turn<E: Discard> {
+    Event(E),
+    /// Sleep until `wake` has this ID.
+    Sleep(u64),
+    /// Nothing comes any more.
+    Over,
+}
+
+/// Takes a new event. False if the bot is that far behind or has stopped: nobody gets the event then.
+pub fn Board.push<F: Wants<E>, E>(mut b: Board<F, E>, move event: E) -> bool {
+    let .Some(left) = b.offer(move event, 0) else { return true }
+    if b.is_over || b.queue.len() >= b.room { return false }
+    b.queue.push_back(Queued { event: left, after: 0 })
+    b.wake_one()
+    true
+}
+
+/// Takes back an event that a watch got and doesn't want. It had its place in the queue already, so there is always
+/// room for it, in front. False only if the bot has stopped.
+pub fn Board.hand_back<F: Wants<E>, E>(mut b: Board<F, E>, watch: u64, move event: E) -> bool {
+    let .Some(left) = b.offer(move event, watch) else { return true }
+    if b.is_over { return false }
+    b.queue.push_front(Queued { event: left, after: watch })
+    b.wake_one()
+    true
+}
+
+/// The next event for a handler. Call `done` when it has finished.
+pub fn Board.take<F, E>(mut b: Board<F, E>) -> Turn<E> {
+    if b.is_over { return .Over }
+    if b.has_work() {
+        if b.queue.pop_front() is .Some(next) {
+            b.busy += 1
+            return .Event(next.event)
+        }
+    }
+    b.last_id += 1
+    b.sleepers.push(b.last_id)
+    .Sleep(b.last_id)
+}
+
+/// A handler has finished.
+pub fn Board.done<F, E>(mut b: Board<F, E>) {
+    // No need to wake anybody: this thread takes the next event itself.
+    b.busy = b.busy.saturating_sub(1)
+}
+
+/// A thread that slept in `take` goes away. If it was woken already, its work goes to another.
+pub fn Board.leave<F, E>(mut b: Board<F, E>, id: u64) {
+    b.sleepers.retain({ s => s != id })
+    b.wake_one()
+}
+
+/// A handler begins to wait. Events that wait in the queue and fit are for it, and another handler gets its place.
+pub fn Board.watch<F: Wants<E>, E>(mut b: Board<F, E>, move filter: F) -> u64 {
+    b.last_id += 1
+    let watch = Watch { id: b.last_id, filter, inbox: std.VecDeque.new<E>() }
+    // Moving events is dear when many wait, and most often none of them fits.
+    let n = b.queue.len()
+    let fits_any = for i in 0..n { if b.queue.get(i) is .Some(q) { if watch.filter.wants(q.event) { break true } } } else { false }
+    if fits_any {
+        for _ in 0..n {
+            let .Some(queued) = b.queue.pop_front() else { break }
+            if watch.filter.wants(queued.event) { watch.inbox.push_back(queued.event) } else { b.queue.push_back(move queued) }
+        }
+    }
+    b.watches.push(move watch)
+    b.wake_one()
+    b.last_id
+}
+
+/// The next event for a watch. It isn't lost if nobody asks: `unwatch` gives it to somebody else.
+pub fn Board.poll<F, E>(mut b: Board<F, E>, watch: u64) -> Turn<E> {
+    let .Some(i) = b.watches.find_index({ w => w.id == watch }) else { return .Over }
+    if b.watches[i].inbox.pop_front() is .Some(event) { return .Event(event) }
+    if b.is_over { .Over } else { .Sleep(watch) }
+}
+
+/// A handler stops waiting and goes on at once, even if that makes one more than `places`. Returns how many events
+/// nobody gets, which is 0 unless the bot has stopped.
+pub fn Board.unwatch<F: Wants<E>, E>(mut b: Board<F, E>, watch: u64) -> u64 {
+    let .Some(i) = b.watches.find_index({ w => w.id == watch }) else { return 0 }
+    let .Ok(old) = (try b.watches.remove(i)) else { return 0 }
+    let lost: u64 = 0
+    // The last one first, because each goes to the front.
+    while old.inbox.pop_back() is .Some(event) { if !b.hand_back(watch, move event) { lost += 1 } }
+    lost
+}
+
+/// Nothing starts any more, and nobody waits any longer. Returns how many events nobody gets.
+pub fn Board.end<F, E>(mut b: Board<F, E>) -> u64 {
+    b.is_over = true
+    for id in b.sleepers { b.wake.push(id) }
+    b.sleepers.clear()
+    for w in b.watches { b.wake.push(w.id) }
+    let lost = b.queue.len()
+    b.queue.clear()
+    lost
+}
+
+/// Gives the event to the oldest watch after `after` that wants it, or returns it.
+priv fn Board.offer<F: Wants<E>, E>(mut b: Board<F, E>, move event: E, after: u64) -> Option<E> {
+    let .Some(i) = b.watches.find_index({ w => w.id > after && w.filter.wants(event) }) else { return .Some(event) }
+    b.watches[i].inbox.push_back(move event)
+    b.wake.push(b.watches[i].id)
+    .None
+}
+
+/// Whether another handler may begin. Both sides only add, so nothing can fall below 0.
+pub fn Board.has_work<F, E>(b: Board<F, E>) -> bool { !b.queue.is_empty() && b.busy < b.places.saturating_add(b.watches.len()) }
+
+/// Enough after each change that makes room for one more: a new event, or a handler that begins to wait. The model in
+/// `board_model_tests.blood` shows that nobody has to pass a wake on.
+priv fn Board.wake_one<F, E>(mut b: Board<F, E>) {
+    if b.has_work() { if (try b.sleepers.pop()) is .Ok(id) { b.wake.push(id) } }
+}

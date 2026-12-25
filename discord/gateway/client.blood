@@ -122,10 +122,15 @@ pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Clie
     fn end_events() { end_events(fleet) }
     fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
     fn finish() -> Vec<SavedSession> fails { RunError } {
-        let (refusal, ended) = fleet.shared.with { mut s => (s.refusal, std.mem.take(mut s.ended)) }
-        if refusal is .Some(why) { fail RunError.Refused(why) }
-        ended
+        finish_fleet(fleet)?
     }
+}
+
+/// Shared by all layers, so that none forgets the sessions.
+priv fn finish_fleet(fleet: Fleet) -> Vec<SavedSession> fails { RunError } {
+    let (refusal, ended) = fleet.shared.with { mut s => (s.refusal, std.mem.take(mut s.ended)) }
+    if refusal is .Some(why) { fail RunError.Refused(why) }
+    ended
 }
 
 /// How long a worker stays with one guild while others wait.

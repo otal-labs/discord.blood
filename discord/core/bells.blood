@@ -1,0 +1,46 @@
+namespace discord
+
+/// Threads that sleep until something they need has changed. They hang up a bell under the same lock they look with, so
+/// a change can't slip in between the look and the sleep.
+pub linear struct Bells { hung: Vec<Bell> }
+
+priv linear struct Bell { id: u64, flag: std.sync.Shared<std.sync.WaitFlag> }
+
+pub fn Bells.new() -> Bells { Bells { hung: Vec.new_linear() } }
+
+pub fn Bells.close(move bells: Bells) {
+    let Bells { hung } = move bells
+    hung.drain_with { move bell => bell.ring() }
+}
+
+/// A bell for one sleep. Pass a `share()` of it to `hang`, and itself to `sleep_until_rung`.
+pub fn new_bell() -> std.sync.Shared<std.sync.WaitFlag> { std.sync.Shared.new(std.sync.WaitFlag.new()) }
+
+pub fn Bells.hang(mut bells: Bells, id: u64, move flag: std.sync.Shared<std.sync.WaitFlag>) {
+    bells.ring(id)
+    bells.hung.push_linear(Bell { id, flag })
+}
+
+/// Wakes whoever sleeps under `id`, and takes the bell down.
+pub fn Bells.ring(mut bells: Bells, id: u64) {
+    let found: Option<u64> = .None
+    let hung: [Bell] = bells.hung.view_linear()
+    for i in 0..hung.len() { if hung[i].id == id { found = .Some(i) } }
+    if found is .Some(i) { if (try bells.hung.swap_remove(i)) is .Ok(bell) { bell.ring() } }
+}
+
+pub fn Bells.ring_all(mut bells: Bells) { while (try bells.hung.pop_linear()) is .Ok(bell) { bell.ring() } }
+
+priv fn Bell.ring(move bell: Bell) {
+    let Bell { flag, .. } = move bell
+    flag.with({ f => f.notify_all() })
+    flag.release()
+}
+
+/// Sleeps until the bell rings, for `ns` nanoseconds at most, and ends early if the task is cancelled. False if the
+/// bell didn't ring.
+pub fn sleep_until_rung(move flag: std.sync.Shared<std.sync.WaitFlag>, ns: Option<u64>) -> bool {
+    let is_rung = flag.with({ f => f.wait_cancel(ns) })
+    flag.release()
+    is_rung
+}

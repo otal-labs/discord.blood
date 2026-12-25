@@ -731,3 +731,35 @@ test "16 shards with 1024 guilds lose, double and reorder nothing" {
         assert counts.len() == MANY_SHARDS * GUILDS_EACH && counts.values_view().to_vec().all { n => n == EVENTS_EACH }
     }
 }
+
+priv fn play_ready(listener: std.os.Fd) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    let peer = welcome(listener, .Zstd)?
+    defer peer.leave()
+    let _ = peer.hear()?
+    peer.say("{\"t\":\"READY\",\"s\":1,\"op\":0,\"d\":{\"session_id\":\"abc\",\"resume_gateway_url\":\"ws://127.0.0.1\"}}")?
+    peer.hear()?
+}
+
+@timeout(ms: 20000)
+test "Client.stop(true) keeps the sessions with discord.Live too" {
+    provide {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
+        std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks, discord.Rest.Stub,
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let settings = discord.Config { token: "made-up-token", events: [.Ready], gateway_url: .Some("ws://127.0.0.1:$port") }
+        scope {
+            let gateway = fork { play_ready(listener) ?? "the gateway failed" }
+            let sessions: Result<Vec<SavedSession>, discord.Error> = try {
+                provide { discord.Settings.Of(move settings), discord.gateway.Client.FromSettings } {
+                    run() { event => if event is .Ready(_) { discord.gateway.Client.stop(true) } } ?? []
+                }
+            }
+            assert gateway.join_ok() == "close 4000"
+            assert sessions is .Ok(kept) && kept.len() == 1
+        }
+    }
+}
