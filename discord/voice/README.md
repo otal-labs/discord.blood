@@ -4,19 +4,17 @@ Voice for Discord bots: joins a call, plays Opus audio and receives everybody el
 with [DAVE](https://daveprotocol.com). It is a package of its own, so bots without voice don't pay for it.
 
 ```blood
-pub fn main() fails { discord.voice.JoinError, std.sys.IoError } {
-    provide { std.sys.Host, http.DnsLookup } {
-        let call = discord.voice.join(server)?
-        loop {
-            match call.next_event(std.sys.Clock.now() / 1_000_000 + 1_000) {
-                .Some(.Connected) => call.play_file("song.opus") catch { std.sys.IoError { .. } => call.stop() },
-                .Some(.Audio { user, opus }) => record(user, opus),
-                .Some(.Finished) | .Some(.Closed(_)) => break,
-                _ => (),
-            }
+fn play(move server: discord.voice.Server) needs { discord.voice.Host } fails { discord.voice.JoinError } {
+    let call = discord.voice.join(move server)?
+    loop {
+        match call.next_event(std.sys.Clock.now() / 1_000_000 + 1_000) {
+            .Some(.Connected) => call.play_file("song.opus") catch { std.sys.IoError { .. } => call.stop() },
+            // Somebody else's sound comes as .Audio { user, opus }.
+            .Some(.Finished) | .Some(.Closed(_)) => break,
+            _ => (),
         }
-        call.leave()
     }
+    call.leave()
 }
 ```
 

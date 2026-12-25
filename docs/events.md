@@ -12,7 +12,7 @@ They arrive as `Update.Event`:
 .Event(.MessageCreate(event)) => if event.message.content == "!ping" {
     let _ = discord.rest.create_message(event.message.channel_id, discord.MessageCreateRequest { content: .Some("Pong!") })?
 },
-.Event(.GuildMemberAdd(event)) => ...,
+.Event(.GuildMemberAdd(event)) => std.sys.Stdio.eprintln("${event.member.user.username} joined server ${event.guild_id}"),
 ```
 
 The list also chooses the bot's intents, so Discord doesn't send what you didn't ask for. Some intents bring other events along. Those are

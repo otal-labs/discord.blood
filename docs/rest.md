@@ -17,7 +17,7 @@ A function that uses them has `needs { discord.Rest } fails { discord.Error }`.
 
 ```blood
 let plan = discord.rest.File { name: "plan.txt", data: std.bytes.of_str("..."), content_type: "text/plain" }
-discord.rest.create_message(channel_id, body, files: [plan])?
+discord.rest.create_message(channel_id, body, files: [plan.clone()])?
 ctx.reply("Here it is.", files: [plan])?
 ```
 

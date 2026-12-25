@@ -10,8 +10,8 @@ Shards connect in the order and at the speed Discord allows. After a lost connec
 Give each process a part of the shards, and all of them the same `shard_count`:
 
 ```blood
-discord.Config { shard_count: .Some(32), first_shard: 0, end_shard: .Some(16), ..discord.Config.from_env() }
-discord.Config { shard_count: .Some(32), first_shard: 16, ..discord.Config.from_env() }
+let first = discord.Config { shard_count: .Some(32), first_shard: 0, end_shard: .Some(16), ..discord.Config.from_env() }
+let second = discord.Config { shard_count: .Some(32), first_shard: 16, ..discord.Config.from_env() }
 ```
 
 They don't know of each other. Start them one after another, or they connect faster than Discord allows. Cooldowns, the cache and rate
