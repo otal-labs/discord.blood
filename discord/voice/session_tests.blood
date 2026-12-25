@@ -265,6 +265,26 @@ test "a downgrade that never runs lets frames in the clear in for ten seconds on
     }
 }
 
+test "a silent user's old keys are gone soon after the epoch, and all keys once the call ends" {
+    provide { SeededRandom } {
+        let call = in_call()?
+        for i in 0..4 {
+            let now = (i + 1) * 3_600_000
+            propose_user(mut call, 3000 + i, i + 1, now)?
+            let _ = announce_commit(mut call, 0, now)
+        }
+        // User 2001 has been there all along and never sent a frame.
+        assert call.session.dave.openers[0].user == 2001 && call.session.dave.openers[0].epochs.len() == 2
+        let out: Vec<Action> = []
+        call.session.heartbeat_at = 4 * 3_600_000 + KEY_GRACE_MS
+        tick(mut call.session, 4 * 3_600_000 + KEY_GRACE_MS, mut out)
+        assert call.session.dave.openers[0].epochs.len() == 1
+        assert call.session.dave.sealers.len() == 1
+        close_session(mut call.session, .Left, mut out)
+        assert call.session.dave.openers.is_empty() && call.session.dave.sealers.is_empty()
+    }
+}
+
 /// A session, and the voice gateway's key for its group.
 struct Call { session: Session, gateway: mls.KeyPair }
 

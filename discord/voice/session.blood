@@ -314,6 +314,8 @@ priv fn tick(mut session: Session, now: u64, mut out: Vec<Action>) {
         return socket_lost(mut session, .None, now, mut out)
     }
     session.is_acknowledged = false
+    // Between changes of the group, only this clears out the keys that ran out.
+    drop_openers(mut session.dave, now)
     session.heartbeat_at = now + session.heartbeat_ms
     out.push(text(OP_HEARTBEAT, Heartbeat { t: now, seq_ack: session.sequence }))
 }

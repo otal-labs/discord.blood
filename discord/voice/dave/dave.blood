@@ -121,7 +121,7 @@ priv fn wipe_dave(mut dave: Dave) {
     dave.sending = .None
     dave.transitions.clear()
     drop_sealers(mut dave)
-    dave.openers.clear()
+    drop_openers(mut dave, std.u64.MAX)
 }
 
 /// Starts over as a pending member: a new key package, and a local group in case this client's
@@ -330,11 +330,24 @@ priv fn media_secret(group: mls.Group, user: u64) -> [u8; 16] {
     out
 }
 
+/// Forgets the keys of epochs whose time is up. At the end of time that is all of them.
+priv fn drop_openers(mut dave: Dave, now: u64) {
+    for keys in mut dave.openers {
+        for opener in mut keys.epochs { if opener.expires_at <= now { wipe_opener(mut opener) } }
+        keys.epochs.retain { opener => opener.expires_at > now }
+    }
+    dave.openers.retain { keys => !keys.epochs.is_empty() }
+}
+
 /// Gives every member keys for the group's epoch, and lets the earlier ones run out.
 priv fn install_openers(mut dave: Dave, now: u64) fails { mls.Error } {
     let .Some(group) = dave.group else { return }
     let members = [user_of(member.identity)? for member in group.members()]
-    dave.openers.retain { keys => members.contains(keys.user) }
+    // Whoever left the group is not heard any more.
+    for keys in mut dave.openers {
+        if !members.contains(keys.user) { for opener in mut keys.epochs { opener.expires_at = 0 } }
+    }
+    drop_openers(mut dave, now)
     for user in members {
         if user == dave.user { continue }
         let base = media_secret(group, user)
@@ -374,10 +387,10 @@ priv fn open_media(mut dave: Dave, user: u64, frame: [u8], now: u64, mut out: st
         return true
     }
     let i = dave.openers.find_index { keys => keys.user == user } ?? return false
-    dave.openers[i].epochs.retain { opener => opener.expires_at > now }
     let e = dave.openers[i].epochs.len()
     while e > 0 {
         e -= 1
+        if dave.openers[i].epochs[e].expires_at <= now { return false }
         if open_frame(mut dave.openers[i].epochs[e], frame, layout, now, mut dave.scratch, mut out)? { return true }
     }
     false
