@@ -180,6 +180,12 @@ const joiner = async () => {
   gateway.epoch = 1;
   await sameCode(blood.binary(30, Buffer.concat([u16(0), invited.welcome])), alice);
   await talk(blood, alice, "2001");
+  // A VP8 key frame keeps its first ten bytes readable, so its footer lists a range.
+  const video = Buffer.from(Array.from({ length: 60 }, (_, i) => i));
+  const clear = blood.step("open", alice.encrypt(1, 2, video).toString("hex"), 2001);
+  assert.deepEqual(await clear(), [video.toString("hex")]);
+  const inFlight = Buffer.from("sent before the change");
+  const late = alice.encryptOpus(inFlight).toString("hex");
 
   // Bob joins with Blood's commit, which has no path.
   const bob = davey("2002", gateway);
@@ -193,6 +199,7 @@ const joiner = async () => {
   gateway.epoch = 2;
   await execute(blood, blood.binary(29, Buffer.concat([u16(1), commit])), 1, bob);
   await talk(blood, bob, "2002");
+  assert.deepEqual(await blood.step("open", late, 2001)(), [inFlight.toString("hex")]);
 
   // Alice leaves with Bob's commit: Blood has to follow davey's update path.
   const removeAlice = append(gateway.remove(0));

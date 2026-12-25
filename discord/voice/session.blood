@@ -112,6 +112,7 @@ priv struct Session {
     dave: Dave,
 }
 
+@derive(std.Copy)
 priv struct Speaker { ssrc: u32, user: discord.Snowflake }
 
 priv fn new_session(move server: Server) -> Session needs { std.sys.Random } fails { mls.Error } {
@@ -148,7 +149,7 @@ priv fn socket_lost(mut session: Session, code: Option<u16>, now: u64, mut out: 
         .Some(4014) | .Some(4021) | .Some(4022) => .Some(.Disconnected),
         // 4015 is a crash of the server, which a resume gets over. Any other code of Discord's
         // names a mistake in what this client sent, and sending it again won't help.
-        .Some(code) if code >= 4000 && code < 5000 && code != 4015 => .Some(.Refused { code }),
+        .Some(other) if other >= 4000 && other < 5000 && other != 4015 => .Some(.Refused { code: other }),
         _ => if session.attempts >= MAX_ATTEMPTS { .Some(.Lost) } else { .None },
     }
     if reason is .Some(reason) { return close_session(mut session, reason, mut out) }
@@ -176,8 +177,8 @@ priv fn receive_text(mut session: Session, message: str, now: u64, mut out: Vec<
     if session.link is .Closed { return }
     let op: u8 = 255
     try { handle_text(mut session, message, now, mut op, mut out)? } catch {
-        mls.Error.NoRandom => session.dave.is_broken = true,
-        _ => out.push(.Emit(.MessageRefused { op })),
+        std.json.Bad { .. } => out.push(.Emit(.MessageRefused { op })),
+        error => refuse(mut session, op, error, mut out),
     }
     if session.dave.is_broken { close_session(mut session, .EncryptionFailed, mut out) }
 }
@@ -186,19 +187,28 @@ priv fn receive_text(mut session: Session, message: str, now: u64, mut out: Vec<
 priv fn receive_binary(mut session: Session, message: [u8], now: u64, mut out: Vec<Action>) needs { std.sys.Random } {
     if session.link is .Closed || message.len < 3 { return }
     session.sequence = std.bytes.load_u16_be(message, 0).to_i64()
-    try { receive_dave(mut session.dave, message[2], message[3..message.len], now, mut out)? } catch {
-        mls.Error.NoRandom => session.dave.is_broken = true,
-        _ => out.push(.Emit(.MessageRefused { op: message[2] })),
+    let op = message[2]
+    try { receive_dave(mut session.dave, op, message[3..message.len], now, mut out)? } catch {
+        error => refuse(mut session, op, error, mut out),
     }
     if session.dave.is_broken { close_session(mut session, .EncryptionFailed, mut out) }
 }
 
+priv fn refuse(mut session: Session, op: u8, error: mls.Error, mut out: Vec<Action>) {
+    if error == .NoRandom { session.dave.is_broken = true } else { out.push(.Emit(.MessageRefused { op })) }
+}
+
 priv fn handle_text(mut session: Session, message: str, now: u64, mut op: u8, mut out: Vec<Action>)
-    needs { std.sys.Random } fails { std.json.Bad, mls.Error, std.crypto.AeadError } {
+    needs { std.sys.Random } fails { std.json.Bad, mls.Error } {
     let root = std.json.Cursor.new(message)
     let code = root.field("op")?.as_u64()?
     op = std.num.min(code, 255).to_u8()
     if root.opt_i64("seq")? is .Some(sequence) { session.sequence = sequence }
+    // Resumed is the one message without data.
+    if code == 9 {
+        link_up(mut session)
+        return select_protocol(mut session, mut out)
+    }
     let .Some(data) = root.opt_field("d")? else { return }
     match code {
         8 => {
@@ -215,10 +225,6 @@ priv fn handle_text(mut session: Session, message: str, now: u64, mut op: u8, mu
             out.push(.Emit(.Speaking { user: speaking.user_id, is_speaking: speaking.speaking != 0 }))
         }
         6 => session.is_acknowledged = true,
-        9 => {
-            link_up(mut session)
-            select_protocol(mut session, mut out)
-        }
         11 => for user in data.decode<ClientsConnect>()?.user_ids {
             add_user(mut session.dave, user.value)
             out.push(.Emit(.UserJoined { user }))
@@ -233,7 +239,7 @@ priv fn handle_text(mut session: Session, message: str, now: u64, mut op: u8, mu
             let next = data.decode<PrepareTransition>()?
             prepare(mut session.dave, next.transition_id, next.protocol_version, now, mut out)?
         }
-        22 => execute(mut session.dave, data.decode<TransitionId>()?.transition_id, now, mut out)?,
+        22 => execute(mut session.dave, data.decode<TransitionId>()?.transition_id, now, mut out),
         24 => prepare_epoch(mut session.dave, data.decode<PrepareEpoch>()?.epoch, mut out)?,
         _ => (),
     }
@@ -271,13 +277,13 @@ priv fn select_protocol(mut session: Session, mut out: Vec<Action>) {
 }
 
 priv fn receive_description(mut session: Session, move description: SessionDescription, now: u64, mut out: Vec<Action>)
-    needs { std.sys.Random } fails { mls.Error, std.crypto.AeadError } {
+    needs { std.sys.Random } fails { mls.Error } {
     // Starting over under the same key would repeat nonces.
     if session.transport is .Some(_) { return }
     if description.secret_key.len() != 32 || description.mode != mode_name(session.mode) { fail mls.Error.Malformed }
     let key: [u8; 32] = [0; 32]
     let _ = std.slice.copy_bytes(mut key, description.secret_key)
-    session.transport = .Some(new_transport(session.mode, key, session.ssrc)?)
+    session.transport = .Some(new_transport(session.mode, key, session.ssrc) catch { _ => fail mls.Error.Unsupported })
     std.mem.volatile_zero(mut key)
     description.secret_key.zeroize()
     session.keepalive_at = now

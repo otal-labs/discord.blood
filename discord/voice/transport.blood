@@ -123,18 +123,16 @@ priv fn open_packet(transport: Transport, packet: [u8], mut out: std.bytes.Bytes
     let header = packet[0..clear]
     let sealed = packet[clear..end]
     let suffix = packet[end..packet.len]
-    try {
-        match transport.cipher {
-            .Aes(key) => {
-                let nonce: [u8; 12] = [0; 12]
-                let _ = std.slice.copy_bytes(mut nonce, suffix)
-                key.open(nonce, header, sealed, mut out)?
-            }
-            .XChaCha(key) => std.crypto.chacha20_poly1305_open(xchacha_key(key, suffix), [0; 12], header, sealed, mut out)?,
+    let is_authentic = match transport.cipher {
+        .Aes(key) => {
+            let nonce: [u8; 12] = [0; 12]
+            let _ = std.slice.copy_bytes(mut nonce, suffix)
+            (try key.open(nonce, header, sealed, mut out)).is_ok()
         }
-    } catch {
-        _ => return .None,
+        .XChaCha(key) =>
+            (try std.crypto.chacha20_poly1305_open(xchacha_key(key, suffix), [0; 12], header, sealed, mut out)).is_ok(),
     }
+    if !is_authentic { return .None }
     if packet[0] & 0x20 != 0 {
         // The last byte counts the padding, itself included.
         let padding = if out.is_empty() { 0 } else { out.view_of()[out.len() - 1].to_u64() }

@@ -1,0 +1,205 @@
+namespace discord.voice.mls
+
+struct Client { signer: KeyPair, group: Group }
+
+struct Call { gateway: KeyPair, sender: ExternalSender, clients: Vec<Client>, epoch: u64 }
+
+const CALL: str = "call"
+
+/// A call with one member, who made the group.
+fn new_call() -> Call needs { std.sys.Random } fails { Error } {
+    let gateway = KeyPair.random()?
+    let sender = ExternalSender.from_bytes(test_sender(gateway))?
+    let signer = KeyPair.random()?
+    let group = Group.create(CALL, signer, "0", sender)?
+    Call { gateway, sender, clients: [Client { signer, group }], epoch: 0 }
+}
+
+struct Joiner { signer: KeyPair, package: KeyPackage, secrets: KeyPackageSecrets }
+
+fn new_joiner(name: str) -> Joiner needs { std.sys.Random } fails { Error } {
+    let signer = KeyPair.random()?
+    let (package, secrets) = KeyPackage.new(signer, name)?
+    Joiner { signer, package, secrets }
+}
+
+fn read_all(group: Group, messages: Vec<Vec<u8>>) -> Vec<Proposal> fails { Error } {
+    let out: Vec<Proposal> = []
+    for message in messages {
+        let at: u64 = 0
+        out.push(group.read_proposal(message, mut at)?)
+    }
+    out
+}
+
+/// One client commits the changes, the others follow, and the new ones join.
+fn change(mut call: Call, committer: u64, leaving: Vec<u64>, move joining: Vec<Joiner>) needs { std.sys.Random } fails { Error } {
+    let messages: Vec<Vec<u8>> = []
+    for i in leaving { messages.push(test_remove(call.gateway, CALL, call.epoch, call.clients[i].group.own)) }
+    for joiner in joining { messages.push(test_add(call.gateway, CALL, call.epoch, joiner.package)) }
+    let lead = call.clients[committer]
+    let commit = lead.group.commit(read_all(lead.group, messages)?, lead.signer)?
+    let next: Vec<Client> = []
+    for i in 0..call.clients.len() {
+        let client = call.clients[i]
+        if leaving.contains(i) {
+            let gone: Result<Group, Error> = try client.group.apply(commit.message, read_all(client.group, messages)?)
+            assert gone is .Err(.Removed)
+        } else if i != committer {
+            let group = client.group.apply(commit.message, read_all(client.group, messages)?)?
+            next.push(Client { signer: client.signer.clone(), group })
+        }
+    }
+    if commit.welcome is .Some(welcome) {
+        for joiner in joining {
+            let group = Group.join(welcome, joiner.package, joiner.secrets, CALL, call.sender)?
+            next.push(Client { signer: joiner.signer.clone(), group })
+        }
+    }
+    next.push(Client { signer: lead.signer.clone(), group: commit.group })
+    call.clients = next
+    call.epoch += 1
+}
+
+/// Everybody has the same secrets and sees the same members.
+fn agree(call: Call) -> bool {
+    let first = call.clients[0].group
+    for client in call.clients {
+        if client.group.epoch_authenticator() != first.epoch_authenticator() { return false }
+        if client.group.members().len() != call.clients.len() { return false }
+    }
+    true
+}
+
+test "members agree on every epoch as people come and go at random" (seed: u64) {
+    provide { SeededRandom(seed) } {
+        let r = std.rand.seeded(seed)
+        let call = new_call()?
+        let named: u64 = 1
+        for _ in 0..7 {
+            let size = call.clients.len()
+            let committer = r.below(size)
+            let leaving: Vec<u64> = []
+            for i in 0..size { if i != committer && r.below(4) == 0 { leaving.push(i) } }
+            let joining: Vec<Joiner> = []
+            for _ in 0..r.below(4) {
+                joining.push(new_joiner("$named")?)
+                named += 1
+            }
+            if leaving.is_empty() && joining.is_empty() { continue }
+            change(mut call, committer, leaving, move joining)?
+            assert agree(call)
+        }
+    }
+}
+
+/// Random bytes that differ from call to call and between seeds.
+layer SeededRandom(seed: u64): std.sys.Random {
+    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.rand.stream_bytes((seed << 32) + calls.fetch_add(1, .Relaxed), n)
+    }
+}
+
+test "any change to a proposal, commit or welcome is refused" (seed: u64) {
+    provide { SeededRandom(seed) } {
+        let call = new_call()?
+        change(mut call, 0, [], [new_joiner("1")?, new_joiner("2")?])?
+        let joiner = new_joiner("3")?
+        let messages = [
+            test_remove(call.gateway, CALL, 1, call.clients[0].group.own),
+            test_add(call.gateway, CALL, 1, joiner.package),
+        ].to_vec()
+        let lead = call.clients[1]
+        let commit = lead.group.commit(read_all(lead.group, messages)?, lead.signer)?
+        let other = call.clients[2].group
+        let proposals = read_all(other, messages)?
+        let .Some(welcome) = commit.welcome else { assert false; return }
+        assert other.apply(commit.message, proposals)?.epoch() == 2
+        // Every eighth byte from a start that differs by seed, so the seeds together change them all.
+        let i = seed
+        while i < std.num.max(commit.message.len(), welcome.len()) {
+            if i < messages[1].len() {
+                let changed: Result<Vec<Proposal>, Error> = try read_all(other, [flip(messages[1], i)])
+                assert changed.is_err()
+            }
+            if i < commit.message.len() {
+                assert (try other.apply(flip(commit.message, i), proposals)).is_err()
+                assert (try other.apply(commit.message[0..i], proposals)).is_err()
+            }
+            if i < welcome.len() {
+                assert (try Group.join(flip(welcome, i), joiner.package, joiner.secrets, CALL, call.sender)).is_err()
+                assert (try Group.join(welcome[0..i], joiner.package, joiner.secrets, CALL, call.sender)).is_err()
+            }
+            i += 8
+        }
+    }
+}
+
+fn flip(bytes: [u8], i: u64) -> Vec<u8> {
+    let out = bytes.to_vec()
+    out[i] = out[i] ^ 0x10
+    out
+}
+
+test "a commit has to cover exactly the proposals its receiver knows" {
+    provide { SeededRandom(1) } {
+        let call = new_call()?
+        change(mut call, 0, [], [new_joiner("1")?])?
+        let add = [test_add(call.gateway, CALL, 1, new_joiner("2")?.package)].to_vec()
+        let two = add.clone()
+        two.push(test_add(call.gateway, CALL, 1, new_joiner("3")?.package))
+        let lead = call.clients[0]
+        let other = call.clients[1].group
+        let commit = lead.group.commit(read_all(lead.group, add)?, lead.signer)?
+        assert (try other.apply(commit.message, read_all(other, two)?)) is .Err(.BadProposal)
+        assert (try other.apply(commit.message, [])) is .Err(.BadProposal)
+        let next = other.apply(commit.message, read_all(other, add)?)?
+        // It belongs to its epoch, and so do proposals.
+        assert (try next.apply(commit.message, read_all(other, add)?)) is .Err(.WrongEpoch)
+        assert (try read_all(next, add)) is .Err(.WrongEpoch)
+    }
+}
+
+test "outsiders can't propose, invite to another group or join twice" {
+    provide { SeededRandom(2) } {
+        let call = new_call()?
+        let group = call.clients[0].group
+        let joiner = new_joiner("1")?
+        let forged = [test_add(KeyPair.random()?, CALL, 0, joiner.package)].to_vec()
+        assert (try read_all(group, forged)) is .Err(.BadSignature)
+        let elsewhere = [test_add(call.gateway, "other", 0, joiner.package)].to_vec()
+        assert (try read_all(group, elsewhere)) is .Err(.WrongGroup)
+
+        let invite = [test_add(call.gateway, CALL, 0, joiner.package)].to_vec()
+        let commit = group.commit(read_all(group, invite)?, call.clients[0].signer)?
+        let .Some(welcome) = commit.welcome else { assert false; return }
+        assert (try Group.join(welcome, joiner.package, joiner.secrets, "other", call.sender)) is .Err(.WrongGroup)
+        let stranger = ExternalSender.from_bytes(test_sender(KeyPair.random()?))?
+        assert (try Group.join(welcome, joiner.package, joiner.secrets, CALL, stranger)) is .Err(.WrongGroup)
+
+        // Somebody with the name of a member, whoever signs for them.
+        let double = [test_add(call.gateway, CALL, 0, new_joiner("0")?.package)].to_vec()
+        assert (try group.commit(read_all(group, double)?, call.clients[0].signer)) is .Err(.BadTree)
+    }
+}
+
+test "noise never gets past the parsers" (seed: u64) {
+    provide { SeededRandom(seed) } {
+        let call = new_call()?
+        let joiner = new_joiner("1")?
+        let noise = std.rand.stream_bytes(seed, 6_000)
+        for i in 0..100 {
+            // A plausible start leads further in than plain noise.
+            let bytes = [0u8, 1, 0, 1, 4, 'c', 'a', 'l', 'l', 0, 0, 0, 0, 0, 0, 0, 0].to_vec()
+            bytes.push_bytes(noise[i * 50..i * 50 + i])
+            assert (try read_all(call.clients[0].group, [bytes.clone()])).is_err()
+            assert (try call.clients[0].group.apply(bytes, [])).is_err()
+            let at: u64 = 0
+            assert (try read_tree(noise[i * 50..6_000], mut at)).is_err()
+            let welcome = [0u8, 2].to_vec()
+            welcome.push_bytes(noise[i * 50..i * 50 + i])
+            assert (try Group.join(welcome, joiner.package, joiner.secrets, CALL, call.sender)).is_err()
+        }
+    }
+}

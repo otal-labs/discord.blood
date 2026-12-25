@@ -123,7 +123,7 @@ priv fn remove_user(mut dave: Dave, user: u64) { if user != dave.user { dave.use
 /// Handles one binary message of the voice gateway. A message that fails a check changes nothing,
 /// except that a bad commit or welcome makes this client ask to be added again.
 priv fn receive_dave(mut dave: Dave, op: u8, payload: [u8], now: u64, mut out: Vec<Action>)
-    needs { std.sys.Random } fails { mls.Error, std.crypto.AeadError } {
+    needs { std.sys.Random } fails { mls.Error } {
     match op {
         25 => if !is_established(dave) {
             dave.external = .Some(mls.ExternalSender.from_bytes(payload)?)
@@ -249,8 +249,7 @@ priv fn receive_welcome(mut dave: Dave, message: [u8]) -> bool fails { mls.Error
 
 /// Gets ready for a transition: from now on frames of the new epoch or version open, and once the
 /// gateway says so this client sends them too.
-priv fn prepare(mut dave: Dave, id: u16, version: u16, now: u64, mut out: Vec<Action>)
-    needs { std.sys.Random } fails { mls.Error, std.crypto.AeadError } {
+priv fn prepare(mut dave: Dave, id: u16, version: u16, now: u64, mut out: Vec<Action>) fails { mls.Error } {
     let sealer: Option<FrameSealer> = .None
     let code = ""
     if version == 0 {
@@ -258,26 +257,29 @@ priv fn prepare(mut dave: Dave, id: u16, version: u16, now: u64, mut out: Vec<Ac
     } else if is_established(dave) {
         install_openers(mut dave, now)?
         if dave.group is .Some(group) {
-            sealer = .Some(new_sealer(media_secret(group, dave.user))?)
+            sealer = .Some(new_sealer(media_secret(group, dave.user)) catch { _ => fail mls.Error.Unsupported })
             code = displayable_code(group.epoch_authenticator(), 6)
         }
     }
     let transition = Transition { id, version, sealer, code }
-    if id == 0 { return apply_transition(mut dave, transition, now, mut out)? }
+    if id == 0 { return apply_transition(mut dave, transition, now, mut out) }
     dave.transitions.retain { waiting => waiting.id != id }
     dave.transitions.push(transition)
     out.push(text(OP_TRANSITION_READY, TransitionId { transition_id: id }))
 }
 
-priv fn execute(mut dave: Dave, id: u16, now: u64, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
-    let i = dave.transitions.find_index { waiting => waiting.id == id } ?? return
+priv fn execute(mut dave: Dave, id: u16, now: u64, mut out: Vec<Action>) {
+    let found = dave.transitions.find_index { waiting => waiting.id == id } ?? return
+    let at: u64 = 0
     // Whatever was announced before this one will not run any more.
-    for _ in 0..i { let _ = dave.transitions.remove(0) catch { std.NotFound {} => return } }
-    let transition = dave.transitions.remove(0) catch { std.NotFound {} => return }
-    apply_transition(mut dave, transition, now, mut out)?
+    for waiting in move std.mem.replace(mut dave.transitions, []) {
+        if at == found { apply_transition(mut dave, waiting, now, mut out) }
+        else if at > found { dave.transitions.push(waiting) }
+        at += 1
+    }
 }
 
-priv fn apply_transition(mut dave: Dave, move transition: Transition, now: u64, mut out: Vec<Action>) fails { mls.Error } {
+priv fn apply_transition(mut dave: Dave, move transition: Transition, now: u64, mut out: Vec<Action>) {
     if transition.version == 0 { drop_group(mut dave) }
     else if dave.version == 0 { dave.passthrough_until = std.num.min(dave.passthrough_until, now + KEY_GRACE_MS) }
     let Transition { version, sealer, code, .. } = move transition
@@ -301,7 +303,7 @@ priv fn media_secret(group: mls.Group, user: u64) -> [u8; 16] {
 }
 
 /// Gives every member keys for the group's epoch, and lets the earlier ones run out.
-priv fn install_openers(mut dave: Dave, now: u64) fails { mls.Error, std.crypto.AeadError } {
+priv fn install_openers(mut dave: Dave, now: u64) fails { mls.Error } {
     let .Some(group) = dave.group else { return }
     let members = [user_of(member.identity)? for member in group.members()]
     dave.openers.retain { keys => members.contains(keys.user) }
@@ -314,7 +316,7 @@ priv fn install_openers(mut dave: Dave, now: u64) fails { mls.Error, std.crypto.
         }
         if dave.openers[i].epochs.find_index({ opener => opener.base == base }) is .Some(_) { continue }
         for old in mut dave.openers[i].epochs { old.expires_at = std.num.min(old.expires_at, now + KEY_GRACE_MS) }
-        dave.openers[i].epochs.push(new_opener(base, now)?)
+        dave.openers[i].epochs.push(new_opener(base, now) catch { _ => fail mls.Error.Unsupported })
     }
 }
 

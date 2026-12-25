@@ -51,6 +51,7 @@ priv struct OpenFile { fd: std.os.Fd, at: u64 }
 
 priv struct WebSocket { conn: http.WsConn, fd: i32 }
 
+@derive(std.Copy)
 priv struct Discovery { ssrc: u32, attempts: u64, retry_at: u64 }
 
 /// Starts joining a call. The rest happens in `next_event`, which says `Connected` once audio can flow.
@@ -213,8 +214,9 @@ priv fn open_socket(mut call: Connection, now: u64) needs { Host } {
         .Some(socket) => {
             let fd = socket.fd
             replace_socket(mut call, .Some(socket))
-            let _ = try std.sys.Poll.register(mut call.poll, fd, .{ raw: WEBSOCKET }, std.sys.Interest.of(.Readable))
-            socket_opened(mut call.session, mut call.actions)
+            let watched = try std.sys.Poll.register(mut call.poll, fd, .{ raw: WEBSOCKET }, std.sys.Interest.of(.Readable))
+            if watched.is_ok() { socket_opened(mut call.session, mut call.actions) }
+            else { socket_lost(mut call.session, .None, now, mut call.actions) }
         }
         .None => socket_lost(mut call.session, .None, now, mut call.actions),
     }
@@ -225,19 +227,20 @@ priv fn open_socket(mut call: Connection, now: u64) needs { Host } {
 /// has to watch.
 priv fn dial(url: str) -> Option<WebSocket> needs { Host } {
     let deadline = std.sys.Clock.now() + CONNECT_TIMEOUT_NS
-    let target = http.ws_parse_url(url) catch { _ => return .None }
+    let .Ok(target) = try http.ws_parse_url(url) else { return .None }
     let port = if target.port == 0 { 443 } else { target.port }
     let nonce: [u8; 16] = [0; 16]
     let seed: [u8; 32] = [0; 32]
-    let random = std.sys.Random.bytes(48) catch { std.os.Errno { .. } => return .None }
+    let .Ok(random) = try std.sys.Random.bytes(48) else { return .None }
     let _ = std.slice.copy_bytes(mut nonce, random.view_of()[0..16])
     let _ = std.slice.copy_bytes(mut seed, random.view_of()[16..48])
     random.zeroize()
     defer std.mem.volatile_zero(mut seed)
-    let client = http.WsClient.connect("${target.host}:$port", target.target, nonce, [], .None, .{}) catch { _ => return .None }
-    let server_name = tls.ServerName.parse(target.host) catch { tls.BadServerName {} => return .None }
-    let roots = tls.TrustStore.system() catch { _ => return .None }
-    for address in http.HostLookup.resolve(target.host) catch { _ => return .None } {
+    let .Ok(client) = try http.WsClient.connect("${target.host}:$port", target.target, nonce, [], .None, .{}) else { return .None }
+    let .Ok(server_name) = try tls.ServerName.parse(target.host) else { return .None }
+    let .Ok(roots) = try tls.TrustStore.system() else { return .None }
+    let .Ok(addresses) = try http.HostLookup.resolve(target.host) else { return .None }
+    for address in addresses {
         // Discord's voice servers have only IPv4 addresses.
         let ip = std.sys.Ipv4Addr.parse(address) catch { std.Malformed { .. } => continue }
         let timeout = std.os.Timespec { sec: 5, nsec: 0 }
@@ -251,8 +254,11 @@ priv fn dial(url: str) -> Option<WebSocket> needs { Host } {
         }
         let config = tls.ClientConfig { server_name, roots, alpn: ["http/1.1"] }
         let handshake = tls.io.Handshake.client_manual(config, move fd, seed, std.sys.Clock.wall())
-        let socket = http.Socket.handshake(move handshake, deadline) catch { _ => return .None }
-        let conn = http.WsConn.from_socket(move socket, client, deadline) catch { _ => return .None }
+        let socket = http.Socket.handshake(move handshake, deadline) catch {
+            std.sys.IoError { .. } | tls.Error.Cert { .. } | tls.Error.Alert { .. } | tls.Error.Protocol { .. }
+                | tls.Error.Truncated { .. } | tls.Error.Io { .. } => return .None
+        }
+        let .Ok(conn) = try http.WsConn.from_socket(move socket, client, deadline) else { return .None }
         return .Some(WebSocket { conn, fd: raw })
     }
     .None
@@ -320,17 +326,18 @@ priv fn open_udp(mut call: Connection, ip: str, port: u16, ssrc: u32, now: u64) 
         .None => (),
     }
     let opened: Option<std.os.Fd> = try {
-        let fd = std.sys.dial_udp(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(ip)?, port))?
-        .Some(fd)
+        .Some(std.sys.dial_udp(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(ip)?, port))?)
     } catch {
         std.Malformed { .. } | std.sys.IoError { .. } => .None,
     }
     match move opened {
         .Some(fd) => {
-            let _ = try std.sys.Net.set_nonblocking(fd, true)
-            let _ = try std.sys.Poll.register_fd(mut call.poll, fd.borrow(), .{ raw: DATAGRAMS }, std.sys.Interest.of(.Readable))
+            let unblocked = try std.sys.Net.set_nonblocking(fd, true)
+            let watched = try std.sys.Poll.register_fd(mut call.poll, fd.borrow(), .{ raw: DATAGRAMS }, std.sys.Interest.of(.Readable))
             call.udp = .Some(fd)
             call.discovery = .Some(Discovery { ssrc, attempts: 0, retry_at: now })
+            // A blocking socket would stop the whole call.
+            if unblocked.is_err() || watched.is_err() { close_session(mut call.session, .Lost, mut call.actions) }
         }
         .None => {
             call.udp = .None
@@ -371,8 +378,8 @@ priv fn read_datagrams(mut call: Connection, now: u64) needs { Host } {
             }
         }
         media.clear()
-        let user = open_audio(mut call.session, call.packet, now, mut call.sealed, mut media) catch { _ => .None }
-        if user is .Some(user) { call.events.push_back(.Audio { user, opus: media.view_of().to_vec() }) }
+        let opened = try open_audio(mut call.session, call.packet, now, mut call.sealed, mut media)
+        if opened is .Ok(.Some(user)) { call.events.push_back(.Audio { user, opus: media.view_of().to_vec() }) }
     }
 }
 
@@ -394,8 +401,8 @@ priv fn play(mut call: Connection, now: u64) needs { Host } {
                 if !can_send(call.session) { continue }
                 speak(mut call, true)
                 call.packet.clear()
-                let is_sealed = seal_audio(mut call.session, call.frame, samples, mut call.sealed, mut call.packet) catch { _ => false }
-                if is_sealed { send_datagram(call, call.packet) }
+                let sealed = try seal_audio(mut call.session, call.frame, samples, mut call.sealed, mut call.packet)
+                if sealed is .Ok(true) { send_datagram(call, call.packet) }
             }
             .End => call.events.push_back(.Finished),
             .Wait => return,

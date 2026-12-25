@@ -27,17 +27,17 @@ priv const OP_INVALID_COMMIT_WELCOME: u8 = 31
 
 @derive(std.Json) priv struct Resume { server_id: discord.Snowflake, session_id: str, token: str, seq_ack: i64 }
 
-@derive(std.Json) priv struct Heartbeat { t: u64, seq_ack: i64 }
+@derive(std.Json, std.Copy) priv struct Heartbeat { t: u64, seq_ack: i64 }
 
 @derive(std.Json) priv struct SelectProtocol { protocol: str, data: ProtocolData }
 
 @derive(std.Json) priv struct ProtocolData { address: str, port: u16, mode: str }
 
-@derive(std.Json) priv struct SetSpeaking { speaking: u8, delay: u64, ssrc: u32 }
+@derive(std.Json, std.Copy) priv struct SetSpeaking { speaking: u8, delay: u64, ssrc: u32 }
 
-@derive(std.Json) priv struct TransitionId { transition_id: u16 }
+@derive(std.Json, std.Copy) priv struct TransitionId { transition_id: u16 }
 
-@derive(std.Json) priv struct Hello { heartbeat_interval: f64 }
+@derive(std.Json, std.Copy) priv struct Hello { heartbeat_interval: f64 }
 
 @derive(std.Json) priv struct Ready { ssrc: u32, ip: str, port: u16, modes: Vec<str> }
 
@@ -47,7 +47,7 @@ priv const OP_INVALID_COMMIT_WELCOME: u8 = 31
     @std.Json(default: true) dave_protocol_version: u16,
 }
 
-@derive(std.Json) priv struct Speaking {
+@derive(std.Json, std.Copy) priv struct Speaking {
     user_id: discord.Snowflake,
     ssrc: u32,
     @std.Json(default: true) speaking: u8,
@@ -55,11 +55,11 @@ priv const OP_INVALID_COMMIT_WELCOME: u8 = 31
 
 @derive(std.Json) priv struct ClientsConnect { user_ids: Vec<discord.Snowflake> }
 
-@derive(std.Json) priv struct ClientDisconnect { user_id: discord.Snowflake }
+@derive(std.Json, std.Copy) priv struct ClientDisconnect { user_id: discord.Snowflake }
 
-@derive(std.Json) priv struct PrepareTransition { transition_id: u16, protocol_version: u16 }
+@derive(std.Json, std.Copy) priv struct PrepareTransition { transition_id: u16, protocol_version: u16 }
 
-@derive(std.Json) priv struct PrepareEpoch { epoch: u64 }
+@derive(std.Json, std.Copy) priv struct PrepareEpoch { epoch: u64 }
 
 priv fn text<T: std.Json>(op: u8, move d: T) -> Action { .SendText(std.json.encode(Outgoing { op, d })) }
 

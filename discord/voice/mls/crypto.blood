@@ -43,7 +43,7 @@ priv fn extract(salt: [u8], input: [u8]) -> [u8; 32] { std.crypto.hkdf_sha256_ex
 
 priv fn expand(secret: [u8], info: [u8], mut out: [u8]) requires out.len <= 255 * 32 {
     // `requires` rules the failure out.
-    std.crypto.hkdf_sha256_expand_into(secret, info, mut out) catch { std.crypto.HkdfError.OutputTooLong => () }
+    std.crypto.hkdf_sha256_expand_into(secret, info, mut out) catch { std.crypto.HkdfError.OutputTooLong => assert false }
 }
 
 /// A label and its content, the shape MLS signs, hashes and binds keys to.
