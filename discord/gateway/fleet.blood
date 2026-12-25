@@ -11,10 +11,12 @@ priv struct Fleet {
     /// How many callers wait for members.
     waiting: std.sync.Atomic<u64>,
     stopping: std.sync.Atomic<u64>,
-    /// One queue of events for each worker.
-    lanes: Vec<std.sync.Channel<Batch>>,
-    /// Batches that are done, for their memory.
-    spare: std.sync.Channel<Batch>,
+    workers: u64,
+    mail: std.sync.Mutex<Mail>,
+    /// The mailboxes that are due. It closes when `run` is over and the last event handled.
+    due: std.sync.Channel<u64>,
+    /// `Mail.total`, for a look without the lock.
+    mail_bytes: std.sync.Atomic<u64>,
     /// By shard: what it waits on, until it takes it, and the way to end that wait. `.None` if the system had no more.
     pollers: std.sync.Mutex<Vec<Option<std.sys.Poller>>>,
     wakers: Vec<Option<std.sys.Waker>>,
@@ -32,39 +34,24 @@ priv struct Shared {
     refusal: Option<Refusal> = .None,
 }
 
-/// Messages on their way to a worker, unread but for their frames. What one read of the socket brings goes over
-/// together, so that a flood costs one hand-over and not one for each event.
-pub struct Batch {
-    priv text: Vec<u8> = [],
-    /// Where each message ends in `text`.
-    priv ends: Vec<u64> = [],
-}
-
-pub fn Batch.new() -> Batch { Batch {} }
-
-/// Adds one whole message, as it came.
-pub fn Batch.push(mut b: Batch, message: [u8]) {
-    b.text.push_bytes(message)
-    b.ends.push(b.text.len())
-}
-
-priv fn message_of(b: Batch, i: u64) -> [u8] { b.text.view_of()[if i == 0 { 0 } else { b.ends[i - 1] }..b.ends[i]] }
-
 /// A caller of `Client.members`.
 priv struct MembersWait {
     nonce: str,
     /// The messages that came since it last looked.
     fresh: Vec<Vec<u8>> = [],
     rate_limited_ms: Option<u64> = .None,
+    is_sent: bool = false,
 }
 
 priv const RUNNING: u64 = 0
 priv const STOP: u64 = 1
 priv const STOP_AND_KEEP: u64 = 2
 
-/// Batches that may wait for one worker. Past it the shard stops reading, which holds Discord back, and goes on with its
-/// heartbeats.
-priv const MAX_PENDING: u64 = 4
+/// Past this many bytes of unhandled events the hopeless guilds lose theirs. If there are none, the bot as a whole is too
+/// slow, and the shards stop reading, which holds Discord back. They go on with their heartbeats.
+priv const MAX_MAIL_BYTES: u64 = 67_108_864
+/// While somebody waits for members the shards read on for longer, because the answer may be behind all of it.
+priv const MAX_MAIL_BYTES_IN_NEED: u64 = 268_435_456
 /// The poller's word for a wake.
 priv const WAKE: std.sys.Token = std.sys.Token { raw: 0 }
 priv const MEMBERS_TIMEOUT_MS: u64 = 30_000
@@ -73,10 +60,9 @@ priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_00
 
 priv fn new_fleet(move config: Config) -> Fleet needs { std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
     let end = std.num.min(config.end_shard ?? config.shard_count, config.shard_count)
-    let shards = if end > config.first_shard { end - config.first_shard } else { 0 }
-    let lanes = Vec.new_linear<std.sync.Channel<Batch>>()
+    // `run` refuses as many as the limit, so more would only be prepared in vain.
+    let shards = std.num.min(end.saturating_sub(config.first_shard), std.tasks.Tasks.carrier_limit())
     let workers = if config.workers > 0 { config.workers } else { std.tasks.Tasks.width() }
-    for _ in 0..workers { lanes.push_linear(std.sync.Channel.new(MAX_PENDING)) }
     let pollers: Vec<Option<std.sys.Poller>> = []
     let wakers = Vec.new_linear<Option<std.sys.Waker>>()
     for _ in 0..shards {
@@ -97,8 +83,10 @@ priv fn new_fleet(move config: Config) -> Fleet needs { std.sys.Clock, std.sys.P
         queued: std.sync.Atomic.new(0u64),
         waiting: std.sync.Atomic.new(0u64),
         stopping: std.sync.Atomic.new(RUNNING),
-        lanes,
-        spare: std.sync.Channel.new(workers * 2),
+        workers,
+        mail: std.sync.Mutex.new(Mail {}),
+        due: std.sync.Channel.unbounded(),
+        mail_bytes: std.sync.Atomic.new(0u64),
         pollers: std.sync.Mutex.new(move pollers),
         wakers,
     }
@@ -116,16 +104,16 @@ priv fn new_poller() -> (Option<std.sys.Poller>, Option<std.sys.Waker>) needs { 
 }
 
 priv fn drop_fleet(move fleet: Fleet) needs { std.sys.Poll } {
-    let Fleet { shared, lanes, spare, pollers, wakers, .. } = move fleet
+    let Fleet { shared, mail, due, pollers, wakers, .. } = move fleet
     let _ = shared.into_inner()
-    lanes.drain_with { move lane => lane.release() }
-    spare.release()
+    let _ = mail.into_inner()
+    due.release()
     wakers.drain_with { move waker => if move waker is .Some(waker) { waker.release() } }
     for poller in move pollers.into_inner() { if poller is .Some(p) { let _ = try std.sys.Poll.close(mut p) } }
 }
 
 priv fn shape_of(fleet: Fleet, on_signal: Option<bool>) -> FleetShape {
-    FleetShape { shards: fleet.shards, workers: fleet.lanes.len(), can_wait: fleet.wakers.all { w => w.is_some() }, on_signal }
+    FleetShape { shards: fleet.shards, workers: fleet.workers, can_wait: fleet.wakers.all { w => w.is_some() }, on_signal }
 }
 
 priv fn stop_fleet(fleet: Fleet, how: u64) {
@@ -179,19 +167,20 @@ priv fn elsewhere(guild: discord.Snowflake, shard_count: u64) -> discord.Error r
     .Invalid { detail: "guild $guild is on shard ${guild.shard(shard_count)}, which this process doesn't run" }
 }
 
+// `queued` changes only under the lock of what it counts, so it's never behind.
 priv fn push_command(fleet: Fleet, index: u64, move command: Command) {
-    fleet.shared.with { mut s => s.commands[index].push_back(move command) }
-    let _ = fleet.queued.fetch_add(1, .Release)
+    fleet.shared.with { mut s =>
+        s.commands[index].push_back(command)
+        let _ = fleet.queued.fetch_add(1, .Release)
+    }
     wake(fleet, index)
 }
 
 priv fn push_presence(fleet: Fleet, index: u64, move presence: Presence) {
-    let is_first = fleet.shared.with { mut s =>
-        let is_first = s.presences[index].is_none()
+    fleet.shared.with { mut s =>
+        if s.presences[index].is_none() { let _ = fleet.queued.fetch_add(1, .Release) }
         s.presences[index] = .Some(presence)
-        is_first
     }
-    if is_first { let _ = fleet.queued.fetch_add(1, .Release) }
     wake(fleet, index)
 }
 
@@ -211,17 +200,78 @@ priv fn next_command_at(fleet: Fleet, index: u64, session: Session) -> u64 {
 
 /// Takes the next command that may go out at `now`.
 priv fn pop_command(fleet: Fleet, index: u64, session: Session, now: u64) -> Option<Command> {
-    let command: Option<Command> = fleet.shared.with { mut s =>
-        if session.presence_at() <= now && s.presences[index] is .Some(presence) {
-            let command = Command.UpdatePresence(presence.clone())
-            s.presences[index] = .None
-            .Some(command)
+    fleet.shared.with { mut s =>
+        let command: Option<Command> = if session.presence_at() <= now && s.presences[index].is_some() {
+            match std.mem.take(mut s.presences[index]) { .Some(presence) => .Some(.UpdatePresence(presence)), .None => .None }
         } else if session.command_at() <= now {
             s.commands[index].pop_front()
         } else {
             .None
         }
+        if command.is_some() { let _ = fleet.queued.fetch_sub(1, .Release) }
+        if command is .Some(.RequestMembers(query)) { for w in mut s.waits { if w.nonce == query.nonce { w.is_sent = true } } }
+        command
     }
-    if command.is_some() { let _ = fleet.queued.fetch_sub(1, .Release) }
-    command
 }
+
+/// Puts an event in the mailbox of its place. Returns whether that is getting full, so that the shard should pause.
+priv fn post(fleet: Fleet, place: u64, message: [u8], now: u64) -> bool {
+    let pushed = fleet.mail.with { mut m =>
+        let pushed = push_mail(mut m, place, message, now)
+        fleet.mail_bytes.store(m.total, .Release)
+        pushed
+    }
+    if pushed.is_due { let _ = fleet.due.send(place) }
+    pushed.is_crowded
+}
+
+/// Whether there's no room for more events, even without those of guilds that won't catch up.
+priv fn is_overloaded(fleet: Fleet, shard: u64, now: u64) -> bool needs { std.Log } {
+    let limit = if fleet.waiting.load(.Acquire) > 0 { MAX_MAIL_BYTES_IN_NEED } else { MAX_MAIL_BYTES }
+    if fleet.mail_bytes.load(.Acquire) <= limit { return false }
+    let (dropped, total) = fleet.mail.with { mut m =>
+        let dropped = drop_hopeless(mut m, now)
+        fleet.mail_bytes.store(m.total, .Release)
+        (dropped, m.total)
+    }
+    for d in dropped { log(.Warn, shard, "dropped ${d.events} events of guild ${d.place}, whose handler is too far behind") }
+    total > limit
+}
+
+/// What a shard holds back takes memory like all mail.
+priv fn count_held(fleet: Fleet, fewer: u64, more: u64) {
+    fleet.mail.with { mut m =>
+        m.total = m.total + more - fewer
+        fleet.mail_bytes.store(m.total, .Release)
+    }
+}
+
+/// Waits for the next mailbox that's due. `.None` when all is done, or the caller's scope cancelled.
+priv fn next_mail(fleet: Fleet) -> Option<Batch> {
+    let .Ok(place) = (try fleet.due.recv()) else { return .None }
+    .Some(fleet.mail.with { mut m => take_mail(mut m, place) })
+}
+
+/// Takes a batch from its worker, handled or in part.
+priv fn return_mail(fleet: Fleet, move batch: Batch) {
+    let place = batch.place
+    let after = fleet.mail.with { mut m =>
+        let after = give_back(mut m, std.mem.take(mut batch))
+        fleet.mail_bytes.store(m.total, .Release)
+        after
+    }
+    match after {
+        .Due => { let _ = fleet.due.send(place) },
+        // A shard may be waiting for just this.
+        .Empty => if place >= SHARD_PLACES { wake(fleet, place - SHARD_PLACES) },
+        .AllDone => fleet.due.close(),
+    }
+}
+
+priv fn end_events(fleet: Fleet) {
+    let is_done = fleet.mail.with { mut m => end_mail(mut m) }
+    if is_done { fleet.due.close() }
+}
+
+/// Where an event goes that belongs to no guild or channel: this and the shard's index. No ID is this large.
+priv const SHARD_PLACES: u64 = 1 << 63

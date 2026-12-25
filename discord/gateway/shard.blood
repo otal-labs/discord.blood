@@ -1,13 +1,13 @@
 namespace discord.gateway
 
-/// The first wait for a worker with a full queue. It doubles from there: a busy worker makes room at once, and a stuck
-/// one may take minutes.
+/// The first wait for workers that are behind. It doubles from there.
 priv const FIRST_STALL_NS: u64 = 100_000
 priv const LONGEST_STALL_NS: u64 = 10_000_000
+/// How long a shard waits for a crowded mailbox to empty. A handler that's fast makes room within a fraction of it, and
+/// for one that's stuck, the shard doesn't wait again.
+priv const LONGEST_PAUSE_NS: u64 = 20_000_000
 priv const CONNECT_TIMEOUT_MS: u64 = 10_000
 priv const SOCKET: std.sys.Token = std.sys.Token { raw: 1 }
-/// A batch that grew past this gives its memory back instead of keeping it for the next.
-priv const KEEP_BATCH_BYTES: u64 = 1_048_576
 
 /// What a shard holds besides its session.
 priv struct Shard {
@@ -19,27 +19,31 @@ priv struct Shard {
     inflater: Inflater = Inflater.new(),
     /// The message being read, if it came compressed.
     plain: Vec<u8> = [],
-    /// By worker: the events it hasn't been handed yet.
-    batches: Vec<Batch>,
+    /// `Ready` is out and not handled. What came after it waits here, or a cache would hear of a new guild first and then
+    /// that it isn't among the bot's guilds.
+    is_held: bool = false,
+    held: Batch = Batch {},
+    /// The place of each event in `held`, and whether it's a `Ready` itself.
+    held_places: Vec<(u64, bool)> = [],
     stall_ns: u64 = FIRST_STALL_NS,
 }
 
 /// Runs one shard until it's stopped or refused.
-priv fn shard_loop(fleet: Fleet, index: u64) needs { discord.ws.Host, std.Log } {
+priv fn shard_loop(fleet: Fleet, index: u64) needs { discord.ws.Host, std.tasks.Tasks, std.Log } {
     let .Some(poll) = fleet.pollers.with { mut p => std.mem.take(mut p[index]) } else { return }
-    let shard = Shard { index, id: fleet.config.first_shard + index, poll, batches: [Batch {} for _ in 0..fleet.lanes.len()] }
+    let shard = Shard { index, id: fleet.config.first_shard + index, poll }
     let session = open_session(fleet, index)
     loop {
         let now = now_ms()
         let stopping = fleet.stopping.load(.Acquire)
-        if stopping != RUNNING { session.stop(stopping == STOP_AND_KEEP) }
+        if stopping != RUNNING || std.tasks.scope_cancelled() { session.stop(stopping == STOP_AND_KEEP) }
         match session.step(now) {
             .Connect { url } => connect(fleet, mut shard, mut session, url),
             .Send { text } => send_text(mut shard, mut session, text),
             .Close { code } => match std.mem.take(mut shard.socket) {
                 .Some(socket) => {
                     let _ = try std.sys.Poll.deregister(mut shard.poll, socket.raw_fd())
-                    socket.close(code)
+                    say_goodbye(move socket, code)
                 },
                 .None => (),
             },
@@ -53,8 +57,9 @@ priv fn shard_loop(fleet: Fleet, index: u64) needs { discord.ws.Host, std.Log } 
                     }
                     continue
                 }
-                if !hand_over(fleet, mut shard) {
-                    // While events wait for their worker nothing is read, the answers to heartbeats included.
+                if shard.is_held && !is_mail_at(fleet, SHARD_PLACES + index) { release(fleet, mut shard) }
+                if is_overloaded(fleet, shard.id, now) {
+                    // While nothing is read, no answer to a heartbeat is either.
                     session.not_reading()
                     std.sys.Clock.sleep(std.time.nanos(shard.stall_ns))
                     shard.stall_ns = std.num.min(shard.stall_ns * 2, LONGEST_STALL_NS)
@@ -77,8 +82,10 @@ priv fn shard_loop(fleet: Fleet, index: u64) needs { discord.ws.Host, std.Log } 
             },
         }
     }
-    // Its worker still has room to make, or is done for good.
-    while !hand_over(fleet, mut shard) { std.sys.Clock.sleep(std.time.nanos(LONGEST_STALL_NS)) }
+    // Nobody handles what a cancelled bot still holds.
+    while !shard.held_places.is_empty() && !std.tasks.scope_cancelled() {
+        if is_mail_at(fleet, SHARD_PLACES + index) { std.sys.Clock.sleep(std.time.nanos(LONGEST_STALL_NS)) } else { release(fleet, mut shard) }
+    }
     let Shard { poll, socket, .. } = move shard
     match move socket {
         .Some(old) => old.abort(),
@@ -157,7 +164,8 @@ priv fn read_messages(fleet: Fleet, mut shard: Shard, mut session: Session, mut 
                 let .Some(env) = session.receive(text, now) else { continue }
                 if somebody_waits { answer_members(fleet, env, text) }
                 if !fleet.config.events.contains(env.kind) { continue }
-                shard.batches[lane_of(fleet, shard.index, env)].push(text)
+                let place = if env.place() is .Some(id) { id % SHARD_PLACES } else { SHARD_PLACES + shard.index }
+                deliver(fleet, mut shard, place, env.kind == .Ready, text, now)
             },
             .Closed { code, reason } => {
                 log(.Info, shard.id, "was disconnected by Discord: ${code ?? 0} ${std.text.from_utf8_lossy(socket.view(reason))}")
@@ -169,47 +177,66 @@ priv fn read_messages(fleet: Fleet, mut shard: Shard, mut session: Session, mut 
     }
 }
 
-/// Gives each worker its events. False if one of them is too far behind to take them.
-priv fn hand_over(fleet: Fleet, mut shard: Shard) -> bool {
-    let is_done = true
-    for lane in 0..shard.batches.len() {
-        if shard.batches[lane].ends.is_empty() { continue }
-        let next = fleet.spare.try_recv().ok() ?? Batch {}
-        match fleet.lanes[lane].try_send(std.mem.replace(mut shard.batches[lane], move next)) {
-            .Ok(_) => (),
-            .Err(.Full { item }) => {
-                recycle_batch(fleet, std.mem.replace(mut shard.batches[lane], move item))
-                is_done = false
-            },
-            // Only closed when `run` is over.
-            .Err(.Closed { .. }) => (),
-        }
+/// Hands an event on, or holds it until the `Ready` before it is handled.
+priv fn deliver(fleet: Fleet, mut shard: Shard, place: u64, is_ready: bool, text: [u8], now: u64) needs { std.sys.Clock } {
+    if shard.is_held {
+        shard.held.push(text)
+        shard.held_places.push((place, is_ready))
+        count_held(fleet, 0, text.len())
+        return
     }
-    is_done
+    shard.is_held = is_ready
+    if post(fleet, place, text, now) { pause(fleet, place) }
 }
 
-priv fn recycle_batch(fleet: Fleet, move batch: Batch) {
-    if batch.text.cap() > KEEP_BATCH_BYTES { return }
-    batch.text.clear()
-    batch.ends.clear()
-    let _ = fleet.spare.try_send(move batch)
+/// Hands on what was held, up to the next `Ready` if there is one.
+priv fn release(fleet: Fleet, mut shard: Shard) needs { std.sys.Clock } {
+    let now = now_ms()
+    shard.is_held = false
+    let held = std.mem.take(mut shard.held)
+    let places = std.mem.take(mut shard.held_places)
+    count_held(fleet, held.text.len(), 0)
+    for i in 0..places.len() { deliver(fleet, mut shard, places[i].0, places[i].1, message_of(held, i), now) }
 }
 
-/// Events of one guild share a worker, which keeps them in order. Outside of guilds a channel does the same.
-priv fn lane_of(fleet: Fleet, index: u64, env: Envelope) -> u64 {
-    if fleet.lanes.len() == 1 { return 0 }
-    let id = env.place() ?? index
-    // The low bits of an ID are a counter that's mostly 0.
-    (id ^ (id >> 22)) % fleet.lanes.len()
+/// Gives the handler of a crowded mailbox a moment to catch up.
+priv fn pause(fleet: Fleet, place: u64) needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + LONGEST_PAUSE_NS
+    let wait_ns = FIRST_STALL_NS
+    while (fleet.mail.with { mut m => is_crowded(m, place) }) {
+        if std.sys.Clock.now() >= until { return fleet.mail.with { mut m => mark_slow(mut m, place) } }
+        std.sys.Clock.sleep(std.time.nanos(wait_ns))
+        wait_ns = std.num.min(wait_ns * 2, 1_000_000)
+    }
 }
 
-priv fn connect(fleet: Fleet, mut shard: Shard, mut session: Session, url: str) needs { discord.ws.Host, std.Log } {
+priv fn is_mail_at(fleet: Fleet, place: u64) -> bool { fleet.mail.with { mut m => m.boxes.contains(place) } }
+
+/// In a `defer`, which a cancelled scope doesn't cut short: Discord should still hear the code.
+priv fn say_goodbye(move socket: discord.ws.Socket, code: u16) needs { discord.ws.Io } { defer socket.close(code) }
+
+/// Dials in a task of its own, so that a stop or a cancelled scope can end it at once.
+priv fn connect(fleet: Fleet, mut shard: Shard, mut session: Session, url: str) needs { discord.ws.Host, std.tasks.Tasks, std.Log } {
     let options = discord.ws.Dial {
         allow_insecure: fleet.config.allow_insecure,
         max_message: MAX_MESSAGE_BYTES,
         timeout_ms: CONNECT_TIMEOUT_MS,
     }
-    let dialed = try discord.ws.Socket.dial(url, options)
+    let is_done: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let index = shard.index
+    let dialed = scope {
+        let dial = std.tasks.scope_token()
+        let dialing = fork {
+            let dialed = try discord.ws.Socket.dial(url, options)
+            is_done.store(1, .Release)
+            wake(fleet, index)
+            dialed
+        }
+        while is_done.load(.Acquire) == 0 && !std.tasks.scope_cancelled() {
+            if fleet.stopping.load(.Acquire) != RUNNING { dial.cancel() } else { rest(mut shard, std.u64.MAX) }
+        }
+        dialing.join_ok()
+    }
     match move dialed {
         .Ok(socket) => {
             let watched = try std.sys.Poll.register(mut shard.poll, socket.raw_fd(), SOCKET, std.sys.Interest.of(.Readable))
@@ -219,7 +246,7 @@ priv fn connect(fleet: Fleet, mut shard: Shard, mut session: Session, url: str) 
             if watched.is_ok() { session.opened(now_ms()) } else { lose(mut shard, mut session, .None) }
         },
         .Err(e) => {
-            log(.Warn, shard.id, "couldn't connect: $e")
+            if fleet.stopping.load(.Acquire) == RUNNING && !std.tasks.scope_cancelled() { log(.Warn, shard.id, "couldn't connect: $e") }
             session.closed(.None, now_ms())
         },
     }
