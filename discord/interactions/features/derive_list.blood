@@ -65,18 +65,18 @@ priv fn check_functions(one: Listed, way: Way, variants: Vec<std.meta.Variant>) 
     for name in one.names {
         if way == .Events && name == "interaction_create" { fail refuse("", "`${one.path}.$name`: commands, buttons and forms are features of their own") }
         if !known.contains(name) {
-            let hint = if way == .Events { "there is no such event in `discord.Event`" } else { "${words_for(way)} has ${std.text.join(["`$one`" for one in known], " and ")}" }
+            let hint = if way == .Events { "there is no such event in `discord.Event`. If it only helps the others, make it `priv`" } else { "${words_for(way)} has ${std.text.join(["`$one`" for one in known], " and ")}" }
             fail refuse("", "nothing would call `${one.path}.$name`: $hint")
         }
     }
     let is_launched = std.meta.attr_bool(one.attrs, "launch")?
-    if (way == .Reaction || way == .Events) && one.names.is_empty() { fail refuse("", "`${one.path}` has no functions in the list, so it would do nothing") }
-    if way != .Reaction && way != .Events && !is_launched && !one.names.contains("run") { fail refuse("", "`${one.path}.run` is missing in the list") }
+    if (way == .Reaction || way == .Events) && one.names.is_empty() { fail refuse("", "`${one.path}` would do nothing, because the list has no function of it") }
+    if way != .Reaction && way != .Events && !is_launched && !one.names.contains("run") { fail refuse("", "`${one.path}` needs the function `${one.path}.run`, and the list has none") }
     if way == .Trigger && one.names.contains("matches") == std.meta.has_attr(one.attrs, "text")? {
-        fail refuse("", "`${one.path}` needs either `text` or the function `${one.path}.matches` in the list")
+        fail refuse("", "`${one.path}` needs either `text` or the function `${one.path}.matches`, and not both")
     }
     for f in one.fields {
-        if way == .Command && std.meta.attr_bool(f.attrs, "autocomplete")? && !one.names.contains("suggest") { fail refuse("", "`${one.path}.suggest` is missing in the list, and `${f.name}` has `autocomplete`") }
+        if way == .Command && std.meta.attr_bool(f.attrs, "autocomplete")? && !one.names.contains("suggest") { fail refuse("", "`${f.name}` has `autocomplete`, so `${one.path}` needs the function `${one.path}.suggest`, and the list has none") }
     }
 }
 

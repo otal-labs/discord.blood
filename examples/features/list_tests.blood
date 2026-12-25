@@ -1,0 +1,91 @@
+namespace discord_list
+
+const MAIN: str = "namespace acme\npub fn main() { discord.run_features(Features_for_bot)? }\n"
+const DERIVE: str = "@derive(discord.Feature)\n"
+
+priv fn file(path: str, text: str) -> Source { Source { path: path.clone(), text: text.clone() } }
+
+/// The names in the list of a bot in this folder that has these files too, or what's wrong with them.
+priv fn names_with(files: Vec<Source>) -> Vec<str> {
+    let sources: Vec<Source> = [file("main.blood", MAIN)]
+    for one in files { sources.push(file(one.path, one.text)) }
+    let found = find(sources)
+    if found.problems.is_empty() { found.lists[0].names.clone() } else { found.problems }
+}
+
+test "features are found in every folder and namespace, with functions from other files" {
+    let ban = file("mod/ban.blood", "namespace acme.mod\n${DERIVE}@discord.Feature(permissions: \"BAN_MEMBERS\")\npub struct Ban { who: discord.User }\n")
+    let work = file("mod/deep/work.blood", "namespace acme.mod\npub fn Ban.run(ban: Ban, ctx: discord.Context) {}\nfn Ban.helper(ban: Ban) {}\n")
+    // The same name in another namespace, and two namespaces in one file.
+    let fun = file("fun.blood", "namespace acme.fun\n@derive(std.Eq, discord.Feature)\nstruct Ban {}\nfn Ban.run() {}\nnamespace acme.jobs\n${DERIVE}struct Daily {}\nfn Daily.run() {}\n")
+    let full = file("full.blood", "namespace acme\n${DERIVE}struct acme.full.Roll {}\nfn acme.full.Roll.run() {}\nfn Other.run() {}\n")
+    let wanted = ["acme.full.Roll", "acme.full.Roll.run", "acme.fun.Ban", "acme.fun.Ban.run", "acme.jobs.Daily", "acme.jobs.Daily.run", "acme.mod.Ban", "acme.mod.Ban.run"]
+    assert names_with([file(ban.path, ban.text), file(work.path, work.text), file(fun.path, fun.text), file(full.path, full.text)]) == wanted
+    // The order in which the files come doesn't matter.
+    assert names_with([full, fun, work, ban]) == wanted
+}
+
+test "what only looks like a feature isn't one" {
+    let fake = "@derive(discord.Feature) struct Fake {} fn Fake.run() {}"
+    let real = "${DERIVE}struct Real {}\nfn Real.run() {}\n"
+    for (what, text) in [
+        ("a comment", "// $fake\n/// $fake\n"),
+        ("a string", "const A: str = \"\\\" $fake\"\n"),
+        ("a raw string", "const A: str = r#\"a\" $fake\"#\n"),
+        ("a block string", "const A: str = \"\"\"\n\" $fake\n\"\"\"\n"),
+        ("a string in a string", "const A: str = \"$${b(\"} $fake\")} $fake\"\n"),
+        ("a quote as a character", "const A: u8 = '\"'\nconst B: str = \"$fake\"\n"),
+        ("another derive", "@derive(discord.Commands)\nstruct Fake {}\nfn Fake.run() {}\n@derive(acme.discord.Feature)\nstruct Fake2 {}\n"),
+        ("a derive on something else", "${DERIVE}enum Fake { A }\nstruct Fake3 {}\n"),
+        ("something inside of a test", "test \"x\" { $fake }\n"),
+    ] { std.test.assert_eq(what, names_with([file("a.blood", "namespace acme\n$text$real")]), ["acme.Real", "acme.Real.run"]) }
+    // The bot can't use what only its tests have.
+    assert names_with([file("a.blood", "namespace acme\n$real"), file("a_tests.blood", "namespace acme\n$fake\n")]) == ["acme.Real", "acme.Real.run"]
+}
+
+test "a priv feature is refused, and so is a function it needs" {
+    let problems = names_with([file("a.blood", "namespace acme\n${DERIVE}priv struct Roll {}\n\npriv fn Roll.run() {}\npriv fn Roll.helper() {}\n")])
+    assert problems.len() == 2 && problems[0].starts_with("a.blood:3: ") && problems[1].starts_with("a.blood:5: ")
+}
+
+test "a misspelled event is listed for the compiler to refuse, and a priv helper isn't" {
+    let events = "namespace acme\n${DERIVE}@discord.Feature(kind: .Events)\nstruct Log {}\nfn Log.guild_member_ad() {}\npriv fn Log.helper() {}\n"
+    assert names_with([file("a.blood", events)]) == ["acme.Log", "acme.Log.guild_member_ad"]
+}
+
+test "each bot has the features of its own folder and package" {
+    let feature = "${DERIVE}struct Roll {}\nfn Roll.run() {}\n"
+    let found = find([
+        file("one/main.blood", MAIN.replace("acme", "one")),
+        file("one/roll.blood", "namespace one\n$feature"),
+        // It names the bot's list too, further down.
+        file("one/more/again.blood", MAIN.replace("acme", "one")),
+        file("one/vendor/package.blood", "Package { name: \"vendor\" }"),
+        file("one/vendor/roll.blood", "namespace vendor\n$feature"),
+        file("one/admin/main.blood", MAIN.replace("acme", "admin")),
+        file("one/admin/roll.blood", "namespace admin\n$feature"),
+        file("shared/roll.blood", "namespace shared\n$feature"),
+    ])
+    assert found.problems.is_empty()
+    let lists = ["${list.path}: ${std.text.join(list.names, " ")}" for list in found.lists]
+    assert lists == ["one/features.blood: one.Roll one.Roll.run", "one/admin/features.blood: admin.Roll admin.Roll.run"]
+    // Nobody lists these two, and the author hears of it.
+    assert found.notes.len() == 2
+}
+
+test "a list that is out of date says what is new and what is gone" {
+    let roll = file("a.blood", "namespace acme\n${DERIVE}struct Roll {}\nfn Roll.run() {}\n")
+    let wave = file("b.blood", "namespace acme\n${DERIVE}struct Wave {}\nfn Wave.run() {}\n")
+    let old = find([file("main.blood", MAIN), roll])
+    let new = find([file("main.blood", MAIN), wave, file("features.blood", old.lists[0].text)])
+    assert new.problems.is_empty() && compare(new.lists[0], new.lists[0].text).is_empty()
+    assert compare(new.lists[0], old.lists[0].text) == ["features.blood lacks `acme.Wave`.", "features.blood has `acme.Roll`, which is gone."]
+    assert compare(new.lists[0], "").len() == 1 && compare(new.lists[0], "${new.lists[0].text}\n").len() == 1
+}
+
+test "nothing is written over a file of the author's, without a bot or without features" {
+    let feature = "namespace acme\n${DERIVE}struct Roll {}\nfn Roll.run() {}\n"
+    assert find([file("main.blood", MAIN), file("a.blood", feature), file("features.blood", "namespace acme\nstruct Mine {}\n")]).problems.len() == 1
+    assert find([file("a.blood", feature)]).problems.len() == 1
+    assert find([file("main.blood", MAIN)]).problems.len() == 1
+}

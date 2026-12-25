@@ -1,0 +1,7 @@
+namespace examples.features
+
+/// Shows what this bot can do
+@derive(discord.Feature)
+struct Help {}
+
+fn Help.run(help: Help, ctx: discord.Context) needs { discord.Bot, discord.Rest } fails { discord.Error } { ctx.show_help()? }

@@ -17,7 +17,7 @@ namespace discord
 /// ```
 ///
 /// `@discord.Feature(...)` on the struct says what it is, and nothing makes it a slash command. docs/features.md has
-/// them all. The bot lists its features once, for `discord.run_features`.
+/// them all. `blood run list.blood` lists the bot's features for `discord.run_features`.
 @deriver(
     discord.interactions.derive_feature,
     attrs: discord.interactions.FeatureAttrs,

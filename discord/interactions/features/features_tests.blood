@@ -111,6 +111,11 @@ fn Ban.run(ban: Ban, ctx: discord.Context) fails { discord.Error } {}
 struct Secret {}
 fn Secret.run(secret: Secret, ctx: discord.Context) fails { discord.Error } {}
 
+/// Shows what there is
+@derive(discord.Feature)
+struct Help {}
+fn Help.run(help: Help, ctx: discord.Context) needs { discord.Bot, discord.Rest } fails { discord.Error } { ctx.show_help()? }
+
 /// Is off
 @derive(discord.Feature)
 @discord.Feature(disabled: true)
@@ -136,13 +141,13 @@ fn say(text: str) needs { discord.Rest } fails { discord.Error } {
     Ban, Ban.run,
     Secret, Secret.run,
     Old, Old.run,
-    discord.Help, discord.Help.run,
+    Help, Help.run,
 ])
-trait Bot {}
-@derive(Bot)
-fn features(call: discord.Call) {}
+trait Features {}
+@derive(Features)
+fn bot(call: discord.Call) {}
 
-fn feed(move event: discord.Event) needs { discord.Bot, discord.Rest, std.Log } { discord.testing.feed(move event) { call => Bot_for_features(call) } }
+fn feed(move event: discord.Event) needs { discord.Bot, discord.Rest, std.Log } { discord.testing.feed(move event, Features_for_bot) }
 
 fn payloads() -> str needs { discord.RestStub } {
     std.text.join([if request.body is .Json(json) { json.clone() } else { "" } for request in discord.RestStub.requests()], "\n")
@@ -230,7 +235,7 @@ test "a reaction with another emoji is none of the feature's business" {
 
 test "one feature's trouble with an event doesn't keep it from the others, and the log channel hears of it once" {
     provide { discord.testing.Offline } {
-        for _ in 0..2 { discord.testing.feed(discord.testing.message("!ping"), .Some(discord.Snowflake.new(7))) { call => Bot_for_features(call) } }
+        for _ in 0..2 { discord.testing.feed(discord.testing.message("!ping"), Features_for_bot, .Some(discord.Snowflake.new(7))) }
         let replies = discord.testing.replies()
         assert replies.count({ text => text == "Pong!" }) == 2
         assert replies.count({ text => text.starts_with("**Watch** failed") && text.contains("made-up trouble") }) == 1
@@ -254,7 +259,7 @@ test "a feature that's switched off isn't registered, asks for nothing and says 
 
 test "a job runs when a test asks" {
     provide { discord.testing.Offline } {
-        discord.testing.run_job("Daily") { call => Bot_for_features(call) }?
+        discord.testing.run_job("Daily", Features_for_bot)?
         assert discord.testing.replies().len() == 1
     }
 }
@@ -272,7 +277,7 @@ test "help shows what the user may use here" {
 
 test "the bot asks for the events and intents of its features, and no more" {
     provide { discord.testing.Offline } {
-        let (events, intents) = discord.interactions.wishes(discord.interactions.learn(.None) { call => Bot_for_features(call) })
+        let (events, intents) = discord.interactions.wishes(discord.interactions.learn(.None, Features_for_bot))
         for kind in [discord.gateway.EventKind.MessageCreate, .MessageReactionAdd, .MessageReactionRemove, .GuildMemberAdd] { assert events.contains(kind) }
         for kind in [discord.gateway.EventKind.MessageUpdate, .TypingStart, .PresenceUpdate, .GuildCreate] { assert !events.contains(kind) }
         assert intents.contains(discord.gateway.Intents.MESSAGE_CONTENT) && intents.contains(discord.gateway.Intents.GUILD_MEMBERS)
@@ -287,7 +292,7 @@ fn blind(call: discord.Call) {}
 
 test "a list that can't see the features' attributes does nothing and says why" {
     provide { discord.testing.Offline } {
-        discord.testing.feed(discord.testing.command("roll")) { call => Blind_for_blind(call) }
+        discord.testing.feed(discord.testing.command("roll"), Blind_for_blind)
         assert discord.testing.replies().is_empty()
         assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("attr_owner: discord.Feature")
     }

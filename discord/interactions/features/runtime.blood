@@ -166,11 +166,3 @@ priv fn first_bytes(text: str, most: u64) -> [u8] from { text } {
     let bytes: [u8] = text
     bytes[0..std.num.min(bytes.len(), most)]
 }
-
-/// Whether a feature's function with this name would be called if the list had it.
-pub fn is_called(name: str) -> bool {
-    match name {
-        "run" | "suggest" | "matches" | "added" | "removed" | "unknown" => true,
-        _ => discord.gateway.EventKind.from_name(name.upper()) != .Unknown,
-    }
-}

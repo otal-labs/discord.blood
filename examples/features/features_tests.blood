@@ -1,23 +1,17 @@
 namespace examples.features
 
-test "every feature is in the list" {
-    provide { std.sys.Host } { assert discord.testing.unlisted_features("examples/features")? == [] }
-}
-
-fn feed(move event: discord.Event) needs { discord.Bot, discord.Rest, std.Log, std.sys.Clock } {
-    discord.testing.feed(move event) { call => Bot_for_features(call) }
-}
-
 test "a click counts on, whoever pressed the button before" {
     provide { discord.testing.Offline } {
-        feed(discord.testing.click(Count { to: 4 })?)
+        discord.testing.feed(discord.testing.click(Count { to: 4 })?, Features_for_bot)
         assert discord.testing.replies() == ["Clicked 4 times."]
     }
 }
 
 test "billing needs an email, a bug doesn't" {
     provide { discord.testing.Offline } {
-        for topic in ["billing", "bug"] { feed(discord.testing.modal("ContactForm", [("topic", topic.clone()), ("message", "It is broken")])?) }
+        for topic in ["billing", "bug"] {
+            discord.testing.feed(discord.testing.modal("ContactForm", [("topic", topic.clone()), ("message", "It is broken")])?, Features_for_bot)
+        }
         assert discord.testing.replies() == ["For billing we need your email.", "Thanks, we'll read it."]
     }
 }

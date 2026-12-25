@@ -1,0 +1,386 @@
+/// Writes `features.blood`, the list of everything a bot does. Keep this file in the bot's folder and run it there
+/// whenever a feature is new, renamed or gone:
+///
+///     blood run list.blood
+///
+/// A bot is a file that says `Features_for_bot`, as in `discord.run_features(Features_for_bot)`. Its list goes beside
+/// it and has every struct with `@derive(discord.Feature)` in that folder and below. Tests don't count.
+///
+/// `blood run list.blood -- --check` writes nothing and fails if a list is out of date.
+///
+/// It uses nothing of the library, so that it runs even while the bot doesn't compile, as after a feature was deleted.
+namespace discord_list
+
+priv const COMMAND: str = "blood run list.blood"
+
+pub struct Source { pub path: str, pub text: str }
+
+/// What a run finds: the lists as they should be, and what keeps it from writing them.
+@derive(std.Eq, std.Show)
+pub struct Found { pub lists: Vec<List>, pub problems: Vec<str>, pub notes: Vec<str> }
+
+@derive(std.Eq, std.Show)
+pub struct List { pub path: str, pub names: Vec<str>, pub features: u64, pub text: str }
+
+@derive(std.Eq, std.Show)
+pub struct OutOfDate {}
+
+@derive(std.Eq, std.Show)
+pub struct NothingWritten {}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, OutOfDate, NothingWritten } {
+    provide { std.sys.Host } {
+        let is_check = std.os.args().any { arg => arg == "--check" }
+        let found = find(read_sources()?)
+        for note in found.notes { std.sys.Stdio.eprintln("note: $note") }
+        if !found.problems.is_empty() {
+            for problem in found.problems { std.sys.Stdio.eprintln(problem) }
+            fail NothingWritten {}
+        }
+        let is_current = true
+        for list in found.lists {
+            let changes = changes_of(list)?
+            if changes.is_empty() { std.sys.Stdio.eprintln("${list.path} is up to date (${list.features} features)."); continue }
+            for change in changes { std.sys.Stdio.eprintln(change) }
+            if is_check { is_current = false; continue }
+            std.sys.write_text(list.path, list.text)?
+            std.sys.Stdio.eprintln("Wrote ${list.path} (${list.features} features).")
+        }
+        if !is_current {
+            std.sys.Stdio.eprintln("Run `$COMMAND` in the bot's folder.")
+            fail OutOfDate {}
+        }
+    }
+}
+
+/// What's wrong with the lists in this folder and below. The test that `features.blood` brings along asks this.
+pub fn out_of_date() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let found = find(read_sources()?)
+    let wrong = found.problems.clone()
+    for list in found.lists { wrong.append_move(changes_of(list)?) }
+    if !wrong.is_empty() { wrong.push("Run `$COMMAND` in the bot's folder.") }
+    wrong
+}
+
+priv fn read_sources() -> Vec<Source> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let sources: Vec<Source> = []
+    let folders: Vec<str> = ["."]
+    while folders.len() > 0 {
+        let folder = folders.pop() ?? "."
+        let entries = std.sys.Fs.list(folder) catch {
+            // Such as a database's files. The bot's code isn't in there, or it couldn't be compiled either.
+            std.sys.IoError { kind: .Denied, .. } => continue,
+            _ => ?
+        }
+        for entry in entries {
+            let path = if folder == "." { entry.name.clone() } else { "$folder/${entry.name}" }
+            if entry.kind == .Dir {
+                // Neither holds a bot's code, and both can be huge.
+                if !entry.name.starts_with(".") && entry.name != "node_modules" { folders.push(path) }
+            } else if entry.name.ends_with(".blood") { sources.push(Source { path, text: std.sys.Fs.read_text(path)? }) }
+        }
+    }
+    sources
+}
+
+/// What a list lacks or has too much. Empty if it's up to date.
+priv fn changes_of(list: List) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let old = if std.sys.Fs.exists(list.path)? { std.sys.Fs.read_text(list.path)? } else { "" }
+    compare(list, old)
+}
+
+pub fn compare(list: List, old: str) -> Vec<str> {
+    if old == list.text { return [] }
+    if old == "" { return ["${list.path} isn't there yet."] }
+    let had = listed_in(old)
+    let changes = ["${list.path} lacks `$name`." for name in without(list.names, had)]
+    for name in without(had, list.names) { changes.push("${list.path} has `$name`, which is gone.") }
+    if changes.is_empty() { changes.push("${list.path} isn't as this version writes it.") }
+    changes
+}
+
+/// The `names` that aren't in `others`. A feature stands for its functions too.
+priv fn without(names: Vec<str>, others: Vec<str>) -> Vec<str> {
+    let left: Vec<str> = []
+    for name in names {
+        if !others.contains(name) && !left.any({ one => name.starts_with("$one.") }) { left.push(name.clone()) }
+    }
+    left
+}
+
+/// The names in a list's `uses`.
+priv fn listed_in(text: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let is_inside = false
+    for token in tokens_of(text) {
+        if token.text == "uses" { is_inside = true; continue }
+        if token.text == "]" { is_inside = false }
+        if is_inside && token.is_word { names.push(token.text.clone()) }
+    }
+    names
+}
+
+priv struct Token { text: str, line: u64, is_word: bool }
+
+/// The words and signs of Blood code. Names keep their dots. Comments and strings are left out, whatever they say.
+priv fn tokens_of(text: str) -> Vec<Token> {
+    let tokens: Vec<Token> = []
+    let bytes: [u8] = text
+    let (i, line): (u64, u64) = (0, 1)
+    while i < bytes.len() {
+        let from = i
+        if bytes[i] == '/' && at(bytes, i + 1) == '/' {
+            while i < bytes.len() && bytes[i] != '\n' { i += 1 }
+        } else if literal_end(bytes, i) is .Some(end) {
+            i = end
+        } else if is_name(bytes[i]) {
+            while is_name(at(bytes, i)) || (at(bytes, i) == '.' && is_name(at(bytes, i + 1))) { i += 1 }
+            tokens.push(Token { text: text[from..i].clone(), line, is_word: true })
+        } else {
+            i += 1
+            if bytes[from] > ' ' && bytes[from] < 0x80 { tokens.push(Token { text: text[from..i].clone(), line, is_word: false }) }
+        }
+        for byte in bytes[from..std.num.min(i, bytes.len())] { if byte == '\n' { line += 1 } }
+    }
+    tokens
+}
+
+priv fn at(bytes: [u8], i: u64) -> u8 { if i < bytes.len() { bytes[i] } else { 0 } }
+
+priv fn is_name(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+/// Where the string or character ends that begins at `i`, if one does.
+priv fn literal_end(bytes: [u8], i: u64) -> Option<u64> {
+    let quote = i
+    if bytes[i] == 'r' {
+        while at(bytes, quote + 1) == '#' { quote += 1 }
+        if at(bytes, quote + 1) == '"' { return .Some(raw_end(bytes, quote + 2, quote - i)) }
+        return .None
+    }
+    if (bytes[i] == 'b' || bytes[i] == 'c') && at(bytes, i + 1) == '"' { return .Some(quoted_end(bytes, i + 2, '"')) }
+    match bytes[i] {
+        '"' => if at(bytes, i + 1) == '"' && at(bytes, i + 2) == '"' { .Some(block_end(bytes, i + 3)) } else { .Some(quoted_end(bytes, i + 1, '"')) },
+        '\'' => .Some(quoted_end(bytes, i + 1, '\'')),
+        _ => .None,
+    }
+}
+
+priv fn raw_end(bytes: [u8], from: u64, hashes: u64) -> u64 {
+    for i in from..bytes.len() {
+        if bytes[i] != '"' { continue }
+        let n: u64 = 0
+        while n < hashes && at(bytes, i + 1 + n) == '#' { n += 1 }
+        if n == hashes { return i + 1 + n }
+    }
+    bytes.len()
+}
+
+priv fn quoted_end(bytes: [u8], from: u64, quote: u8) -> u64 {
+    let i = from
+    while i < bytes.len() {
+        if bytes[i] == quote { return i + 1 }
+        i = after_piece(bytes, i, quote == '"')
+    }
+    bytes.len()
+}
+
+priv fn block_end(bytes: [u8], from: u64) -> u64 {
+    let i = from
+    while i < bytes.len() {
+        if bytes[i] == '"' && at(bytes, i + 1) == '"' && at(bytes, i + 2) == '"' { return i + 3 }
+        i = after_piece(bytes, i, true)
+    }
+    bytes.len()
+}
+
+/// Goes past one character, an escape, or a `${...}` with the strings inside of it.
+priv fn after_piece(bytes: [u8], i: u64, has_holes: bool) -> u64 {
+    if bytes[i] == '\\' || (has_holes && bytes[i] == '$' && at(bytes, i + 1) == '$') { return i + 2 }
+    if !has_holes || bytes[i] != '$' || at(bytes, i + 1) != '{' { return i + 1 }
+    let depth: u64 = 1
+    let at_hole = i + 2
+    while at_hole < bytes.len() && depth > 0 {
+        let is_inside_name = is_name(bytes[at_hole - 1])
+        if !is_inside_name || !is_name(bytes[at_hole]) {
+            if literal_end(bytes, at_hole) is .Some(end) { at_hole = end; continue }
+        }
+        if bytes[at_hole] == '{' { depth += 1 }
+        if bytes[at_hole] == '}' { depth -= 1 }
+        at_hole += 1
+    }
+    at_hole
+}
+
+/// What one file declares.
+priv struct Declared { features: Vec<Feature> = [], functions: Vec<Function> = [], bots: Vec<str> = [] }
+
+priv struct Feature { path: str, name: str, file: str, line: u64, is_priv: bool, takes_all: bool }
+
+/// `name` is without the feature's, such as "run", and `path` has both and the namespace.
+priv struct Function { name: str, path: str, file: str, line: u64, is_priv: bool }
+
+priv fn declared_in(source: Source) -> Declared {
+    let declared = Declared {}
+    let tokens = tokens_of(source.text)
+    let space = ""
+    let depth: u64 = 0
+    let (is_feature, takes_all, is_priv) = (false, false, false)
+    let i: u64 = 0
+    while i < tokens.len() {
+        let token = tokens[i]
+        i += 1
+        match token.text {
+            "(" | "[" | "{" => { depth += 1; continue },
+            ")" | "]" | "}" => { depth = depth.saturating_sub(1); continue },
+            "Features_for_bot" => if !declared.bots.contains(space) { declared.bots.push(space.clone()) },
+            _ => {},
+        }
+        if depth > 0 { continue }
+        let next = if i < tokens.len() { tokens[i].text.clone() } else { "" }
+        match token.text {
+            "namespace" => space = next,
+            "@" => {
+                let inside = argument_of(tokens, i + 1)
+                if next == "derive" && inside.contains("discord.Feature") { is_feature = true }
+                if next == "discord.Feature" && inside.any({ word => word == "reaction" || word == "Events" || word.ends_with(".Events") }) { takes_all = true }
+            },
+            "priv" => is_priv = true,
+            "struct" => {
+                if is_feature { declared.features.push(Feature { path: full_name(space, next), name: next, file: source.path.clone(), line: token.line, is_priv, takes_all }) }
+                is_feature = false
+                takes_all = false
+                is_priv = false
+            },
+            "fn" => {
+                let dot = next.rfind(".") ?? 0
+                if dot > 0 { declared.functions.push(Function { name: next[dot + 1..].clone(), path: full_name(space, next), file: source.path.clone(), line: token.line, is_priv }) }
+                is_feature = false
+                takes_all = false
+                is_priv = false
+            },
+            "enum" | "trait" | "impl" | "service" | "layer" | "const" | "test" | "alias" | "bundle" => { is_feature = false; takes_all = false; is_priv = false },
+            _ => {},
+        }
+    }
+    declared
+}
+
+/// The words between the brackets that open at `from`, if any do.
+priv fn argument_of(tokens: Vec<Token>, from: u64) -> Vec<str> {
+    let words: Vec<str> = []
+    if from >= tokens.len() || tokens[from].text != "(" { return words }
+    let depth: u64 = 0
+    for i in from..tokens.len() {
+        match tokens[i].text {
+            "(" => depth += 1,
+            ")" => { depth -= 1; if depth == 0 { return words } },
+            _ => if tokens[i].is_word { words.push(tokens[i].text.clone()) },
+        }
+    }
+    words
+}
+
+/// A name with dots stands for itself if it begins like its namespace, and else for something in there.
+priv fn full_name(space: str, name: str) -> str {
+    let root = space.split(".")[0].clone()
+    if space == "" || name.starts_with("$root.") { name.clone() } else { "$space.$name" }
+}
+
+priv fn folder_of(path: str) -> str { path[0..path.rfind("/") ?? 0].clone() }
+
+priv fn is_below(path: str, folder: str) -> bool { folder == "" || path.starts_with("$folder/") }
+
+/// The folder of the package that a file belongs to.
+priv fn package_of(path: str, packages: Vec<str>) -> str {
+    let best = ""
+    for folder in packages { if is_below(path, folder) && folder.len() > best.len() { best = folder.clone() } }
+    best
+}
+
+priv struct Bot { folder: str, space: str, package: str }
+
+/// `sources` are all the `.blood` files, with paths from one folder.
+pub fn find(sources: Vec<Source>) -> Found {
+    let packages = [folder_of(source.path) for source in sources if source.path == "package.blood" || source.path.ends_with("/package.blood")]
+    let features: Vec<Feature> = []
+    let functions: Vec<Function> = []
+    let bots: Vec<Bot> = []
+    for source in sources {
+        if source.path.ends_with("_tests.blood") { continue }
+        let declared = declared_in(source)
+        features.append_move(declared.features)
+        functions.append_move(declared.functions)
+        for space in declared.bots {
+            let bot = Bot { folder: folder_of(source.path), space: space.clone(), package: package_of(source.path, packages) }
+            // Several files of one bot may say it. The list goes to the one furthest up.
+            let is_known = false
+            for other in mut bots {
+                if other.space != bot.space || other.package != bot.package { continue }
+                is_known = true
+                if bot.folder.len() < other.folder.len() { other.folder = bot.folder.clone() }
+            }
+            if !is_known { bots.push(bot) }
+        }
+    }
+    let found = Found { lists: [], problems: [], notes: [] }
+    if bots.is_empty() { found.problems.push("No file here or below says `discord.run_features(Features_for_bot)`, so there is no bot to write a list for.") }
+    for i in 0..bots.len() { for j in 0..i {
+        if bots[i].folder == bots[j].folder { found.problems.push("`${bots[j].space}` and `${bots[i].space}` both use `Features_for_bot` in one folder. Give each bot its own.") }
+    } }
+    features.sort_by(|a: Feature, b: Feature| -> Ordering { a.path.cmp(b.path) })
+    let names_by_bot: Vec<Vec<str>> = [[] for _ in bots]
+    let counts: Vec<u64> = [0 for _ in bots]
+    for feature in features {
+        let place = Option<u64>.None
+        for i in 0..bots.len() {
+            let bot = bots[i]
+            if !is_below(feature.file, bot.folder) || package_of(feature.file, packages) != bot.package { continue }
+            let is_closer = match place { .Some(j) => bot.folder.len() > bots[j].folder.len(), .None => true }
+            if is_closer { place = .Some(i) }
+        }
+        let .Some(i) = place else {
+            found.notes.push("`${feature.path}` isn't in the folder of a bot or below, so no list has it.")
+            continue
+        }
+        if feature.is_priv { found.problems.push("${feature.file}:${feature.line}: the list can't name `${feature.path}` while it's `priv`.") }
+        names_by_bot[i].push(feature.path.clone())
+        counts[i] = counts[i] + 1
+        let own: Vec<str> = []
+        for function in functions {
+            if function.path != "${feature.path}.${function.name}" { continue }
+            let is_fixed = function.name == "run" || function.name == "suggest" || function.name == "matches"
+            // A misspelled event would otherwise never happen, without a word. The compiler knows them all.
+            if !is_fixed && !(feature.takes_all && !function.is_priv) { continue }
+            if function.is_priv { found.problems.push("${function.file}:${function.line}: the list can't name `${function.path}` while it's `priv`.") }
+            own.push(function.path.clone())
+        }
+        own.sort()
+        names_by_bot[i].append_move(own)
+    }
+    for i in 0..bots.len() {
+        let bot = bots[i]
+        let path = if bot.folder == "" { "features.blood" } else { "${bot.folder}/features.blood" }
+        for source in sources {
+            if source.path == path && !source.text.starts_with(HEADER) { found.problems.push("$path was written by hand. Rename it, because the list goes there.") }
+        }
+        if counts[i] == 0 { found.problems.push("There is no struct with `@derive(discord.Feature)` beside $path or below.") }
+        found.lists.push(List { path, features: counts[i], text: write_list(bot.space, names_by_bot[i]), names: names_by_bot[i].clone() })
+    }
+    found
+}
+
+priv const HEADER: str = "// Written by `blood run list.blood`. Don't edit it, run that again."
+
+/// One line for each feature: its functions begin with its own name.
+priv fn write_list(space: str, names: Vec<str>) -> str {
+    let text = "$HEADER\nnamespace $space\n\n@deriver(discord.features, attr_owner: discord.Feature, uses: ["
+    let feature = ""
+    for name in names {
+        if feature != "" && name.starts_with("$feature.") { text.push(" $name,"); continue }
+        feature = name.clone()
+        text.push("\n    $name,")
+    }
+    text.push("\n])\ntrait Features {}\n\n@derive(Features)\nfn bot(call: discord.Call) {}\n\n")
+    text.push("test \"features.blood is up to date. If not: $COMMAND\" { provide { std.sys.Host } { assert discord_list.out_of_date()? == [] } }\n")
+    text
+}

@@ -962,7 +962,7 @@ test "a bot of features registers its commands, asks for just its events, runs i
             let gateway = fork { play_features(listener) ?? "the gateway failed" }
             let ended: Result<(), discord.Error> = try {
                 provide { AlmostNine(std.sys.Clock.now()) } {
-                    provide { discord.Bot.Live, discord.Settings.Of(move settings), Client.FromSettings } { discord.run_features() { call => Acme_for_features(call) }? }
+                    provide { discord.Bot.Live, discord.Settings.Of(move settings), Client.FromSettings } { discord.run_features(Acme_for_features)? }
                 }
             }
             let intents = Intents.GUILD_MEMBERS.with(Intents.GUILD_MESSAGES).with(Intents.DIRECT_MESSAGES).with(Intents.MESSAGE_CONTENT)

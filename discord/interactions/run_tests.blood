@@ -329,7 +329,7 @@ test "with a cache, features get the events they want although the settings don'
         discord.Settings.Of(move config), discord.cache.Cache.Memory(discord.cache.Config {}),
     } {
         discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")
-        provide { Scripted(script, .None, 5) } { discord.run_features_with_cache() { call => Cached_for_features(call) }? }
+        provide { Scripted(script, .None, 5) } { discord.run_features_with_cache(Cached_for_features)? }
         assert discord.testing.replies() == ["joined 1", "1 guilds"]
     }
 }

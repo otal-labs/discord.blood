@@ -122,11 +122,13 @@ priv fn interaction(kind: discord.InteractionTypes, move data: discord.Interacti
 /// `log_channel` too, if there is one.
 ///
 /// ```blood
-/// discord.testing.feed(discord.testing.command("roll")) { call => Bot_for_features(call) }
+/// discord.testing.feed(discord.testing.command("roll"), Features_for_bot)
 /// ```
-pub fn feed(move event: discord.Event, log_channel: Option<discord.Snowflake> = .None, features: (discord.Call) -> Vec<discord.interactions.About> from { features })
-    needs { discord.Rest, std.Log } {
-    discord.interactions.dispatch(move event, discord.interactions.learn(log_channel, features), features)
+pub fn feed(move event: discord.Event, features: (discord.Call) -> Vec<discord.interactions.About> from { features }, log_channel: Option<discord.Snowflake> = .None)
+    needs { discord.Bot, discord.Rest, std.Log } {
+    let known = discord.interactions.learn(log_channel, features)
+    discord.Bot.know(discord.interactions.commands_of(known))
+    discord.interactions.dispatch(move event, known, features)
 }
 
 /// Runs a job now, by its struct's name.

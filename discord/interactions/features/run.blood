@@ -1,7 +1,7 @@
 namespace discord
 
-/// Runs a bot that is made of features, until SIGINT, SIGTERM or `gateway.Client.stop`. `features` is the list, as in
-/// `discord.run_features() { call => Bot_for_features(call) }`.
+/// Runs a bot that is made of features, until SIGINT, SIGTERM or `gateway.Client.stop`. `features` is the
+/// list that `list.blood` writes: `discord.run_features(Features_for_bot)`.
 ///
 /// It registers the commands and asks Discord for the events and intents that the features need, and for no more.
 /// Everything runs at the same time as in `discord.run`. A job has a thread of its own, and doesn't start again

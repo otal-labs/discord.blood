@@ -2,20 +2,18 @@
 /// buttons that Discord couldn't tell apart, a function that's missing.
 namespace discord
 
-/// Makes `trait Bot {}` the list of a bot's features, for `discord.run_features`. `uses` has each struct and its
-/// functions:
+/// Makes a trait the list of a bot's features. A bot gets that code from `list.blood`, which writes it into
+/// `features.blood`: docs/features.md says how. It looks like this, and gives the function `Features_for_bot`:
 ///
 /// ```blood
 /// @deriver(discord.features, attr_owner: discord.Feature, uses: [
-///     Roll, Roll.run,
-///     Welcome, Welcome.guild_member_add,
+///     acme.Roll, acme.Roll.run,
+///     acme.Welcome, acme.Welcome.guild_member_add,
 /// ])
-/// trait Bot {}
+/// trait Features {}
 ///
-/// @derive(Bot)
-/// fn features(call: discord.Call) {}
+/// @derive(Features)
+/// fn bot(call: discord.Call) {}
 /// ```
-///
-/// That writes the function `Bot_for_features`.
 @budget(max_steps: 40000000)
 pub fn features(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } { interactions.derive_list(s)? }

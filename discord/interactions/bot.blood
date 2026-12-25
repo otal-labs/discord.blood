@@ -14,6 +14,9 @@ pub shareable service Bot {
     fn hand_back(watch: u64, move event: Event)
     /// Ends a watch. Events it hasn't asked for go to the next one, or to the bot's handler.
     fn unwatch(watch: u64)
+    /// Keeps the bot's commands for `Context.show_help`.
+    fn know(_commands: Vec<CommandDefinition>) {}
+    fn commands() -> Vec<CommandDefinition> { [] }
 }
 
 /// Keeps it all in this process's memory.
@@ -23,6 +26,8 @@ pub layer Bot.Live: Bot, interactions.Queue needs { std.sys.Clock, std.Log } {
     // With a lock of its own, so that it never holds up an event.
     let cooldowns: std.sync.Mutex<interactions.Cooldowns> = interactions.new_cooldowns()
     defer interactions.drop_cooldowns(move cooldowns)
+    let known: std.sync.Mutex<Vec<CommandDefinition>> = interactions.no_commands()
+    defer interactions.drop_commands(move known)
 
     fn take_turn(key: str, every_ms: u64) -> Option<u64> {
         let now = std.sys.Clock.now() / 1_000_000
@@ -32,6 +37,8 @@ pub layer Bot.Live: Bot, interactions.Queue needs { std.sys.Clock, std.Log } {
     fn next_for(watch: u64, until_ns: u64) -> Option<Event> { interactions.next_for_watch(desk, watch, until_ns) }
     fn hand_back(watch: u64, move event: Event) { interactions.hand_back(desk, watch, move event) }
     fn unwatch(watch: u64) { interactions.remove_watch(desk, watch) }
+    fn know(commands: Vec<CommandDefinition>) { known.with { mut k => k = commands.clone() } }
+    fn commands() -> Vec<CommandDefinition> { known.with { mut k => k.clone() } }
 
     fn open(handlers: u64, room: u64) { interactions.open_places(desk, handlers, room) }
     fn push(move event: Event) -> bool { interactions.push_event(desk, move event) }

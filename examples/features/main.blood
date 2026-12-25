@@ -1,26 +1,8 @@
-/// A bot with a file for each thing it does. A new one is a new file and one line in the list below.
+/// A bot with a file for each thing it does. To add one, write its file and run `blood run list.blood` in this folder.
 namespace examples.features
-
-@deriver(discord.features, attr_owner: discord.Feature, uses: [
-    discord.Help, discord.Help.run,
-    Roll, Roll.run,
-    Quote, Quote.run,
-    Count, Count.run,
-    Counter, Counter.run,
-    Contact, Contact.run,
-    ContactForm, ContactForm.run,
-    Ping, Ping.run,
-    Subscribe, Subscribe.added, Subscribe.removed,
-    Welcome, Welcome.guild_member_add,
-    Morning, Morning.run,
-])
-trait Bot {}
-
-@derive(Bot)
-fn features(call: discord.Call) {}
 
 pub fn main() needs { std.sys.Env } fails { discord.Error } {
     provide { http.Client.Host, discord.Settings.Of(discord.Config.from_env()), discord.Live } {
-        discord.run_features() { call => Bot_for_features(call) }?
+        discord.run_features(Features_for_bot)?
     }
 }

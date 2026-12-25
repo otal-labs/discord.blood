@@ -8,8 +8,8 @@ pub fn conduct_features(features: (discord.Call) -> Vec<About> from { features }
     let known = learn(settings.log_channel, features)
     if known.trouble != "" { fail logged(.CannotRun { detail: known.trouble.clone() }) }
     let jobs = [one.clone() for one in known.features if one.cron != "" && !one.is_off]
-    let commands: Vec<discord.CommandDefinition> = []
-    for one in known.features { if one.command is .Some(definition) { if !one.is_off { commands.push(definition.clone()) } } }
+    let commands = commands_of(known)
+    discord.Bot.know(commands)
     let (events, intents) = wishes(known)
     Source.want(events, intents)
     let threads = prepare(Source.threads() + jobs.len(), move commands)?
