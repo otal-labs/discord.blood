@@ -51,6 +51,11 @@ priv fn new_sealer(base: [u8; 16]) -> FrameSealer fails { std.crypto.AeadError }
     FrameSealer { ratchet, key, count: 0 }
 }
 
+priv fn wipe_sealer(mut sealer: FrameSealer) {
+    sealer.key.wipe()
+    sealer.ratchet.secret.zeroize()
+}
+
 /// Appends the encrypted form of an Opus frame, which DAVE encrypts whole.
 priv fn seal_frame(mut sealer: FrameSealer, frame: [u8], mut out: std.bytes.Bytes) fails { std.crypto.AeadError } {
     sealer.count += 1
@@ -165,6 +170,12 @@ priv fn new_opener(base: [u8; 16], now: u64) -> FrameOpener fails { std.crypto.A
     }
 }
 
+priv fn wipe_opener(mut opener: FrameOpener) {
+    std.mem.volatile_zero(mut opener.base)
+    opener.ratchet.secret.zeroize()
+    for held in mut opener.keys { held.key.wipe() }
+}
+
 /// Appends the frame's media if this opener's keys authenticate it and it is not a repeat.
 priv fn open_frame(
     mut opener: FrameOpener, frame: [u8], layout: FrameLayout, now: u64, mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes,
@@ -186,9 +197,14 @@ priv fn open_frame(
         while ahead.generation < generation { let _ = next_key(mut ahead)? }
         let key = next_key(mut ahead)?
         // Forget the old keys only once the frame proves that its sender moved on.
-        if !open_with(key, frame, layout, mut scratch, mut out)? { return false }
+        if !open_with(key, frame, layout, mut scratch, mut out)? {
+            key.wipe()
+            ahead.secret.zeroize()
+            return false
+        }
         for old in mut opener.keys { old.expires_at = std.num.min(old.expires_at, now + KEY_GRACE_MS) }
         opener.keys.push(FrameKey { generation, key })
+        opener.ratchet.secret.zeroize()
         opener.ratchet = ahead
     } else {
         let i = opener.keys.find_index { held => held.generation == generation } ?? return false
