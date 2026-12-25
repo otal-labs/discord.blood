@@ -1,0 +1,258 @@
+namespace discord.voice
+
+// DAVE's media encryption: AES-128-GCM over one encoded frame, with keys that every group member
+// derives for every sender. https://daveprotocol.com/#encoded-frame-transforms
+
+priv const FRAME_MARKER: u16 = 0xfafa
+priv const FRAME_TAG: u64 = 8
+/// The tag, the footer's size and the marker: what every encrypted frame ends with, besides its nonce.
+priv const FRAME_FOOTER: u64 = FRAME_TAG + 3
+/// How long keys of an earlier epoch or generation still open frames that were on their way.
+priv const KEY_GRACE_MS: u64 = 10_000
+/// The most a client sends: 50 audio frames and two 60 fps video streams.
+priv const MAX_FRAMES_PER_SECOND: u64 = 170
+/// The frame Discord's servers send in place of a muted user's, which nobody can encrypt.
+pub const SILENCE: [u8; 3] = [0xf8, 0xff, 0xfe]
+
+/// One sender's chain of keys in one epoch. It only moves forward.
+priv struct Ratchet { secret: Vec<u8>, generation: u64 }
+
+priv fn new_ratchet(base: [u8; 16]) -> Ratchet { Ratchet { secret: base.to_vec(), generation: 0 } }
+
+/// The key of the ratchet's generation, after which the ratchet is one generation on.
+priv fn next_key(mut ratchet: Ratchet) -> std.crypto.AesGcmKey fails { std.crypto.AeadError } {
+    let (key, next) = mls.ratchet_step(ratchet.secret, ratchet.generation.to_u32())
+    ratchet.secret.zeroize()
+    ratchet.secret = next.to_vec()
+    ratchet.generation += 1
+    defer std.mem.volatile_zero(mut key)
+    defer std.mem.volatile_zero(mut next)
+    std.crypto.AesGcmKey.new(key)?
+}
+
+/// The full nonce is zero but for its last four bytes, which are little-endian.
+priv fn frame_nonce(count: u64) -> [u8; 12] {
+    let out: [u8; 12] = [0; 12]
+    std.bytes.store_u32_le_slice(mut out, 8, count.to_u32())
+    out
+}
+
+/// Encrypts this client's frames in one epoch.
+priv struct FrameSealer {
+    ratchet: Ratchet,
+    key: std.crypto.AesGcmKey,
+    /// Frames sealed. Its low 32 bits are the nonce; from bit 24 up it is the key's generation.
+    count: u64,
+}
+
+priv fn new_sealer(base: [u8; 16]) -> FrameSealer fails { std.crypto.AeadError } {
+    let ratchet = new_ratchet(base)
+    let key = next_key(mut ratchet)?
+    FrameSealer { ratchet, key, count: 0 }
+}
+
+/// Appends the encrypted form of an Opus frame, which DAVE encrypts whole.
+priv fn seal_frame(mut sealer: FrameSealer, frame: [u8], mut out: std.bytes.Bytes) fails { std.crypto.AeadError } {
+    sealer.count += 1
+    if sealer.count >> 24 == sealer.ratchet.generation {
+        sealer.key.wipe()
+        sealer.key = next_key(mut sealer.ratchet)?
+    }
+    let start = out.len()
+    sealer.key.seal(frame_nonce(sealer.count), "", frame, mut out)?
+    out.truncate(start + frame.len + FRAME_TAG)
+    let nonce = sealer.count & 0xffff_ffff
+    while nonce >= 0x80 {
+        out.push_byte((nonce & 0x7f).to_u8() | 0x80)
+        nonce = nonce >> 7
+    }
+    out.push_byte(nonce.to_u8())
+    out.push_byte((out.len() - start - frame.len + 3).to_u8())
+    out.push_u16_be(FRAME_MARKER)
+}
+
+/// Where the parts of an encrypted frame lie.
+priv struct FrameLayout {
+    /// The length of the media, before the footer.
+    body: u64,
+    nonce: u32,
+    /// The offset and length of each stretch the sender left in the clear, in order.
+    clear: Vec<(u64, u64)>,
+}
+
+priv fn read_uleb(data: [u8], mut at: u64) -> Option<u64> {
+    let value: u64 = 0
+    // Five bytes hold 35 bits, more than any nonce or offset here has.
+    for i in 0..5 {
+        if at >= data.len { return .None }
+        let byte = data[at].to_u64()
+        at += 1
+        value = value | ((byte & 0x7f) << (i * 7))
+        if byte < 0x80 { return .Some(value) }
+    }
+    .None
+}
+
+/// Reads a frame's footer, or returns `.None` if it isn't a DAVE frame
+/// (https://daveprotocol.com/#protocol-frame-check).
+priv fn read_layout(frame: [u8]) -> Option<FrameLayout> {
+    if frame.len < FRAME_FOOTER || std.bytes.load_u16_be(frame, frame.len - 2) != FRAME_MARKER { return .None }
+    let footer = frame[frame.len - 3].to_u64()
+    if footer < FRAME_FOOTER || footer > frame.len { return .None }
+    let body = frame.len - footer
+    let fields = frame[body + FRAME_TAG..frame.len - 3]
+    let at: u64 = 0
+    let nonce = read_uleb(fields, mut at)?
+    if nonce > 0xffff_ffff { return .None }
+    let clear: Vec<(u64, u64)> = []
+    let end: u64 = 0
+    while at < fields.len {
+        let offset = read_uleb(fields, mut at)?
+        let len = read_uleb(fields, mut at)?
+        if offset < end || offset + len > body { return .None }
+        end = offset + len
+        clear.push((offset, len))
+    }
+    .Some(FrameLayout { body, nonce: nonce.to_u32(), clear })
+}
+
+/// The frame numbers seen lately from one sender, so that none is accepted twice. It answers for 15
+/// of its 16 words: the oldest may already be reused for the newest frames.
+priv struct ReplayWindow { newest: u64, seen: [u64; 16] }
+
+priv fn is_fresh(window: ReplayWindow, count: u64) -> bool {
+    if count > window.newest { return true }
+    if window.newest - count >= 960 { return false }
+    window.seen[count / 64 % 16] & (1 << (count % 64)) == 0
+}
+
+priv fn mark_seen(mut window: ReplayWindow, count: u64) {
+    if count > window.newest {
+        // Clear the words the window moves over; all of them when it jumps past its own length.
+        let from = window.newest / 64 + 1
+        let to = count / 64
+        if to >= from { for word in from..=std.num.min(to, from + 15) { window.seen[word % 16] = 0 } }
+        window.newest = count
+    }
+    let word = count / 64 % 16
+    window.seen[word] = window.seen[word] | (1 << (count % 64))
+}
+
+priv struct FrameKey {
+    generation: u64,
+    key: std.crypto.AesGcmKey,
+    expires_at: u64 = std.u64.MAX,
+}
+
+/// Opens one sender's frames in one epoch.
+priv struct FrameOpener {
+    /// Names the epoch and sender: installing the same keys twice must not reopen the replay window.
+    base: [u8; 16],
+    ratchet: Ratchet,
+    /// Oldest first. The last is the newest generation seen and doesn't expire.
+    keys: Vec<FrameKey>,
+    window: ReplayWindow,
+    created_at: u64,
+    expires_at: u64 = std.u64.MAX,
+}
+
+priv fn new_opener(base: [u8; 16], now: u64) -> FrameOpener fails { std.crypto.AeadError } {
+    let ratchet = new_ratchet(base)
+    let key = next_key(mut ratchet)?
+    FrameOpener {
+        base, ratchet, keys: [FrameKey { generation: 0, key }],
+        window: ReplayWindow { newest: 0, seen: [0; 16] }, created_at: now,
+    }
+}
+
+/// Appends the frame's media if this opener's keys authenticate it and it is not a repeat.
+priv fn open_frame(
+    mut opener: FrameOpener, frame: [u8], layout: FrameLayout, now: u64, mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes,
+) -> bool fails { std.crypto.AeadError } {
+    while opener.keys.len() > 1 && opener.keys[0].expires_at <= now {
+        opener.keys[0].key.wipe()
+        let _ = opener.keys.remove(0) catch { std.NotFound {} => break }
+    }
+    let oldest = opener.keys[0].generation
+    let newest = opener.keys[opener.keys.len() - 1].generation
+    // The nonce holds only the generation's low byte: it means the first match from the oldest key on.
+    let generation = oldest + (((layout.nonce >> 24).to_u64() + 256 - (oldest & 0xff)) & 0xff)
+    let count = (generation << 24) | (layout.nonce & 0xff_ffff).to_u64()
+    if !is_fresh(opener.window, count) { return false }
+    if generation > newest {
+        // Nobody can have sent this many frames yet, so don't derive keys for it.
+        if generation > ((now - opener.created_at) / 1000 * MAX_FRAMES_PER_SECOND) >> 24 { return false }
+        let ahead = opener.ratchet.clone()
+        while ahead.generation < generation { let _ = next_key(mut ahead)? }
+        let key = next_key(mut ahead)?
+        // Forget the old keys only once the frame proves that its sender moved on.
+        if !open_with(key, frame, layout, mut scratch, mut out)? { return false }
+        for old in mut opener.keys { old.expires_at = std.num.min(old.expires_at, now + KEY_GRACE_MS) }
+        opener.keys.push(FrameKey { generation, key })
+        opener.ratchet = ahead
+    } else {
+        let i = opener.keys.find_index { held => held.generation == generation } ?? return false
+        if !open_with(opener.keys[i].key, frame, layout, mut scratch, mut out)? { return false }
+    }
+    mark_seen(mut opener.window, count)
+    true
+}
+
+/// Decrypts and authenticates one frame. The standard library's `open` wants a whole 16-byte tag
+/// and DAVE sends half of one. GCM's keystream is the same both ways, so sealing the ciphertext
+/// gives the plaintext, and sealing that gives the tag to compare with.
+priv fn open_with(
+    key: std.crypto.AesGcmKey, frame: [u8], layout: FrameLayout, mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes,
+) -> bool fails { std.crypto.AeadError } {
+    let clear: Vec<u8> = []
+    let sealed: Vec<u8> = []
+    let at: u64 = 0
+    for (offset, len) in layout.clear {
+        sealed.push_bytes(frame[at..offset])
+        clear.push_bytes(frame[offset..offset + len])
+        at = offset + len
+    }
+    if at > 0 { sealed.push_bytes(frame[at..layout.body]) }
+    let cipher = if at > 0 { sealed.view_of() } else { frame[0..layout.body] }
+    let nonce = frame_nonce(layout.nonce.to_u64())
+    let start = out.len()
+    scratch.clear()
+    key.seal(nonce, clear, cipher, mut scratch)?
+    scratch.truncate(cipher.len)
+    key.seal(nonce, clear, scratch, mut out)?
+    let tag = start + cipher.len
+    let is_authentic = std.crypto.ct_eq(out.view_of()[tag..tag + FRAME_TAG], frame[layout.body..layout.body + FRAME_TAG])
+    out.truncate(start)
+    if !is_authentic {
+        scratch.zeroize()
+        return false
+    }
+    let plain = scratch.view_of()
+    let used: u64 = 0
+    let from: u64 = 0
+    for (offset, len) in layout.clear {
+        out.push_bytes(plain[used..used + offset - from])
+        out.push_bytes(frame[offset..offset + len])
+        used += offset - from
+        from = offset + len
+    }
+    out.push_bytes(plain[used..plain.len])
+    true
+}
+
+/// Writes a secret as digits to compare aloud (https://daveprotocol.com/#displayable-codes):
+/// `groups` groups of five.
+priv fn displayable_code(secret: [u8], groups: u64) -> str requires secret.len >= groups * 5 {
+    let out = ""
+    for group in 0..groups {
+        let value: u64 = 0
+        for i in 0..5 { value = (value << 8) | secret[group * 5 + i].to_u64() }
+        let digits = value % 100_000
+        let place: u64 = 10_000
+        while place > 0 {
+            std.text.push_u64(mut out, digits / place % 10)
+            place = place / 10
+        }
+    }
+    out
+}

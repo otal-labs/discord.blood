@@ -1,0 +1,214 @@
+namespace discord.voice.mls
+
+// The vectors in testdata/rfc9420.json come from the MLS working group; rfc9420.mjs fetches them.
+
+@derive(std.Json) struct LengthVector { vlbytes_header: str, length: u64 }
+@derive(std.Json) struct SecretVector { secret: str, label: str, out: str }
+@derive(std.Json) struct TreeSecretVector { secret: str, label: str, generation: u32, length: u64, out: str }
+@derive(std.Json) struct ExpandVector { secret: str, label: str, context: str, length: u64, out: str }
+@derive(std.Json) struct RefVector { label: str, value: str, out: str }
+@derive(std.Json) struct SignVector { r#priv: str, r#pub: str, content: str, label: str, signature: str }
+@derive(std.Json) struct SealVector {
+    r#priv: str, r#pub: str, label: str, context: str, plaintext: str, kem_output: str, ciphertext: str,
+}
+@derive(std.Json) struct CryptoVectors {
+    derive_secret: SecretVector, derive_tree_secret: TreeSecretVector, expand_with_label: ExpandVector,
+    ref_hash: RefVector, sign_with_label: SignVector, encrypt_with_label: SealVector,
+}
+@derive(std.Json) struct ExporterVector { label: str, context: str, length: u64, secret: str }
+@derive(std.Json) struct EpochVector {
+    commit_secret: str, psk_secret: str, tree_hash: str, confirmed_transcript_hash: str, group_context: str,
+    joiner_secret: str, init_secret: str, epoch_authenticator: str, confirmation_key: str, membership_key: str,
+    external_secret: str, external_pub: str, exporter_secret: str, exporter: ExporterVector,
+}
+@derive(std.Json) struct ScheduleVector { group_id: str, initial_init_secret: str, epochs: Vec<EpochVector> }
+@derive(std.Json) struct TranscriptVector {
+    confirmation_key: str, authenticated_content: str, interim_transcript_hash_before: str,
+    confirmed_transcript_hash_after: str, interim_transcript_hash_after: str,
+}
+@derive(std.Json) struct TreeVector {
+    tree: str, group_id: str, tree_hashes: Vec<str>, resolutions: Vec<Vec<u64>>,
+}
+@derive(std.Json) struct NodeSecretVector { node: u64, path_secret: str }
+@derive(std.Json) struct LeafSecretVector { index: u32, encryption_priv: str, signature_priv: str, path_secrets: Vec<NodeSecretVector> }
+@derive(std.Json) struct PathVector {
+    sender: u32, update_path: str, path_secrets: Vec<Option<str>>, commit_secret: str, tree_hash_after: str,
+}
+@derive(std.Json) struct TreeKemVector {
+    group_id: str, epoch: u64, confirmed_transcript_hash: str, ratchet_tree: str,
+    leaves_private: Vec<LeafSecretVector>, update_paths: Vec<PathVector>,
+}
+@derive(std.Json) struct Vectors {
+    lengths: Vec<LengthVector>, crypto_basics: CryptoVectors, key_schedule: ScheduleVector,
+    transcript_hashes: TranscriptVector, tree_validation: Vec<TreeVector>, treekem: Vec<TreeKemVector>,
+}
+
+fn load() -> Vectors needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode(std.sys.Fs.read_text("discord/voice/testdata/rfc9420.json")?)?
+}
+
+fn bin(text: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(text)?
+    out
+}
+
+fn bin_32(text: str) -> [u8; 32] fails { std.Malformed } { to_32(bin(text)?) }
+
+test "MLS vector lengths match RFC 9420, and only the shortest form is read" {
+    provide { std.sys.Host } {
+        for vector in load()?.lengths {
+            let header = bin(vector.vlbytes_header)?
+            let at: u64 = 0
+            assert read_len(header, mut at)? == vector.length
+            let out = std.bytes.Bytes.new()
+            push_len(mut out, vector.length)
+            assert std.bytes.eq(out, header)
+        }
+    }
+    for bad in [b"\x40\x01".to_vec(), b"\x80\x00\x00\x40".to_vec(), b"\xc0".to_vec(), b"\x40".to_vec(), []] {
+        let at: u64 = 0
+        let read: Result<u64, Error> = try read_len(bad, mut at)
+        assert read.is_err()
+    }
+}
+
+test "labelled hashes, keys, signatures and HPKE match RFC 9420" {
+    provide { std.sys.Host } {
+        let vectors = load()?.crypto_basics
+        let secret = vectors.derive_secret
+        assert derive_secret(bin(secret.secret)?, secret.label) == bin_32(secret.out)?
+        let step = vectors.derive_tree_secret
+        let stepped = Vec.filled(step.length, 0u8)
+        derive_tree_secret(bin(step.secret)?, step.label, step.generation, mut stepped)
+        assert stepped == bin(step.out)?
+        let expand = vectors.expand_with_label
+        let expanded = Vec.filled(expand.length, 0u8)
+        expand_with_label(bin(expand.secret)?, expand.label, bin(expand.context)?, mut expanded)
+        assert expanded == bin(expand.out)?
+        let reference = vectors.ref_hash
+        assert ref_hash(reference.label, bin(reference.value)?) == bin_32(reference.out)?
+
+        let signed = vectors.sign_with_label
+        let signer = key_pair(bin_32(signed.r#priv)?)
+        assert std.bytes.eq(signer.public.bytes, bin(signed.r#pub)?)
+        verify_with_label(signer.public, signed.label, bin(signed.content)?, bin(signed.signature)?)?
+        let own = sign_with_label(signer, signed.label, bin(signed.content)?)
+        verify_with_label(signer.public, signed.label, bin(signed.content)?, own)?
+        let other: Result<(), Error> = try verify_with_label(signer.public, "Other", bin(signed.content)?, own)
+        assert other == .Err(.BadSignature)
+
+        let sealed = vectors.encrypt_with_label
+        let recipient = key_pair(bin_32(sealed.r#priv)?)
+        let context = bin(sealed.context)?
+        let theirs = Sealed { kem_output: bin(sealed.kem_output)?, ciphertext: bin(sealed.ciphertext)? }
+        assert std.bytes.eq(open_sealed(recipient, sealed.label, context, theirs)?, bin(sealed.plaintext)?)
+        let ours = seal_to(recipient.public, sealed.label, context, bin(sealed.plaintext)?)?
+        assert std.bytes.eq(open_sealed(recipient, sealed.label, context, ours)?, bin(sealed.plaintext)?)
+        ours.ciphertext[0] ^= 1
+        let changed: Result<std.bytes.Bytes, Error> = try open_sealed(recipient, sealed.label, context, ours)
+        assert changed is .Err(.BadTag)
+    }
+}
+
+test "the key schedule and exporter match RFC 9420 across epochs" {
+    provide { std.sys.Host } {
+        let vectors = load()?.key_schedule
+        let init = bin_32(vectors.initial_init_secret)?
+        for i in 0..vectors.epochs.len() {
+            let epoch = vectors.epochs[i]
+            let context = group_context(
+                bin(vectors.group_id)?, i, bin(epoch.tree_hash)?, bin(epoch.confirmed_transcript_hash)?, [0u8],
+            )
+            assert std.bytes.eq(context, bin(epoch.group_context)?)
+            let joiner = joiner_secret(init, bin_32(epoch.commit_secret)?, context)
+            assert joiner == bin_32(epoch.joiner_secret)?
+            let secrets = epoch_secrets(epoch_secret(member_secret(joiner, bin_32(epoch.psk_secret)?), context))
+            assert secrets.init == bin_32(epoch.init_secret)?
+            assert secrets.confirmation == bin_32(epoch.confirmation_key)?
+            assert secrets.membership == bin_32(epoch.membership_key)?
+            assert secrets.authenticator == bin_32(epoch.epoch_authenticator)?
+            assert secrets.exporter == bin_32(epoch.exporter_secret)?
+            let out = Vec.filled(epoch.exporter.length, 0u8)
+            export_secret(secrets.exporter, epoch.exporter.label, bin(epoch.exporter.context)?, mut out)
+            assert out == bin(epoch.exporter.secret)?
+            // The only vector for deriving a key pair, which path secrets depend on.
+            assert std.bytes.eq(derive_key_pair(bin_32(epoch.external_secret)?).public.bytes, bin(epoch.external_pub)?)
+            init = secrets.init
+        }
+    }
+}
+
+test "transcript hashes match RFC 9420" {
+    provide { std.sys.Host } {
+        let vector = load()?.transcript_hashes
+        let content = bin(vector.authenticated_content)?
+        // An AuthenticatedContent is an MLSMessage without its version, and here without a MAC.
+        let message = b"\x00\x01".to_vec()
+        message.push_bytes(content)
+        push_opaque_vec(mut message, "")
+        let at: u64 = 0
+        let read = read_message(message, mut at)?
+        let confirmed = confirmed_hash(bin(vector.interim_transcript_hash_before)?, read.raw[2..read.signature_end])
+        assert confirmed == bin_32(vector.confirmed_transcript_hash_after)?
+        check_mac(bin_32(vector.confirmation_key)?, confirmed, read.confirmation_tag)?
+        assert interim_hash(confirmed, read.confirmation_tag) == bin_32(vector.interim_transcript_hash_after)?
+    }
+}
+
+fn push_opaque_vec(mut out: Vec<u8>, bytes: [u8]) {
+    let encoded = std.bytes.Bytes.new()
+    push_opaque(mut encoded, bytes)
+    out.push_bytes(encoded)
+}
+
+test "ratchet trees with blanks and unmerged leaves hash, resolve and validate as RFC 9420 says" {
+    provide { std.sys.Host } {
+        for vector in load()?.tree_validation {
+            let at: u64 = 0
+            let encoded = bin(vector.tree)?
+            let tree = read_tree(encoded, mut at)?
+            for x in 0..tree.nodes.len() {
+                assert subtree_hash(tree, x, []) == bin_32(vector.tree_hashes[x])?
+                assert resolution(tree, x) == vector.resolutions[x]
+            }
+            check_tree(tree, bin(vector.group_id)?)?
+            let out = std.bytes.Bytes.new()
+            push_tree(mut out, tree)
+            assert std.bytes.eq(out, encoded)
+            // The leaves of a tree that someone committed to are bound to their group.
+            let moved: Result<(), Error> = try check_tree(tree, "another group")
+            assert moved == .Err(.BadSignature)
+        }
+    }
+}
+
+test "every member decrypts every update path to the same secret as RFC 9420" {
+    provide { std.sys.Host } {
+        for vector in load()?.treekem {
+            let at: u64 = 0
+            let tree = read_tree(bin(vector.ratchet_tree)?, mut at)?
+            for member in vector.leaves_private {
+                let keys: Vec<NodeKey> = [NodeKey { node: member.index.to_u64() * 2, pair: key_pair(bin_32(member.encryption_priv)?) }]
+                for held in member.path_secrets {
+                    keys.push(NodeKey { node: held.node, pair: path_key(bin_32(held.path_secret)?) })
+                }
+                let group = Group {
+                    id: bin(vector.group_id)?, epoch: vector.epoch - 1, tree: Tree { nodes: tree.nodes.clone() },
+                    extensions: [0], external: Point { bytes: [0; 65] }, confirmed: bin(vector.confirmed_transcript_hash)?,
+                    interim: [], own: member.index, keys: [], secrets: epoch_secrets([0; 32]),
+                }
+                for update in vector.update_paths {
+                    if update.sender == member.index { continue }
+                    let i: u64 = 0
+                    let path = read_path(bin(update.update_path)?, mut i)?
+                    let after = Tree { nodes: tree.nodes.clone() }
+                    let learned = keys.clone()
+                    let commit_secret = apply_path(group, mut after, mut learned, [], update.sender, path)?
+                    assert commit_secret == bin_32(update.commit_secret)?
+                    assert tree_hash(after) == bin_32(update.tree_hash_after)?
+                }
+            }
+        }
+    }
+}

@@ -6,6 +6,8 @@ test "shards with the same key identify 5 seconds apart, and the others at once"
     assert slots[0] == 10 && slots[1] == 10
     assert slots[2] >= 5010 && slots[3] == slots[2]
     assert slots[4] >= slots[2] + 5000 && slots[5] == slots[4]
+    // Shards that connect when told to find their slot free, so they go in order.
+    assert [l.start_delay(shard) for shard in 0..6] == [slot - 10 for slot in slots]
 }
 
 test "a bot out of new sessions waits for the reset, which brings a full day's worth" {
@@ -16,4 +18,16 @@ test "a bot out of new sessions waits for the reset, which brings a full day's w
     let second = l.reserve(0, 61_000)
     assert second < 70_000
     assert l.reserve(0, 70_000) == 60_000 + 86_400_000
+}
+
+test "nonsense in Get Gateway Bot's answer gives a config that still works" {
+    let config = Config { token: "made-up-token", intents: Intents.none() }.with_info(discord.GatewayBot {
+        url: "wss://gateway.example.com",
+        shards: -3,
+        session_start_limit: discord.GatewayBotSessionStartLimit { max_concurrency: 0, remaining: -1, reset_after: std.i64.MAX, total: 0 },
+    })
+    assert config.url == "wss://gateway.example.com" && config.shard_count == 1
+    let l = IdentifyLimit.new(config.limits, 0)
+    // No sessions left, so it has to wait for the reset, and that's a day at most.
+    assert l.reserve(0, 0) == 86_400_000
 }

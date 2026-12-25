@@ -95,11 +95,13 @@ priv fn play_resume(listener: std.os.Fd, compression: Compression) -> Vec<str>
     let resume = peer.hear()?
     peer.say("{\"t\":\"MESSAGE_CREATE\",\"s\":3,\"op\":0,\"d\":{\"content\":\"!members\",\"guild_id\":\"1100000000000000001\"}}")?
     peer.say("{\"t\":\"RESUMED\",\"s\":4,\"op\":0,\"d\":{}}")?
+    let refused = peer.hear()?
+    peer.say("{\"t\":\"RATE_LIMITED\",\"s\":5,\"op\":0,\"d\":{\"opcode\":8,\"retry_after\":1.5,\"meta\":{\"guild_id\":\"1100000000000000001\",\"nonce\":\"m1\"}}}")?
     let request = peer.hear()?
     for i in 0..2 {
-        peer.say("{\"t\":\"GUILD_MEMBERS_CHUNK\",\"s\":${5 + i},\"op\":0,\"d\":{\"guild_id\":\"1100000000000000001\",\"members\":[$MEMBER,$MEMBER],\"chunk_index\":$i,\"chunk_count\":2,\"nonce\":\"m1\"}}")?
+        peer.say("{\"t\":\"GUILD_MEMBERS_CHUNK\",\"s\":${6 + i},\"op\":0,\"d\":{\"guild_id\":\"1100000000000000001\",\"members\":[$MEMBER,$MEMBER],\"chunk_index\":$i,\"chunk_count\":2,\"nonce\":\"m2\"}}")?
     }
-    [resume, request, peer.hear()?]
+    [resume, refused, request, peer.hear()?]
 }
 
 priv fn play_gateway(listener: std.os.Fd, port: u16, compression: Compression) -> Vec<str>
@@ -118,7 +120,7 @@ priv fn play_gateway(listener: std.os.Fd, port: u16, compression: Compression) -
 @timeout(ms: 30000)
 test "a bot identifies, resumes after a dropped connection and fetches members, plain and compressed" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
         std.sys.SystemProcess, std.sys.Signals.Live, std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         for compression in [Compression.None, .Zstd] {
@@ -126,7 +128,7 @@ test "a bot identifies, resumes after a dropped connection and fetches members, 
             defer std.sys.Net.close_quiet(move listener)
             let port = std.sys.Net.local_port(listener)?
             let config = Config {
-                token: "made-up-token", intents: Intents.GUILDS, url: "ws://127.0.0.1:$port", allow_insecure: true, compression, workers: 3,
+                token: "made-up-token", intents: Intents.GUILDS, url: "ws://127.0.0.1:$port", allow_insecure: true, compression, workers: 3, stop_on_signal: false,
             }
             let seen: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
             scope {
@@ -138,9 +140,14 @@ test "a bot identifies, resumes after a dropped connection and fetches members, 
                             .GuildCreate(e) => "guild of ${e.members.len()}",
                             .MessageCreate(e) => {
                                 // Waits for an answer on the same connection, so the shard has to go on meanwhile.
-                                let members = discord.gateway.Client.members(MemberQuery { guild_id: e.guild_id ?? discord.Snowflake.new(0) }) ?? []
+                                let everyone = MemberQuery { guild_id: e.guild_id ?? discord.Snowflake.new(0) }
+                                let too_soon = try { discord.gateway.Client.members(everyone)?.len() } catch {
+                                    MembersError.RateLimited { retry_after_ms } => retry_after_ms,
+                                    MembersError.TimedOut | MembersError.Stopped | CommandTooLong { .. } | NoSuchShard { .. } => 0,
+                                }
+                                let members = discord.gateway.Client.members(everyone) ?? []
                                 discord.gateway.Client.stop(true)
-                                "${members.len()} members"
+                                "${members.len()} members, not before $too_soon ms"
                             },
                             .Resumed => "resumed",
                             _ => return,
@@ -148,16 +155,17 @@ test "a bot identifies, resumes after a dropped connection and fetches members, 
                         seen.with { mut s => s.push(note.clone()) }
                     } ?? []
                 }
-                assert sessions == [SavedSession { shard: 0, id: "abc", resume_url: "ws://127.0.0.1:$port", seq: 6 }]
+                assert sessions == [SavedSession { shard: 0, id: "abc", resume_url: "ws://127.0.0.1:$port", seq: 7 }]
                 let heard = gateway.join_ok()
                 assert heard[0].contains("\"op\":2") && heard[0].contains("\"token\":\"made-up-token\"") && heard[0].contains("\"intents\":1}")
                 assert heard[1] == "{\"op\":6,\"d\":{\"token\":\"made-up-token\",\"session_id\":\"abc\",\"seq\":2}}"
                 assert heard[2] == "{\"op\":8,\"d\":{\"guild_id\":\"1100000000000000001\",\"query\":\"\",\"limit\":0,\"presences\":false,\"nonce\":\"m1\"}}"
-                assert heard[3] == "close 4000"
+                assert heard[3] == heard[2].replace("m1", "m2")
+                assert heard[4] == "close 4000"
             }
             let notes = seen.into_inner()
             notes.sort()
-            assert notes == ["4 members", "guild of 901", "ready acme-bot", "resumed"]
+            assert notes == ["4 members, not before 1500 ms", "guild of 901", "ready acme-bot", "resumed"]
         }
     }
 }
@@ -187,7 +195,7 @@ priv fn play_flood(listener: std.os.Fd, handler_may_go: std.sync.WaitFlag) -> st
 @timeout(ms: 30000)
 test "a stuck handler delays no heartbeat, and its guild's events still arrive all and in order" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
         std.sys.SystemProcess, std.sys.Signals.Live, std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
@@ -195,7 +203,7 @@ test "a stuck handler delays no heartbeat, and its guild's events still arrive a
         let port = std.sys.Net.local_port(listener)?
         let config = Config {
             token: "made-up-token", intents: Intents.none(), url: "ws://127.0.0.1:$port", allow_insecure: true, compression: .None, workers: 2,
-            events: EventSet.of([.TypingStart]),
+            events: EventSet.of([.TypingStart]), stop_on_signal: false,
         }
         let handler_may_go = std.sync.WaitFlag.new()
         let seen: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -213,5 +221,84 @@ test "a stuck handler delays no heartbeat, and its guild's events still arrive a
             assert gateway.join_ok() == "close 1000"
         }
         assert seen.load(.Acquire) == FLOOD
+    }
+}
+
+/// Raises SIGTERM once `ready` is set, where a real one would hit the whole test run.
+priv layer TermWhenReady(ready: std.sync.Atomic<u64>): std.sys.Signals needs { std.sys.Signals, std.sys.Signals.TestControl } {
+    fn open(signals: Vec<std.sys.Signal>) -> std.sys.SignalWatcher fails { std.sys.IoError } { std.sys.Signals.open(signals)? }
+    fn poll_fd(w: view std.sys.SignalWatcher) -> Option<std.os.BorrowedFd> { std.sys.Signals.poll_fd(w) }
+    fn try_recv(w: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } { std.sys.Signals.try_recv(w)? }
+    fn wait(w: std.sys.SignalWatcher, timeout_ns: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        if ready.load(.Acquire) == 1 { std.sys.Signals.Test.inject(.Term) }
+        std.sys.Signals.wait(w, timeout_ns)?
+    }
+    fn close(move w: std.sys.SignalWatcher) fails { std.sys.IoError } { std.sys.Signals.close(move w)? }
+}
+
+priv fn run_until_term(move config: Config, ready: std.sync.Atomic<u64>) -> Vec<SavedSession>
+    needs {
+        std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Signals,
+        std.sys.Signals.TestControl, std.tasks.Tasks, std.Log,
+    } {
+    provide { TermWhenReady(ready), discord.gateway.Client.Live(move config) } {
+        run() { event => if event is .Ready(_) { ready.store(1, .Release) } } ?? []
+    }
+}
+
+/// Starts a session and sends one event. Returns the code the bot closes with.
+priv fn play_one_event(listener: std.os.Fd) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    let peer = welcome(listener, .None)?
+    defer peer.leave()
+    let _ = peer.hear()?
+    peer.say("{\"t\":\"READY\",\"s\":1,\"op\":0,\"d\":{\"session_id\":\"abc\",\"resume_gateway_url\":\"ws://127.0.0.1\"}}")?
+    peer.hear()?
+}
+
+@timeout(ms: 10000)
+test "a signal closes the shards, and keeps their sessions if asked to" {
+    provide {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
+        std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        for keep_sessions in [true, false] {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer std.sys.Net.close_quiet(move listener)
+            let port = std.sys.Net.local_port(listener)?
+            let config = Config {
+                token: "made-up-token", intents: Intents.none(), url: "ws://127.0.0.1:$port", allow_insecure: true, compression: .None, workers: 1,
+                keep_sessions,
+            }
+            let ready: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+            scope {
+                let gateway = fork { play_one_event(listener) ?? "the gateway failed" }
+                let sessions = run_until_term(move config, ready)
+                assert gateway.join_ok() == (if keep_sessions { "close 4000" } else { "close 1000" })
+                assert sessions.len() == (if keep_sessions { 1u64 } else { 0 })
+            }
+        }
+    }
+}
+
+test "a command for a guild of another process's shard is refused, not lost" {
+    provide {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        // Of 4 shards this process runs 1 and 2. A guild's shard is its ID >> 22, modulo 4.
+        let config = Config { token: "made-up-token", intents: Intents.none(), shard_count: 4, first_shard: 1, end_shard: .Some(3), workers: 1 }
+        provide { discord.gateway.Client.Live(move config) } {
+            for (shard, runs_here) in [(0u64, false), (1, true), (2, true), (3, false)] {
+                let guild_id = discord.Snowflake.new(shard << 22)
+                for command in [Command.RequestChannelInfo { guild_id }, .RequestSoundboardSounds { guild_ids: [guild_id] }] {
+                    let sent = try { discord.gateway.Client.send(command)?; true } catch {
+                        NoSuchShard { shard: named } => named != shard,
+                        CommandTooLong { .. } => true,
+                    }
+                    assert sent == runs_here
+                }
+            }
+        }
     }
 }

@@ -45,7 +45,7 @@ priv fn on_update(update: discord.Update<Small>) needs { discord.Rest, discord.B
     }
 }
 
-priv fn send(event: discord.Event) needs { discord.Rest, discord.Bot } { discord.handle<Small>(event.clone()) { update => try on_update(update) } }
+priv fn send(event: discord.Event) needs { discord.Rest, discord.Bot, std.Log } { discord.handle<Small>(event.clone()) { update => try on_update(update) } }
 
 priv fn routes() -> Vec<str> needs { discord.RestStub } { [request.route.clone() for request in discord.RestStub.requests()] }
 

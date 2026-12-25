@@ -2,7 +2,7 @@ namespace discord.gateway
 
 /// `Client.Live` for `discord.Settings`. It asks Discord how many shards the bot should have.
 pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, discord.Settings, discord.Rest }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.Log, discord.Settings, discord.Rest }
     fails { discord.Error } {
     let fleet: Fleet = fleet_from_settings()?
     defer drop_fleet(move fleet)

@@ -12,7 +12,7 @@
 namespace discord.testing
 
 /// `Rest.Stub` answers every request with `{}`, unless `discord.RestStub.reply` says otherwise.
-pub bundle Offline = { discord.Rest.Stub, discord.Bot.Live, std.sys.Clock.Test, std.sys.Stdio.Capture }
+pub bundle Offline = { discord.Rest.Stub, discord.Bot.Live, discord.LogToStderr, std.sys.Clock.Test, std.sys.Stdio.Capture }
 
 /// Who runs commands and clicks in these events, and where.
 pub const USER_ID: discord.Snowflake = discord.Snowflake { value: 80351110224678912 }

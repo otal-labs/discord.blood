@@ -1,0 +1,88 @@
+namespace discord.voice.mls
+
+/// The secrets of one epoch that DAVE uses (RFC 9420 §8).
+priv struct EpochSecrets {
+    init: [u8; 32],
+    confirmation: [u8; 32],
+    membership: [u8; 32],
+    exporter: [u8; 32],
+    authenticator: [u8; 32],
+}
+
+/// What a commit makes for the members it adds.
+priv struct WelcomeKeys { key: [u8; 16], nonce: [u8; 12] }
+
+priv fn epoch_secrets(epoch_secret: [u8; 32]) -> EpochSecrets {
+    EpochSecrets {
+        init: derive_secret(epoch_secret, "init"),
+        confirmation: derive_secret(epoch_secret, "confirm"),
+        membership: derive_secret(epoch_secret, "membership"),
+        exporter: derive_secret(epoch_secret, "exporter"),
+        authenticator: derive_secret(epoch_secret, "authentication"),
+    }
+}
+
+priv fn wipe_epoch(mut secrets: EpochSecrets) {
+    std.mem.volatile_zero(mut secrets.init)
+    std.mem.volatile_zero(mut secrets.confirmation)
+    std.mem.volatile_zero(mut secrets.membership)
+    std.mem.volatile_zero(mut secrets.exporter)
+    std.mem.volatile_zero(mut secrets.authenticator)
+}
+
+priv fn joiner_secret(init: [u8; 32], commit_secret: [u8; 32], context: [u8]) -> [u8; 32] {
+    let prk = extract(init, commit_secret)
+    let out: [u8; 32] = [0; 32]
+    expand_with_label(prk, "joiner", context, mut out)
+    std.mem.volatile_zero(mut prk)
+    out
+}
+
+/// The step after the joiner secret. DAVE has no pre-shared keys, so `psk_secret` is zero there.
+priv fn member_secret(joiner: [u8; 32], psk_secret: [u8; 32]) -> [u8; 32] { extract(joiner, psk_secret) }
+
+priv fn epoch_secret(member: [u8; 32], context: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    expand_with_label(member, "epoch", context, mut out)
+    out
+}
+
+priv fn welcome_keys(member: [u8; 32]) -> WelcomeKeys {
+    let secret = derive_secret(member, "welcome")
+    let out = WelcomeKeys { key: [0; 16], nonce: [0; 12] }
+    expand_with_label(secret, "key", "", mut out.key)
+    expand_with_label(secret, "nonce", "", mut out.nonce)
+    std.mem.volatile_zero(mut secret)
+    out
+}
+
+/// The transcript up to and including a commit's signature. `signed` starts at the wire format.
+priv fn confirmed_hash(interim: [u8], signed: [u8]) -> [u8; 32] {
+    let out = std.bytes.Bytes.with_capacity(interim.len + signed.len)
+    out.push_bytes(interim)
+    out.push_bytes(signed)
+    hash(out)
+}
+
+priv fn interim_hash(confirmed: [u8; 32], confirmation_tag: [u8]) -> [u8; 32] {
+    let out = std.bytes.Bytes.with_capacity(72)
+    out.push_bytes(confirmed)
+    push_opaque(mut out, confirmation_tag)
+    hash(out)
+}
+
+/// MLS-Exporter (RFC 9420 §8.5).
+priv fn export_secret(exporter: [u8; 32], label: str, context: [u8], mut out: [u8]) requires out.len <= 255 * 32 {
+    let secret = derive_secret(exporter, label)
+    expand_with_label(secret, "exported", hash(context), mut out)
+    std.mem.volatile_zero(mut secret)
+}
+
+/// The key of one generation of a sender ratchet, and the secret of the next (RFC 9420 §9.1).
+pub fn ratchet_step(secret: [u8], generation: u32) -> ([u8; 16], [u8; 32]) {
+    let key: [u8; 16] = [0; 16]
+    let next: [u8; 32] = [0; 32]
+    derive_tree_secret(secret, "key", generation, mut key)
+    derive_tree_secret(secret, "secret", generation, mut next)
+    (key, next)
+}

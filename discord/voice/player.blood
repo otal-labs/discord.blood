@@ -1,0 +1,123 @@
+namespace discord.voice
+
+/// Decides when each Opus frame goes out. Frames follow a fixed schedule rather than one another,
+/// so small delays don't add up. Times are in milliseconds.
+priv struct Player {
+    queue: std.VecDeque<Vec<u8>> = std.VecDeque.new(),
+    /// Audio in the queue, in samples at 48 kHz.
+    queued: u64 = 0,
+    state: PlayerState = .Idle,
+    /// No more audio is coming.
+    is_finished: bool = false,
+    is_paused: bool = false,
+    /// The schedule: when it started, and the samples sent since. Counting samples keeps frames of
+    /// 2.5 ms from drifting.
+    started_at: u64 = 0,
+    sent: u64 = 0,
+    /// Frames of silence to send before a break, so that listeners' decoders don't fill it with noise.
+    silence_left: u64 = 0,
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+priv enum PlayerState { Idle, Playing }
+
+priv const SILENCE_FRAMES: u64 = 5
+/// How late a frame can be and still keep to the schedule. After a longer stall the schedule starts
+/// over instead of sending everything that was missed at once.
+priv const MAX_LAG_MS: u64 = 200
+/// A second of audio.
+priv const LOW_WATER: u64 = 48_000
+
+@derive(std.Copy, std.Eq, std.Show)
+priv enum Due {
+    /// Send this many samples at 48 kHz.
+    Frame { samples: u32 },
+    /// Nothing yet: `due_at` says when.
+    Wait,
+    /// Playback has just ended.
+    End,
+}
+
+/// How long an Opus packet plays, in samples at 48 kHz (RFC 6716 §3.1), or `.None` if it isn't one.
+priv fn packet_samples(packet: [u8]) -> Option<u32> {
+    if packet.len == 0 { return .None }
+    let config = packet[0] >> 3
+    let frame: u32 = if config < 12 { [480u32, 960, 1920, 2880][config & 3] }
+        else if config < 16 { [480u32, 960][config & 1] }
+        else { [120u32, 240, 480, 960][config & 3] }
+    let count: u32 = match packet[0] & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => if packet.len < 2 { return .None } else { (packet[1] & 0x3f).to_u32() },
+    }
+    if count == 0 || count * frame > 5760 { return .None }
+    .Some(count * frame)
+}
+
+/// Starts a new playback in place of whatever was playing.
+priv fn start_playing(mut player: Player) {
+    player.queue.clear()
+    player.queued = 0
+    player.state = .Playing
+    player.is_finished = false
+    player.is_paused = false
+}
+
+/// Queues a packet. One that isn't Opus is dropped.
+priv fn queue_packet(mut player: Player, move packet: Vec<u8>) {
+    let .Some(samples) = packet_samples(packet) else { return }
+    player.queued += samples.to_u64()
+    player.queue.push_back(packet)
+}
+
+/// Ends playback, with the silence that belongs after it.
+priv fn stop_playing(mut player: Player) {
+    player.queue.clear()
+    player.queued = 0
+    player.is_finished = true
+    player.is_paused = false
+}
+
+/// Whether more audio should be fetched now.
+priv fn is_hungry(player: Player) -> bool {
+    player.state is .Playing && !player.is_finished && player.queued < LOW_WATER
+}
+
+priv fn frame_at(player: Player) -> u64 { player.started_at + player.sent / 48 }
+
+/// When `next_frame` has something to give: `std.u64.MAX` while paused or out of audio.
+priv fn due_at(player: Player) -> u64 {
+    let has_audio = !player.is_paused && (!player.queue.is_empty() || player.is_finished)
+    if player.state is .Playing && (has_audio || player.silence_left > 0) { frame_at(player) } else { std.u64.MAX }
+}
+
+/// Takes the frame that is due at `now` into `out`, if there is one.
+priv fn next_frame(mut player: Player, now: u64, mut out: Vec<u8>) -> Due {
+    if player.state is .Idle { return .Wait }
+    let due = frame_at(player)
+    if now < due { return .Wait }
+    out.clear()
+    let samples: u32 = 960
+    if !player.is_paused && !player.queue.is_empty() {
+        let .Some(packet) = player.queue.pop_front() else { return .End }
+        samples = packet_samples(packet) ?? 960
+        player.queued -= samples.to_u64()
+        player.silence_left = SILENCE_FRAMES
+        out = packet
+    } else if player.silence_left > 0 {
+        player.silence_left -= 1
+        out.push_bytes(SILENCE)
+    } else if player.is_finished && !player.is_paused {
+        player.state = .Idle
+        return .End
+    } else {
+        // Paused, or waiting for audio that hasn't come yet.
+        return .Wait
+    }
+    if now - due > MAX_LAG_MS {
+        player.started_at = now
+        player.sent = 0
+    }
+    player.sent += samples.to_u64()
+    .Frame { samples }
+}

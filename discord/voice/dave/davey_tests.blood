@@ -1,0 +1,85 @@
+namespace discord.voice
+
+// Calls recorded against davey, an independent DAVE implementation, by testdata/davey.mjs. Members
+// come and go with commits from both sides. davey accepted every key package, commit, welcome and frame in `out`, so
+// producing the same bytes again means that it still would.
+
+@derive(std.Json) struct Step {
+    kind: str,
+    @std.Json(default: true) user: u64,
+    input: str,
+    /// `.None` while recording: the step then prints what it gave.
+    out: Option<Vec<str>>,
+}
+
+/// Random bytes that differ from call to call and repeat from run to run.
+layer SeededRandom: std.sys.Random {
+    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.rand.stream_bytes(calls.fetch_add(1, .Relaxed), n)
+    }
+}
+
+fn test_server() -> Server {
+    Server {
+        guild: discord.Snowflake.new(500), channel: discord.Snowflake.new(600), user: discord.Snowflake.new(1001),
+        session_id: "session", token: "secret-token", endpoint: "voice.example.com:443",
+    }
+}
+
+fn hex(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in bytes { out.push_hex(byte.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+
+fn unhex(text: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(text)?
+    out
+}
+
+/// What the other side can see of a step: messages, media and the privacy code.
+fn visible(actions: Vec<Action>) -> Vec<str> {
+    let out: Vec<str> = []
+    for action in actions {
+        match action {
+            .SendText(message) => out.push(message.clone()),
+            .SendBinary(message) => out.push(hex(message)),
+            .Emit(.EncryptionChanged { code }) => out.push("code ${code ?? "none"}"),
+            .Emit(.MessageRefused { op }) => out.push("refused $op"),
+            .Close(reason) => out.push("close $reason"),
+            _ => (),
+        }
+    }
+    out
+}
+
+fn replay(name: str) needs { std.sys.Fs, std.sys.Stdio }
+    fails { mls.Error, std.Malformed, std.crypto.AeadError, std.sys.IoError, std.json.Bad } {
+    let steps: Vec<Step> = std.json.decode(std.sys.Fs.read_text("discord/voice/testdata/davey-$name.json")?)?
+    provide { SeededRandom } {
+        let session = new_session(test_server())?
+        session.link = .Up
+        for i in 0..steps.len() {
+            let step = steps[i]
+            let now = (i + 1) * 100
+            let actions: Vec<Action> = []
+            let media = std.bytes.Bytes.new()
+            let out: Vec<str> = match step.kind {
+                "text" => { receive_text(mut session, step.input, now, mut actions); visible(actions) }
+                "binary" => { receive_binary(mut session, unhex(step.input)?, now, mut actions); visible(actions) }
+                "seal" => if seal_media(mut session.dave, unhex(step.input)?, mut media)? { [hex(media)] } else { [] },
+                _ => if open_media(mut session.dave, step.user, unhex(step.input)?, now, mut media)? { [hex(media)] } else { [] },
+            }
+            match step.out {
+                .Some(want) => assert out == want,
+                .None => std.sys.Stdio.eprintln("@@ $name $i ${std.json.encode(out)}"),
+            }
+        }
+    }
+}
+
+test "this client founds a call as founder with davey" { provide { std.sys.Host } { replay("founder")? } }
+
+test "this client is welcomed to a call as joiner with davey" { provide { std.sys.Host } { replay("joiner")? } }

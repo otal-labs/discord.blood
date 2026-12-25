@@ -25,12 +25,12 @@ impl Commands for NoCommands {
 
 /// Runs `handler` for one event, as `run` and `serve` do for every event. If it fails, the user is told that something
 /// went wrong, but not what, and the log gets the error.
-pub fn handle<C: Commands>(move event: Event, handler: (Update<C>) -> Result<(), Error> from { handler }) needs { Rest, Bot } {
+pub fn handle<C: Commands>(move event: Event, handler: (Update<C>) -> Result<(), Error> from { handler }) needs { Rest, std.Log } {
     let interaction = match move event {
         .InteractionCreate(interaction) => interaction,
         other => {
             if handler(Update<C>.Event(other)) is .Err(error) {
-                if !(error is .Cancelled) { Bot.log("discord: an event's handler failed: $error") }
+                if !(error is .Cancelled) { std.Log.error("an event's handler failed: $error") }
             }
             return
         },
@@ -51,7 +51,7 @@ pub fn handle<C: Commands>(move event: Event, handler: (Update<C>) -> Result<(),
         _ => handler(Update<C>.Other(ctx)),
     }
     match result {
-        .Ok(_) => if !ctx.is_answered() { Bot.log("discord: ${interactions.describe(ctx.interaction)} got no answer, so the user sees that it failed") },
+        .Ok(_) => if !ctx.is_answered() { std.Log.warn("${interactions.describe(ctx.interaction)} got no answer, so the user sees that it failed") },
         .Err(error) => interactions.answer_failure(ctx, error),
     }
 }

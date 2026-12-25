@@ -18,7 +18,7 @@ pub fn count_handlers(others: u64) -> u64 needs { discord.Settings, std.tasks.Ta
     handlers
 }
 
-pub fn listen() needs { Queue, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
+pub fn listen() needs { Queue, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
     let _ = discord.gateway.run({ event => Queue.push(event.clone()) }) catch {
         discord.gateway.RunError.Refused(why) => fail refused(why),
         discord.gateway.RunError.TooManyShards { limit } => fail too_many_shards(limit),
@@ -27,7 +27,7 @@ pub fn listen() needs { Queue, discord.gateway.Runner, std.sys.Signals, std.task
 }
 
 /// The cache sees the events of each guild in their order, before a handler gets them.
-pub fn listen_with_cache() needs { Queue, discord.cache.Cache, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
+pub fn listen_with_cache() needs { Queue, discord.cache.Cache, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
     let _ = discord.gateway.run({ event =>
         discord.cache.Cache.update(event)
         Queue.push(event.clone())

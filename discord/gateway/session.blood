@@ -110,13 +110,13 @@ priv const CLOSE_KEEP: u16 = 4000
 priv const CLOSE_FORGET: u16 = 1000
 
 /// `url` is the one from Get Gateway Bot. `query` goes after it, such as `v=10&encoding=json`. `seed` spreads the
-/// waits of shards that start together, so it should be random.
-pub fn Session.new(move identity: Identity, url: str, query: str, saved: Option<SavedSession>, seed: u64) -> Session {
+/// waits of shards that start together, so it should be random. It connects at `start_at`.
+pub fn Session.new(move identity: Identity, url: str, query: str, saved: Option<SavedSession>, seed: u64, start_at: u64) -> Session {
     Session {
         identity,
         url: url.clone(),
         query: query.clone(),
-        phase: .Waiting { until: 0 },
+        phase: .Waiting { until: start_at },
         saved: saved.clone(),
         seq: if saved is .Some(old) { old.seq } else { 0 },
         rng: std.rand.seeded(seed),

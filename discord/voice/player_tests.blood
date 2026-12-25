@@ -1,0 +1,84 @@
+namespace discord.voice
+
+/// One 20 ms packet, marked with a number.
+fn packet(n: u64) -> Vec<u8> { [0x78, n.to_u8()] }
+
+/// Runs the player until `until`, waking exactly when it asks to, and notes when each frame went out.
+fn run(mut player: Player, from: u64, until: u64) -> Vec<(u64, u8)> {
+    let out: Vec<(u64, u8)> = []
+    let now = from
+    let frame: Vec<u8> = []
+    while now <= until {
+        match next_frame(mut player, now, mut frame) {
+            .Frame { .. } => out.push((now, frame[1])),
+            .End => out.push((now, 0)),
+            .Wait => now = std.num.max(due_at(player), now + 1),
+        }
+    }
+    out
+}
+
+test "frames leave every 20 ms and late wake-ups don't add up" {
+    let player = Player {}
+    start_playing(mut player)
+    for n in 1..=100 { queue_packet(mut player, packet(n)) }
+    let frame: Vec<u8> = []
+    let now: u64 = 5_000
+    let sent: u64 = 0
+    while sent < 100 {
+        if next_frame(mut player, now, mut frame) is .Frame { .. } { sent += 1 }
+        // Each wake-up comes 0 to 7 ms late.
+        else { now = due_at(player) + sent % 8 }
+    }
+    assert due_at(player) == std.u64.MAX || frame_at(player) == 7_000
+    assert frame_at(player) == 7_000
+}
+
+test "playback ends with five frames of silence" {
+    let player = Player {}
+    start_playing(mut player)
+    queue_packet(mut player, packet(1))
+    player.is_finished = true
+    assert run(mut player, 1_000, 2_000) == [
+        (1_000, 1), (1_020, 0xff), (1_040, 0xff), (1_060, 0xff), (1_080, 0xff), (1_100, 0xff), (1_120, 0),
+    ]
+}
+
+test "a pause and a gap in the stream fall silent, and playback goes on where it was" {
+    let player = Player {}
+    start_playing(mut player)
+    for n in 1..=3 { queue_packet(mut player, packet(n)) }
+    assert run(mut player, 1_000, 1_010) == [(1_000, 1)]
+    player.is_paused = true
+    assert run(mut player, 1_010, 3_000).len() == 5
+    assert due_at(player) == std.u64.MAX
+    player.is_paused = false
+    // Two seconds have passed, and the frames after them still come one by one. Then the queue is empty.
+    let resumed = run(mut player, 3_000, 4_000)
+    assert resumed[0..2] == [(3_000, 2), (3_020, 3)]
+    assert resumed.len() == 7
+    queue_packet(mut player, packet(4))
+    assert run(mut player, 5_000, 5_010) == [(5_000, 4)]
+}
+
+test "stopping drops what is queued" {
+    let player = Player {}
+    start_playing(mut player)
+    for n in 1..=50 { queue_packet(mut player, packet(n)) }
+    let _ = run(mut player, 1_000, 1_010)
+    stop_playing(mut player)
+    let rest = run(mut player, 1_010, 3_000)
+    assert rest.len() == 6 && rest[5] == (1_120, 0)
+}
+
+test "short frames keep to the clock and anything that isn't Opus is dropped" {
+    let player = Player {}
+    start_playing(mut player)
+    // 2.5 ms each, which no whole number of milliseconds measures.
+    for _ in 0..400 { queue_packet(mut player, [0x80, 1]) }
+    let frames = run(mut player, 1_000, 1_999)
+    assert frames.len() == 400 && frames[399].0 == 1_997
+    let bad_packets: Vec<Vec<u8>> = [[], [0x7b], [0x7b, 0], [0x1b, 63]]
+    for bad in bad_packets { assert packet_samples(bad) is .None }
+    assert packet_samples([0x1b, 2]) == .Some(5760)
+}

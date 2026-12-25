@@ -6,7 +6,7 @@ namespace discord
 /// Handlers run at the same time, up to `Config.handlers` of them, so a slow one holds up nobody. Two messages of one
 /// channel may therefore be handled at once. `gateway.run` keeps their order instead.
 pub fn run<C: Commands>(handler: (Update<C>) -> Result<(), Error> from { handler })
-    needs { Rest, Bot, Settings, interactions.Queue, gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { Error } {
+    needs { Rest, Settings, interactions.Queue, gateway.Client, gateway.Runner, std.Log, std.sys.Signals, std.tasks.Tasks } fails { Error } {
     let shape = gateway.Runner.shape()
     let handlers = interactions.count_handlers(shape.shards + shape.workers)?
     interactions.register<C>()?
@@ -26,7 +26,7 @@ pub fn run<C: Commands>(handler: (Update<C>) -> Result<(), Error> from { handler
 /// Like `run`, and keeps a `cache.Cache` up to date: a handler finds in it at least what its event says. The cache
 /// needs events of its own, such as `GuildCreate`, in `Config.events`.
 pub fn run_with_cache<C: Commands>(handler: (Update<C>) -> Result<(), Error> from { handler })
-    needs { Rest, Bot, Settings, cache.Cache, interactions.Queue, gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { Error } {
+    needs { Rest, Settings, cache.Cache, interactions.Queue, gateway.Client, gateway.Runner, std.Log, std.sys.Signals, std.tasks.Tasks } fails { Error } {
     // The same as `run`, because `std.sys.Signals` can't go through a closure.
     let shape = gateway.Runner.shape()
     let handlers = interactions.count_handlers(shape.shards + shape.workers)?
@@ -55,7 +55,7 @@ pub struct ServeOptions {
 ///
 /// Discord sends no gateway events this way, so `wait_for_message` and `wait_for_reaction` never get any.
 pub fn serve<C: Commands>(port: u16, options: ServeOptions, handler: (Update<C>) -> Result<(), Error> from { handler })
-    needs { Rest, Bot, Settings, interactions.Queue, http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { Error } {
+    needs { Rest, Settings, interactions.Queue, http.App, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { Error } {
     let handlers = interactions.count_handlers(1)?
     interactions.register<C>()?
     let outcome: Result<(), Error> = scope {

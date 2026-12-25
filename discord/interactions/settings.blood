@@ -58,4 +58,7 @@ pub layer Rest.FromSettings: Rest needs { http.Client, std.sys.Clock, Settings }
 }
 
 /// Everything `discord.run` needs. Provide it together with `http.Client.Host` and `Settings.Of(...)`.
-pub bundle Live = { Rest.FromSettings, gateway.Client.FromSettings, Bot.Live }
+pub bundle Live = { LogToStderr, Rest.FromSettings, gateway.Client.FromSettings, Bot.Live }
+
+/// Everything `discord.serve` needs besides its `interactions.Endpoint`.
+pub bundle LiveHttp = { LogToStderr, Rest.FromSettings, Bot.Live }

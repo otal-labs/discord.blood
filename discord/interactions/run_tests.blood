@@ -53,12 +53,20 @@ priv fn on_run_update(update: discord.Update<RunCommand>, go: std.sync.WaitFlag)
     }
 }
 
+/// `run` asks for it, but only a signal would use it.
+priv layer NoGateway: discord.gateway.Client {
+    fn send(command: discord.gateway.Command) fails { discord.gateway.CommandTooLong, discord.gateway.NoSuchShard } {}
+    fn members(query: discord.gateway.MemberQuery) -> Vec<discord.GuildMember> fails { discord.gateway.CommandTooLong, discord.gateway.NoSuchShard, discord.gateway.MembersError } { [] }
+    fn latency(shard: u64) -> Option<u64> { .None }
+    fn stop(keep_sessions: bool) {}
+}
+
 priv fn bot_config() -> discord.Config { discord.Config { token: "made-up-token", handlers: 3 } }
 
 @timeout(ms: 30000)
 test "a stuck handler blocks no other, not even in the same guild" {
     let go = std.sync.WaitFlag.new()
-    provide { std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, discord.Settings.Of(bot_config()) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, discord.LogToStderr, NoGateway, discord.Settings.Of(bot_config()) } {
         discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")
         provide { Scripted([discord.testing.command("stuck"), discord.testing.command("go")], .None, 5) } {
             discord.run<RunCommand>() { update => try on_run_update(update, go) }?
@@ -72,7 +80,7 @@ test "a stuck handler blocks no other, not even in the same guild" {
 @timeout(ms: 30000)
 test "a handler can wait for a click, which then doesn't reach the bot's handler" {
     let go = std.sync.WaitFlag.new()
-    provide { std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, discord.Settings.Of(bot_config()) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, discord.LogToStderr, NoGateway, discord.Settings.Of(bot_config()) } {
         discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")
         provide { Scripted([discord.testing.command("ask")], .Some(discord.testing.click("yes")?), 5) } {
             discord.run<RunCommand>() { update => try on_run_update(update, go) }?

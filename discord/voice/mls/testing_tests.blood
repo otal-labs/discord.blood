@@ -1,0 +1,46 @@
+namespace discord.voice.mls
+
+// The voice gateway's side of a group, for tests: it signs proposals from outside.
+
+fn test_sender(gateway: KeyPair) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_opaque(mut out, gateway.public.bytes)
+    out.push_u16_be(BASIC_CREDENTIAL)
+    push_opaque(mut out, "gateway")
+    out.into_vec()
+}
+
+fn test_add(gateway: KeyPair, id: [u8], epoch: u64, package: KeyPackage) -> Vec<u8> {
+    let body = b"\x00\x01".to_vec()
+    body.push_bytes(package.to_bytes())
+    test_proposal(gateway, id, epoch, body)
+}
+
+fn test_remove(gateway: KeyPair, id: [u8], epoch: u64, index: u32) -> Vec<u8> {
+    let body = b"\x00\x03".to_vec()
+    body.push_u32_be(index)
+    test_proposal(gateway, id, epoch, body)
+}
+
+fn test_proposal(gateway: KeyPair, id: [u8], epoch: u64, body: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u16_be(1)
+    out.push_u16_be(1)
+    push_opaque(mut out, id)
+    out.push_u64_be(epoch)
+    out.push_byte(2)
+    out.push_u32_be(0)
+    push_opaque(mut out, "")
+    out.push_byte(2)
+    out.push_bytes(body)
+    push_opaque(mut out, sign_with_label(gateway, "FramedContentTBS", out))
+    out.into_vec()
+}
+
+/// The payload that announces `proposals`.
+fn test_append(proposals: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0)
+    push_opaque(mut out, proposals)
+    out.into_vec()
+}

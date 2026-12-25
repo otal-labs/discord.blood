@@ -1,4 +1,4 @@
-namespace ping
+namespace examples.ping
 
 @derive(discord.Commands)
 enum Command {

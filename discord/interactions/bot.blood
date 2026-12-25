@@ -11,12 +11,10 @@ pub shareable service Bot {
     /// Returns an event that a watch got and doesn't want. It goes to the next one, or to the bot's handler. It's lost
     /// if a thousand events are waiting already.
     fn hand_back(watch: u64, move event: Event)
-    /// Writes a line to the log.
-    fn log(line: str)
 }
 
 /// Keeps it all in this process's memory.
-pub layer Bot.Live: Bot, interactions.Queue needs { std.sys.Clock, std.sys.Stdio } {
+pub layer Bot.Live: Bot, interactions.Queue needs { std.sys.Clock } {
     let desk: interactions.Desk = interactions.open_desk()
     defer interactions.close_desk(move desk)
 
@@ -24,7 +22,6 @@ pub layer Bot.Live: Bot, interactions.Queue needs { std.sys.Clock, std.sys.Stdio
     fn watch(filter: interactions.Filter, move to: std.sync.Sink<Event>) -> u64 { interactions.add_watch(desk, filter, move to) }
     fn unwatch(watch: u64) { interactions.remove_watch(desk, watch) }
     fn hand_back(watch: u64, move event: Event) { let _ = interactions.enqueue_now(desk, move event, watch) }
-    fn log(line: str) { std.sys.Stdio.eprintln(line) }
 
     fn push(move event: Event) { interactions.enqueue(desk, move event, 0) }
     fn push_now(move event: Event) -> bool { interactions.enqueue_now(desk, move event, 0) }
