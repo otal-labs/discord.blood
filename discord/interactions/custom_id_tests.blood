@@ -1,0 +1,28 @@
+namespace discord.interactions
+
+@derive(discord.CustomId, std.Eq, std.Show)
+priv enum Click {
+    Vote { poll: discord.Snowflake, yes: bool },
+    Tag { page: i64, @discord.CustomId(max_length: 20) name: str },
+    Close,
+}
+
+priv fn round_trip(click: Click) -> bool { (try click.to_custom_id()) is .Ok(id) && Click.from_custom_id(id) == .Some(click.clone()) }
+
+test "a custom ID brings its state back, also text with colons" {
+    assert discord.CustomId.to_custom_id(Click.Vote { poll: discord.Snowflake.new(1100000000000000000), yes: true })? == "Vote:1100000000000000000:1"
+    assert round_trip(.Vote { poll: discord.Snowflake.new(std.u64.MAX), yes: false })
+    assert round_trip(.Tag { page: -3, name: "a:b:" })
+    assert round_trip(.Tag { page: 0, name: "" })
+    assert round_trip(.Close)
+}
+
+test "a custom ID from another version of the bot is none of these" {
+    for text in ["", "Vote", "Vote:1", "Vote:x:1", "Vote:1:2", "Vote:1:1:1", "Gone:1"] {
+        assert discord.CustomId.from_custom_id<Click>(text).is_none()
+    }
+}
+
+test "text over its limit is an error instead of a refused message" {
+    assert (try discord.CustomId.to_custom_id(Click.Tag { page: 1, name: "a text that is far too long" })).is_err()
+}

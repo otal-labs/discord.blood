@@ -1,0 +1,123 @@
+namespace discord
+
+/// A type a command's option can have.
+pub trait OptionValue {
+    /// `.None` if `value` isn't one of these.
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> from {};
+    /// What a wrong value is told it should have been, such as "a whole number".
+    fn expected() -> str from {};
+    /// The only values Discord offers. Empty if any will do.
+    fn choices() -> Vec<ChoiceDefinition> { [] }
+}
+
+/// A fieldless enum as an option with a fixed list of values. What users see is the variant's name in words, or its
+/// own `@discord.Choice(name: "...")`.
+@deriver(
+    discord.interactions.derive_choice,
+    attrs: discord.interactions.ChoiceAttrs,
+    outputs: ["default", "impl discord.OptionValue for {T}"],
+    uses: [discord.OptionValue, discord.interactions.choice_text, discord.interactions.choice_list],
+)
+pub trait Choice {}
+
+/// A user or a role, for an option that takes either.
+@derive(std.Eq, std.Show)
+pub enum Mentionable { User(User), Role(GuildRole) }
+
+priv fn whole(value: InputValue, min: i64, max: i64) -> Option<i64> {
+    if value is .Integer(n) { if n >= min && n <= max { return .Some(n) } }
+    .None
+}
+
+/// What `table` has under the ID in `value`.
+priv fn resolved<T: std.Clone>(value: InputValue, table: Map<str, T>) -> Option<T> {
+    if value is .Text(id) { table.lookup_str(id) } else { .None }
+}
+
+impl OptionValue for str {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> {
+        if value is .Text(text) { .Some(text.clone()) } else { .None }
+    }
+    fn expected() -> str { "text" }
+}
+
+impl OptionValue for i64 {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> { whole(value, std.i64.MIN, std.i64.MAX) }
+    fn expected() -> str { "a whole number" }
+}
+
+impl OptionValue for i32 {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> {
+        if whole(value, -2_147_483_648, 2_147_483_647) is .Some(n) { .Some(n.to_i32()) } else { .None }
+    }
+    fn expected() -> str { "a whole number from -2147483648 to 2147483647" }
+}
+
+impl OptionValue for u64 {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> {
+        if whole(value, 0, std.i64.MAX) is .Some(n) { .Some(n.to_u64()) } else { .None }
+    }
+    fn expected() -> str { "a whole number from 0" }
+}
+
+impl OptionValue for u32 {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> {
+        if whole(value, 0, 4_294_967_295) is .Some(n) { .Some(n.to_u32()) } else { .None }
+    }
+    fn expected() -> str { "a whole number from 0 to 4294967295" }
+}
+
+impl OptionValue for f64 {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> {
+        match value { .Number(n) => .Some(n), .Integer(n) => .Some(n.to_f64()), .Text(_) | .Bool(_) => .None }
+    }
+    fn expected() -> str { "a number" }
+}
+
+impl OptionValue for bool {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> { if value is .Bool(on) { .Some(on) } else { .None } }
+    fn expected() -> str { "true or false" }
+}
+
+impl OptionValue for User {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> { resolved(value, data.resolved.users) }
+    fn expected() -> str { "a user" }
+}
+
+/// The user has to be in the guild. Take a `User` if somebody who left is fine too.
+impl OptionValue for PrivateGuildMember {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> {
+        let .Some(member) = resolved(value, data.resolved.members) else { return .None }
+        let .Some(user) = resolved(value, data.resolved.users) else { return .None }
+        .Some(PrivateGuildMember { user, ..member })
+    }
+    fn expected() -> str { "a member of this server" }
+}
+
+impl OptionValue for GuildRole {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> { resolved(value, data.resolved.roles) }
+    fn expected() -> str { "a role" }
+}
+
+impl OptionValue for Channel {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> { resolved(value, data.resolved.channels) }
+    fn expected() -> str { "a channel" }
+}
+
+impl OptionValue for Attachment {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> { resolved(value, data.resolved.attachments) }
+    fn expected() -> str { "a file" }
+}
+
+impl OptionValue for Message {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> { resolved(value, data.resolved.messages) }
+    fn expected() -> str { "a message" }
+}
+
+impl OptionValue for Mentionable {
+    fn from_value(value: InputValue, data: CommandData) -> Option<Self> {
+        if resolved(value, data.resolved.users) is .Some(user) { return .Some(.User(user.clone())) }
+        if resolved(value, data.resolved.roles) is .Some(role) { .Some(.Role(role.clone())) } else { .None }
+    }
+    fn expected() -> str { "a user or role" }
+}

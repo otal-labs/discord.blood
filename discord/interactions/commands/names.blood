@@ -1,0 +1,47 @@
+/// Names that attributes are written with, checked when the bot is compiled.
+namespace discord.interactions
+
+/// By bit. Discord has no permission for the empty one.
+priv const PERMISSION_NAMES: [str; 53] = [
+    "CREATE_INSTANT_INVITE", "KICK_MEMBERS", "BAN_MEMBERS", "ADMINISTRATOR", "MANAGE_CHANNELS", "MANAGE_GUILD",
+    "ADD_REACTIONS", "VIEW_AUDIT_LOG", "PRIORITY_SPEAKER", "STREAM", "VIEW_CHANNEL", "SEND_MESSAGES",
+    "SEND_TTS_MESSAGES", "MANAGE_MESSAGES", "EMBED_LINKS", "ATTACH_FILES", "READ_MESSAGE_HISTORY", "MENTION_EVERYONE",
+    "USE_EXTERNAL_EMOJIS", "VIEW_GUILD_INSIGHTS", "CONNECT", "SPEAK", "MUTE_MEMBERS", "DEAFEN_MEMBERS",
+    "MOVE_MEMBERS", "USE_VAD", "CHANGE_NICKNAME", "MANAGE_NICKNAMES", "MANAGE_ROLES", "MANAGE_WEBHOOKS",
+    "MANAGE_GUILD_EXPRESSIONS", "USE_APPLICATION_COMMANDS", "REQUEST_TO_SPEAK", "MANAGE_EVENTS", "MANAGE_THREADS",
+    "CREATE_PUBLIC_THREADS", "CREATE_PRIVATE_THREADS", "USE_EXTERNAL_STICKERS", "SEND_MESSAGES_IN_THREADS",
+    "USE_EMBEDDED_ACTIVITIES", "MODERATE_MEMBERS", "VIEW_CREATOR_MONETIZATION_ANALYTICS", "USE_SOUNDBOARD",
+    "CREATE_GUILD_EXPRESSIONS", "CREATE_EVENTS", "USE_EXTERNAL_SOUNDS", "SEND_VOICE_MESSAGES", "",
+    "SET_VOICE_CHANNEL_STATUS", "SEND_POLLS", "USE_EXTERNAL_APPS", "PIN_MESSAGES", "BYPASS_SLOWMODE",
+]
+
+/// The permission whose constant in `discord.Permissions` has this name.
+pub fn permission_named(name: str) -> Option<discord.Permissions> {
+    for bit in 0..PERMISSION_NAMES.len() {
+        if name != "" && PERMISSION_NAMES[bit] == name { return .Some(discord.Permissions { bits: 1 << bit }) }
+    }
+    .None
+}
+
+/// The permissions in words, for a message to a user: "Ban members, Manage roles".
+pub fn permission_words(permissions: discord.Permissions) -> str {
+    let words = [in_words(PERMISSION_NAMES[bit], '_') for bit in 0..PERMISSION_NAMES.len()
+        if permissions.bits & (1 << bit) != 0 && PERMISSION_NAMES[bit] != ""]
+    std.text.join(words, ", ")
+}
+
+/// `BAN_MEMBERS` as "Ban members".
+priv fn in_words(name: str, gap: u8) -> str {
+    let out = ""
+    let bytes: [u8] = name
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        out.push_byte(if c == gap { ' ' } else if i > 0 && c >= 'A' && c <= 'Z' { c + 32 } else if i == 0 && c >= 'a' && c <= 'z' { c - 32 } else { c & 0x7F })
+    }
+    out
+}
+
+/// The languages Discord has.
+priv const LOCALES: str = " id da de en-GB en-US es-ES es-419 fr hr it lt hu nl no pl pt-BR ro fi sv-SE vi tr cs el bg ru uk hi th zh-CN ja zh-TW ko "
+
+pub fn is_locale(name: str) -> bool { name != "" && !name.contains(" ") && LOCALES.contains(" $name ") }

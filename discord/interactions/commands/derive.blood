@@ -1,0 +1,462 @@
+/// `@derive(discord.Commands)` and `@derive(discord.Choice)`: they run when a bot is compiled, so whatever Discord
+/// would refuse about a command is refused here, with the name of the field.
+namespace discord.interactions
+
+/// Where a command shows up.
+pub enum CommandKind {
+    /// After typing `/`.
+    Slash,
+    /// In the menu of a user. The variant has one field: a `User` or `PrivateGuildMember`.
+    User,
+    /// In the menu of a message. The variant has one field: a `Message`.
+    Message,
+    /// The button that starts the app's Activity. The variant has no fields.
+    EntryPoint,
+}
+
+/// What `@discord.Commands(...)` can say about a variant or a field.
+pub struct CommandAttrs {
+    /// Instead of the variant's or field's own name.
+    pub name: str = "",
+    /// The name in other languages, as `"de=wurf|fr=lancer"`.
+    pub names: str = "",
+    /// The description in other languages, written the same way.
+    pub descriptions: str = "",
+    /// On a variant.
+    pub kind: CommandKind = .Slash,
+    /// On a variant: what a member needs to see the command, as `"BAN_MEMBERS KICK_MEMBERS"`. `"NONE"` is only admins.
+    pub permissions: str = "",
+    /// On a variant: where it works, from `"Guild BotDm PrivateChannel"`.
+    pub contexts: str = "",
+    /// On a variant: for which kinds of installation, from `"GuildInstall UserInstall"`.
+    pub installs: str = "",
+    /// On a variant: only in channels with an age limit.
+    pub nsfw: bool = false,
+    /// On an entry point: Discord starts the Activity itself, without asking the bot.
+    pub launch: bool = false,
+    /// On a number.
+    pub min: i64 = 0,
+    pub max: i64 = 0,
+    /// On text.
+    pub min_length: i64 = 0,
+    pub max_length: i64 = 0,
+    /// On a channel: which kinds, from the variants of `discord.ChannelTypes`, as `"GuildText GuildVoice"`.
+    pub channels: str = "",
+    /// On text or a number: the bot suggests values while the user types.
+    pub autocomplete: bool = false,
+}
+
+pub struct ChoiceAttrs {
+    /// What users see.
+    pub name: str = "",
+}
+
+priv const MAX_COMMANDS: u64 = 100
+priv const MAX_OPTIONS: u64 = 25
+/// Discord's clients are JavaScript, which has no larger whole numbers.
+priv const MAX_WHOLE: i64 = 9_007_199_254_740_992
+
+priv fn refuse(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
+
+priv fn chars(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+priv fn check_slash_name(field: str, name: str) fails { std.meta.Refused } {
+    if name == "" || chars(name) > 32 { fail refuse(field, "the name `$name` needs 1 to 32 characters") }
+    let bytes: [u8] = name
+    for c in bytes {
+        let allowed = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '\'' || c >= 0x80
+        if !allowed { fail refuse(field, "the name `$name` may only have lowercase letters, digits, `-`, `_` and `'`") }
+    }
+}
+
+priv fn check_menu_name(field: str, name: str) fails { std.meta.Refused } {
+    if name.trim() == "" || chars(name) > 32 { fail refuse(field, "the name `$name` needs 1 to 32 characters") }
+}
+
+/// The doc comment on one line.
+priv fn description_of(field: str, doc: str) -> str fails { std.meta.Refused } {
+    let text = std.text.join([line.trim() for line in doc.lines() if line.trim() != ""], " ")
+    if text == "" { fail refuse(field, "it needs a doc comment (`/// ...`), which Discord shows as its description") }
+    if chars(text) > 100 { fail refuse(field, "its doc comment is ${chars(text)} characters long, and Discord takes at most 100") }
+    text
+}
+
+priv fn localizations(field: str, text: str, is_name: bool) -> Option<Map<str, str>> fails { std.meta.Refused } {
+    if text == "" { return .None }
+    let found: Map<str, str> = Map.new()
+    for part in text.split("|") {
+        let at = part.find("=") catch { _ => fail refuse(field, "`$part` should be a language and its text, as `de=wurf`") }
+        let locale = part[0..at].clone().trim()
+        let value = part[at + 1..].clone().trim()
+        if !is_locale(locale) { fail refuse(field, "Discord has no language `$locale`") }
+        if is_name { check_slash_name(field, value)? }
+        else if value == "" || chars(value) > 100 { fail refuse(field, "the description for `$locale` needs 1 to 100 characters") }
+        found.insert(move locale, move value)
+    }
+    .Some(found)
+}
+
+priv fn words(text: str) -> Vec<str> { [word.clone() for word in text.split(" ") if word != ""] }
+
+priv fn permissions_of(field: str, text: str) -> Option<discord.Permissions> fails { std.meta.Refused } {
+    if text == "" { return .None }
+    let all = discord.Permissions {}
+    if text == "NONE" { return .Some(all) }
+    for word in words(text) {
+        let .Some(one) = permission_named(word) else { fail refuse(field, "`$word` isn't a permission in `discord.Permissions`") }
+        all = all.union(one)
+    }
+    .Some(all)
+}
+
+priv fn context_named(field: str, name: str) -> discord.InteractionContextType fails { std.meta.Refused } {
+    match name {
+        "Guild" => .Guild,
+        "BotDm" => .BotDm,
+        "PrivateChannel" => .PrivateChannel,
+        _ => fail refuse(field, "`$name` isn't one of Guild, BotDm and PrivateChannel"),
+    }
+}
+
+priv fn install_named(field: str, name: str) -> discord.ApplicationIntegrationType fails { std.meta.Refused } {
+    match name {
+        "GuildInstall" => .GuildInstall,
+        "UserInstall" => .UserInstall,
+        _ => fail refuse(field, "`$name` isn't one of GuildInstall and UserInstall"),
+    }
+}
+
+priv fn channel_type_named(field: str, name: str) -> discord.ChannelTypes fails { std.meta.Refused } {
+    match name {
+        "GuildText" => .GuildText,
+        "GuildVoice" => .GuildVoice,
+        "GuildCategory" => .GuildCategory,
+        "GuildAnnouncement" => .GuildAnnouncement,
+        "AnnouncementThread" => .AnnouncementThread,
+        "PublicThread" => .PublicThread,
+        "PrivateThread" => .PrivateThread,
+        "GuildStageVoice" => .GuildStageVoice,
+        "GuildForum" => .GuildForum,
+        _ => fail refuse(field, "`$name` isn't a type of channel in a server from `discord.ChannelTypes`"),
+    }
+}
+
+/// What a field's type means to Discord.
+priv struct ValueShape { type: discord.ApplicationCommandOptionType, min: i64 = 0, max: i64 = 0, is_choice: bool = false }
+
+priv fn shape_of(s: std.meta.Schema, field: str, ty: std.meta.Ty) -> ValueShape fails { std.meta.Refused } {
+    match s.types[ty.id] {
+        .Str => return ValueShape { type: .String },
+        .Bool => return ValueShape { type: .Boolean },
+        .Scalar { kind } => match kind {
+            .I64 => return ValueShape { type: .Integer, min: -MAX_WHOLE, max: MAX_WHOLE },
+            .U64 => return ValueShape { type: .Integer, max: MAX_WHOLE },
+            .I32 => return ValueShape { type: .Integer, min: -2_147_483_648, max: 2_147_483_647 },
+            .U32 => return ValueShape { type: .Integer, max: 4_294_967_295 },
+            .F64 => return ValueShape { type: .Number },
+            _ => {},
+        },
+        .Named { def, .. } => {
+            let info = std.meta.def_info(s, def)
+            match info.path {
+                "discord.User" | "discord.PrivateGuildMember" => return ValueShape { type: .User },
+                "discord.GuildRole" => return ValueShape { type: .Role },
+                "discord.Channel" => return ValueShape { type: .Channel },
+                "discord.Mentionable" => return ValueShape { type: .Mentionable },
+                "discord.Attachment" => return ValueShape { type: .Attachment },
+                _ => {},
+            }
+            if info.shape is .Enum { variants, .. } {
+                if is_plain(variants) { return ValueShape { type: .String, is_choice: true } }
+            }
+        },
+        _ => {},
+    }
+    fail refuse(field, "Discord has no option of this type. Take a str, bool, i64, u64, i32, u32, f64, User, PrivateGuildMember, GuildRole, Channel, Mentionable, Attachment, an enum with @derive(discord.Choice), or an Option of one")
+}
+
+priv struct FieldPlan { ty: std.meta.Ty, optional: bool, is_choice: bool, name: str, fallback: Option<std.meta.Literal> }
+
+priv fn check_limits(f: std.meta.Field, shape: ValueShape, mut option: discord.OptionDefinition) fails { std.meta.Refused } {
+    let label = f.name
+    let (is_text, is_number) = (option.type == .String && !shape.is_choice, option.type == .Integer || option.type == .Number)
+    let has_min = std.meta.has_attr(f.attrs, "min")?
+    let has_max = std.meta.has_attr(f.attrs, "max")?
+    if (has_min || has_max) && !is_number { fail refuse(label, "`min` and `max` are for numbers. Text has `min_length` and `max_length`") }
+    if option.type == .Integer {
+        let min = std.meta.attr_int(f.attrs, "min", shape.min)?
+        let max = std.meta.attr_int(f.attrs, "max", shape.max)?
+        if min < shape.min || max > shape.max || min > max { fail refuse(label, "`min` and `max` have to be in order and fit the type, from ${shape.min} to ${shape.max}") }
+        option.min_value = .Some(.Integer(min))
+        option.max_value = .Some(.Integer(max))
+    } else if option.type == .Number {
+        let (min, max) = (std.meta.attr_int(f.attrs, "min", 0)?, std.meta.attr_int(f.attrs, "max", 0)?)
+        if has_min && has_max && min > max { fail refuse(label, "`min` is above `max`") }
+        if has_min { option.min_value = .Some(.Number(min.to_f64())) }
+        if has_max { option.max_value = .Some(.Number(max.to_f64())) }
+    }
+
+    let has_min_length = std.meta.has_attr(f.attrs, "min_length")?
+    let has_max_length = std.meta.has_attr(f.attrs, "max_length")?
+    if (has_min_length || has_max_length) && !is_text { fail refuse(label, "`min_length` and `max_length` are for text") }
+    let min_length = std.meta.attr_int(f.attrs, "min_length", 0)?
+    let max_length = std.meta.attr_int(f.attrs, "max_length", 6000)?
+    if min_length < 0 || max_length < 1 || max_length > 6000 || min_length > max_length {
+        fail refuse(label, "`min_length` goes from 0 and `max_length` from 1, both up to 6000, and in order")
+    }
+    if has_min_length { option.min_length = .Some(min_length.to_u64()) }
+    if has_max_length { option.max_length = .Some(max_length.to_u64()) }
+
+    let channels = std.meta.attr_str(f.attrs, "channels", "")?
+    if channels != "" && option.type != .Channel { fail refuse(label, "`channels` is for a `discord.Channel`") }
+    for name in words(channels) { option.channel_types.push(channel_type_named(label, name)?) }
+
+    option.autocomplete = std.meta.attr_bool(f.attrs, "autocomplete")?
+    if option.autocomplete && !is_text && !is_number { fail refuse(label, "only text and numbers can have `autocomplete`") }
+}
+
+priv fn only_for_variants(f: std.meta.Field) fails { std.meta.Refused } {
+    for attr in f.attrs {
+        match attr.key {
+            "kind" | "permissions" | "contexts" | "installs" | "nsfw" | "launch" =>
+                fail refuse(f.name, "`${attr.key}` belongs on the command, not on an option"),
+            _ => {},
+        }
+    }
+}
+
+priv fn only_for_fields(v: std.meta.Variant) fails { std.meta.Refused } {
+    for attr in v.attrs {
+        match attr.key {
+            "min" | "max" | "min_length" | "max_length" | "channels" | "autocomplete" =>
+                fail refuse(v.name, "`${attr.key}` belongs on an option, not on the command"),
+            _ => {},
+        }
+    }
+}
+
+priv fn plan_field(s: std.meta.Schema, f: std.meta.Field) -> (FieldPlan, discord.OptionDefinition) fails { std.meta.Refused } {
+    only_for_variants(f)?
+    let inner = std.meta.instance_item(s, f.ty, "std.Option")
+    let ty = inner ?? f.ty
+    let shape = shape_of(s, f.name, ty)?
+    let name = std.meta.attr_str(f.attrs, "name", f.name)?
+    check_slash_name(f.name, name)?
+    let fallback: Option<std.meta.Literal> = match f.default {
+        .Required => .None,
+        .Literal { value } => .Some(value.clone()),
+        .Computed if inner.is_some() => .None,
+        .Computed => fail refuse(f.name, "its default has to be a plain number, text or bool. For anything else take an `Option`"),
+    }
+    let optional = inner.is_some() || fallback.is_some()
+    let option = discord.OptionDefinition {
+        type: shape.type,
+        name: name.clone(),
+        name_localizations: localizations(f.name, std.meta.attr_str(f.attrs, "names", "")?, true)?,
+        description: description_of(f.name, f.doc)?,
+        description_localizations: localizations(f.name, std.meta.attr_str(f.attrs, "descriptions", "")?, false)?,
+        required: !optional,
+    }
+    check_limits(f, shape, mut option)?
+    (FieldPlan { ty, optional: inner.is_some(), is_choice: shape.is_choice, name, fallback }, option)
+}
+
+priv fn kind_of(v: std.meta.Variant) -> discord.ApplicationCommandType fails { std.meta.Refused } {
+    match std.meta.attr_variant(v.attrs, "kind")? ?? "Slash" {
+        "User" => .User,
+        "Message" => .Message,
+        "EntryPoint" => .PrimaryEntryPoint,
+        _ => .Chat,
+    }
+}
+
+/// Everything about a variant's command but its options.
+priv fn define_command(v: std.meta.Variant) -> discord.CommandDefinition fails { std.meta.Refused } {
+    only_for_fields(v)?
+    let kind = kind_of(v)?
+    let has_description = kind == .Chat || kind == .PrimaryEntryPoint
+    let snake = std.text.camel_case(v.name, '_')
+    let name = std.meta.attr_str(v.attrs, "name", if has_description { snake } else { in_words(snake, '_') })?
+    if has_description { check_slash_name(v.name, name)? } else { check_menu_name(v.name, name)? }
+    let names = std.meta.attr_str(v.attrs, "names", "")?
+    let contexts = [context_named(v.name, word)? for word in words(std.meta.attr_str(v.attrs, "contexts", "")?)]
+    let installs = [install_named(v.name, word)? for word in words(std.meta.attr_str(v.attrs, "installs", "")?)]
+    let launch = std.meta.attr_bool(v.attrs, "launch")?
+    if launch && kind != .PrimaryEntryPoint { fail refuse(v.name, "`launch` is for `kind: .EntryPoint`") }
+    discord.CommandDefinition {
+        type: kind,
+        name,
+        name_localizations: localizations(v.name, names, has_description)?,
+        description: if has_description { description_of(v.name, v.doc)? } else { "" },
+        description_localizations: localizations(v.name, std.meta.attr_str(v.attrs, "descriptions", "")?, false)?,
+        default_member_permissions: permissions_of(v.name, std.meta.attr_str(v.attrs, "permissions", "")?)?,
+        contexts: if contexts.is_empty() { .None } else { .Some(contexts) },
+        integration_types: if installs.is_empty() { .None } else { .Some(installs) },
+        nsfw: std.meta.attr_bool(v.attrs, "nsfw")?,
+        handler: if kind != .PrimaryEntryPoint { .None } else if launch { .Some(.DiscordLaunchActivity) } else { .Some(.AppHandler) },
+    }
+}
+
+priv fn is_plain(variants: Vec<std.meta.Variant>) -> bool { variants.all({ v => v.fields.is_empty() }) }
+
+priv fn variants_of(s: std.meta.Schema, ty: std.meta.Ty) -> Vec<std.meta.Variant> {
+    if s.types[ty.id] is .Named { def, .. } {
+        if std.meta.def_info(s, def).shape is .Enum { variants, .. } { return variants.clone() }
+    }
+    []
+}
+
+/// The enum with subcommands that a variant holds.
+priv fn nested_in(s: std.meta.Schema, v: std.meta.Variant) -> Option<std.meta.Ty> {
+    if v.fields.len() == 1 && std.meta.has_impl(s, v.fields[0].ty) { .Some(v.fields[0].ty) } else { .None }
+}
+
+/// Checks the enum inside a command, which may hold one more level.
+priv fn check_nested(s: std.meta.Schema, label: str, ty: std.meta.Ty, depth: u64) fails { std.meta.Refused } {
+    if depth > 2 { fail refuse(label, "Discord has no more levels than command, group and subcommand") }
+    let inner = variants_of(s, ty)
+    if inner.is_empty() || inner.len() > MAX_OPTIONS { fail refuse(label, "a command or group has 1 to 25 subcommands, not ${inner.len()}") }
+    for v in inner {
+        if v.positional && !is_plain(variants_of(s, v.fields[0].ty)) { check_nested(s, label, v.fields[0].ty, depth + 1)? }
+    }
+}
+
+priv struct Names { definitions: std.meta.Def, add_choices: std.meta.Def, add_options: std.meta.Def, required: std.meta.Def,
+    optional: std.meta.Def, with_default: std.meta.Def, target: std.meta.Def, unknown: std.meta.Def, inner: std.meta.Def, value: std.meta.Def }
+
+priv fn names_of(s: std.meta.Schema) -> Names fails { std.meta.Refused } {
+    Names {
+        definitions: std.meta.declared_use(s, "discord.interactions.definitions")?,
+        add_choices: std.meta.declared_use(s, "discord.interactions.add_choices")?,
+        add_options: std.meta.declared_use(s, "discord.interactions.add_options")?,
+        required: std.meta.declared_use(s, "discord.interactions.required")?,
+        optional: std.meta.declared_use(s, "discord.interactions.optional")?,
+        with_default: std.meta.declared_use(s, "discord.interactions.with_default")?,
+        target: std.meta.declared_use(s, "discord.interactions.target")?,
+        unknown: std.meta.declared_use(s, "discord.interactions.unknown_command")?,
+        inner: std.meta.declared_use(s, "discord.interactions.subcommand_of")?,
+        value: std.meta.declared_use(s, "discord.OptionValue")?,
+    }
+}
+
+priv fn read_field(mut b: std.meta.Builder, names: Names, call: std.meta.Expr, plan: FieldPlan) -> std.meta.Expr {
+    let ty = plan.ty
+    let name = plan.name
+    if plan.optional { return quote { $(names.optional)::<$ty>($call, $name)? } }
+    if plan.fallback is .Some(literal) {
+        let fallback = std.meta.push_expr(mut b, .Lit { lit: literal.clone() })
+        return quote { $(names.with_default)::<$ty>($call, $name, $fallback)? }
+    }
+    quote { $(names.required)::<$ty>($call, $name)? }
+}
+
+@budget(max_steps: 40000000)
+pub fn derive_commands(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let names = names_of(s)?
+    let .Enum { linear: false, variants } = std.meta.def_info(s, s.target).shape else { fail refuse("", "only an enum can have the commands of a bot") }
+    if variants.is_empty() || variants.len() > MAX_COMMANDS { fail refuse("", "a bot has 1 to 100 commands, not ${variants.len()}") }
+    let b = std.meta.builder(s)
+    let call = std.meta.param(mut b, 0)
+    let target = s.target
+    let known: Vec<discord.CommandDefinition> = []
+    let additions: Vec<std.meta.Expr> = []
+    let arms: Vec<std.meta.MatchArm> = []
+    let all = std.meta.local(mut b, "all")
+    for v in variants {
+        let command = define_command(v)?
+        for other in known {
+            if other.name == command.name && other.type == command.type { fail refuse(v.name, "two commands have the name `${command.name}`") }
+        }
+        let at = known.len()
+        let variant = v.name
+        let inits: Vec<std.meta.FieldInit> = []
+        if command.type == .User || command.type == .Message {
+            let wanted = if command.type == .User { "a `User` or `PrivateGuildMember`" } else { "a `Message`" }
+            if v.fields.len() != 1 { fail refuse(v.name, "it needs one field, $wanted") }
+            let field = v.fields[0]
+            let path = if s.types[field.ty.id] is .Named { def, .. } { std.meta.def_info(s, def).path } else { "" }
+            let fits = if command.type == .User { path == "discord.User" || path == "discord.PrivateGuildMember" } else { path == "discord.Message" }
+            if !fits { fail refuse(field.name, "it has to be $wanted") }
+            let ty = field.ty
+            inits.push(std.meta.FieldInit { name: field.name.clone(), value: quote { $(names.target)::<$ty>($call)? } })
+        } else if command.type == .PrimaryEntryPoint {
+            if !v.fields.is_empty() { fail refuse(v.name, "an entry point has no options") }
+        } else if nested_in(s, v) is .Some(ty) {
+            check_nested(s, v.name, ty, 1)?
+            let trait_def = s.trait_def
+            additions.push(quote { $(names.add_options)(mut $all, $at, $trait_def.definitions::<$ty>()) })
+            inits.push(std.meta.FieldInit { name: v.fields[0].name.clone(), value: quote { $trait_def.read::<$ty>($(names.inner)($call)?)? } })
+        } else {
+            if v.positional { fail refuse(v.name, "give its fields names: they're the names of the options") }
+            if v.fields.len() > MAX_OPTIONS { fail refuse(v.name, "a command has at most 25 options, not ${v.fields.len()}") }
+            for f in v.fields {
+                let (plan, option) = plan_field(s, f)?
+                if command.options.any({ o => o.name == option.name }) { fail refuse(f.name, "two options have the name `${option.name}`") }
+                if option.required && command.options.any({ o => !o.required }) { fail refuse(f.name, "it's required, so it has to stand before the optional ones") }
+                if plan.is_choice {
+                    let ty = plan.ty
+                    let i = command.options.len()
+                    additions.push(quote { $(names.add_choices)(mut $all, $at, $i, $(names.value).choices::<$ty>()) })
+                }
+                command.options.push(move option)
+                inits.push(std.meta.FieldInit { name: f.name.clone(), value: read_field(mut b, names, call, plan) })
+            }
+        }
+        let made = if inits.is_empty() { std.meta.enum_unit(mut b, target, variant) }
+            else if v.positional { std.meta.positional_variant(mut b, target, variant, inits) }
+            else { std.meta.push_expr(mut b, .EnumInit { ty: target, variant: variant.clone(), type_args: [], fields: inits }) }
+        arms.push(std.meta.arm(mut b, std.meta.str_pat(mut b, command.name), made))
+        known.push(move command)
+    }
+    let json = std.json.encode(known)
+    let list = std.meta.trait_fns(s)?[0].return_type
+    let steps: Vec<std.meta.Step> = [.Let { name: "all", ty: list, value: quote { $(names.definitions)($json) } }]
+    for addition in additions { steps.push(.Do { expr: addition }) }
+    let definitions = std.meta.seq(mut b, steps, all)
+    let read = quote { match $call.name { ..$arms, _ => fail $(names.unknown)($call) } }
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "definitions", overflow: .Default, body: definitions },
+        std.meta.ImplFn { name: "read", overflow: .Default, body: read },
+    ])
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_choice(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let .Enum { linear: false, variants } = std.meta.def_info(s, s.target).shape else { fail refuse("", "only an enum can be a list of choices") }
+    if variants.is_empty() || variants.len() > MAX_OPTIONS { fail refuse("", "Discord takes 1 to 25 choices, not ${variants.len()}. For more, take text with `autocomplete`") }
+    let b = std.meta.builder(s)
+    let target = s.target
+    let rows: Vec<std.meta.ListItem> = []
+    let arms: Vec<std.meta.MatchArm> = []
+    let seen: Vec<str> = []
+    for v in variants {
+        if !v.fields.is_empty() { fail refuse(v.name, "a choice has no fields") }
+        let key = std.text.camel_case(v.name, '_')
+        let name = std.meta.attr_str(v.attrs, "name", in_words(key, '_'))?
+        if name == "" || chars(name) > 100 { fail refuse(v.name, "a choice's name needs 1 to 100 characters") }
+        if seen.contains(name) { fail refuse(v.name, "two choices have the name `$name`") }
+        seen.push(name.clone())
+        rows.push(.Value { expr: quote { ($key, $name) } })
+        let unit = std.meta.enum_unit(mut b, target, v.name)
+        arms.push(std.meta.arm(mut b, std.meta.str_pat(mut b, key), quote { std.Option.Some { value: $unit } }))
+    }
+    let choices = std.meta.push_expr(mut b, .List { items: rows, clause: .None })
+    let text = std.meta.declared_use(s, "discord.interactions.choice_text")?
+    let choice_list = std.meta.declared_use(s, "discord.interactions.choice_list")?
+    let value = std.meta.param(mut b, 0)
+    let self_type = std.meta.named_ty(mut b, target)
+    let from_value = quote { match $text($value) { ..$arms, _ => std.Option.None } }
+    let as_option: Vec<std.meta.ImplFn> = [
+        std.meta.ImplFn { name: "from_value", overflow: .Default, body: from_value },
+        std.meta.ImplFn { name: "expected", overflow: .Default, body: quote { "one of the choices" } },
+        std.meta.ImplFn { name: "choices", overflow: .Default, body: quote { $choice_list($choices) } },
+    ]
+    std.meta.items(b, [
+        .Impl { trait_def: s.trait_def, self_type, fns: [] },
+        .Impl { trait_def: std.meta.declared_use(s, "discord.OptionValue")?, self_type, fns: as_option },
+    ])
+}

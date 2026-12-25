@@ -11,6 +11,8 @@ pub enum Error {
     Transport { detail: str },
     /// The answer isn't what this version expects.
     Decode { detail: str },
+    /// Discord would refuse this, so it wasn't sent.
+    Invalid { detail: str },
     /// The task that made the request was cancelled.
     Cancelled,
 }
