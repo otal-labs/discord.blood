@@ -13,6 +13,8 @@ const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 // Fast libraries get more events, so every measurement lasts long enough to trust.
 const LIBRARIES = {
   blood: { name: 'discord.blood', cmd: [at('bin/client')], count: 2_000_000 },
+  // The same bot, decoding only the three fields it reads. No other library here offers that, so it's a row of its own.
+  bloodfields: { name: 'discord.blood, 3 fields only', cmd: [at('bin/client')], count: 2_000_000, env: { BLOOD_FIELDS: '1' }, scenarios: ['message'] },
   discordgo: { name: 'discordgo', cmd: [at('rivals/discordgo/bin/client')], count: 100_000 },
   discordjs: { name: 'discord.js', cmd: [process.execPath, at('rivals/discordjs/client.mjs')], count: 100_000 },
   discordnet: { name: 'Discord.Net', cmd: [at('rivals/discordnet/bin/out/discordnet')], count: 100_000 },
@@ -29,7 +31,7 @@ async function measure(library, scenario) {
   let client, timer;
   try {
     const port = await line(server);
-    client = spawn(library.cmd[0], library.cmd.slice(1), { env: { ...env, PORT: port }, stdio: ['ignore', 'pipe', 'inherit'] });
+    client = spawn(library.cmd[0], library.cmd.slice(1), { env: { ...env, ...library.env, PORT: port }, stdio: ['ignore', 'pipe', 'inherit'] });
     const result = JSON.parse(await Promise.race([line(client), new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error(`${library.name} timed out`)), args.timeout * 1000);
     })]));
@@ -42,9 +44,10 @@ const only = args.only?.split(',') ?? Object.keys(LIBRARIES);
 const picked = only.filter((key) => existsSync(LIBRARIES[key].cmd.at(-1)));
 const report = {};
 for (const scenario of args.scenario.split(',')) {
-  const samples = Object.fromEntries(picked.map((key) => [key, []]));
-  for (let run = 0; run < Number(args.runs); run++) for (const key of picked) samples[key].push(await measure(LIBRARIES[key], scenario));
-  report[scenario] = Object.fromEntries(picked.map((key) => [LIBRARIES[key].name,
+  const running = picked.filter((key) => LIBRARIES[key].scenarios?.includes(scenario) ?? true);
+  const samples = Object.fromEntries(running.map((key) => [key, []]));
+  for (let run = 0; run < Number(args.runs); run++) for (const key of running) samples[key].push(await measure(LIBRARIES[key], scenario));
+  report[scenario] = Object.fromEntries(running.map((key) => [LIBRARIES[key].name,
     Object.fromEntries(Object.keys(samples[key][0]).map((field) => [field, median(samples[key].map((s) => s[field]))]))]));
 }
 if (args.json) console.log(JSON.stringify(report, null, 2));
