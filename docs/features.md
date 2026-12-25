@@ -1,9 +1,16 @@
+---
+title: Features
+description: One struct and one file for each command, button, form, job or trigger, listed by a script.
+---
+
 # Features
 
 A bot that does more than a few things is easier to keep as one struct for each: a command, a button, a form, a job. The struct is one use
 of the feature, so its fields are what somebody chose or typed. What it does is a function beside it.
 
 ```blood
+namespace acme
+
 /// Rolls a die
 @derive(discord.Feature)
 @discord.Feature(cooldown: 3)
@@ -15,52 +22,58 @@ struct Roll {
 fn Roll.run(roll: Roll, ctx: discord.Context) needs { std.sys.Clock, discord.Rest } fails { discord.Error } {
     ctx.reply("You rolled ${std.sys.Clock.now() / 1000 % roll.sides + 1}.")?
 }
+```
 
-@deriver(discord.features, attr_owner: discord.Feature, uses: [
-    Roll, Roll.run,
-    discord.Help, discord.Help.run,
-])
-trait Bot {}
+To add a feature to a bot:
 
-@derive(Bot)
-fn features(call: discord.Call) {}
+1. Write its file, anywhere in the bot's folder.
+2. Run `blood run list.blood`.
+
+That's also what to do after renaming or deleting one.
+
+## Setting it up
+
+You need the `package.blood` of the first bot in the [README](../README.md) and two more files beside it. `main.blood` has nothing about the
+single features:
+
+```blood
+namespace acme
 
 pub fn main() needs { std.sys.Env } fails { discord.Error } {
     provide { http.Client.Host, discord.Settings.Of(discord.Config.from_env()), discord.Live } {
-        discord.run_features() { call => Bot_for_features(call) }?
+        discord.run_features(Features_for_bot)?
     }
 }
 ```
 
-`run_features` registers the commands, asks Discord for the events and intents the features need, starts the jobs and passes everything that
-happens to the feature it belongs to. It asks for nothing that no feature wants.
+The other is `list.blood`, the script that lists them. Keep it with the bot's code:
 
-[examples/features](../examples/features) is a whole bot with one file per feature.
-
-## The list
-
-Blood shows a derive only what it's given by name, so the bot names its features once, in `uses`: each struct and then its functions. That
-is the one line a new feature costs outside of its own file. The rest around it stays as it is: `Bot` and `features` can have any names, and
-the derive writes a function with both, here `Bot_for_features`.
-
-What the list doesn't make sense of is an error when the bot is compiled:
-
-- a feature without its function, or a function that nothing would call
-- two commands with one name, or two buttons whose custom IDs start the same
-- a function for an event that Discord doesn't have, or with another event's type
-- a cron line that isn't one or never comes round
-
-A feature that isn't in the list at all is something the compiler can't see. One test finds it:
-
-```blood
-test "every feature is in the list" {
-    provide { std.sys.Host } { assert discord.testing.unlisted_features("src")? == [] }
-}
+```sh
+curl -O https://raw.githubusercontent.com/otal-labs/discord.blood/main/examples/features/list.blood
 ```
 
-It reads the `.blood` files in the folder and its subfolders, here `src`, and returns the structs and functions that are missing.
+It writes `features.blood` beside `main.blood`, with every feature in that folder and the ones below, in whatever namespaces they are.
+That's where `Features_for_bot` comes from. Commit both files.
 
-**An enum or features?** [An enum of commands](commands.md) with one handler is less to write for a bot with a few small commands. Take
+`run_features` registers the commands, asks Discord for the events and intents the features need, starts the jobs and passes everything that
+happens to the feature it belongs to. It asks for nothing that no feature wants. [examples/features](../examples/features) is a whole bot.
+
+### When something is wrong
+
+| | |
+|---|---|
+| You forgot to run it after adding a feature | `blood test` fails. The test comes with `features.blood`, and its name is the command to run |
+| You forgot after renaming or deleting one | `blood check` says that a name in `features.blood` is not bound. Run the script. It works even while the bot doesn't compile |
+| You want to know in CI, without the bot's tests | `blood run list.blood -- --check` writes nothing, says what is new or gone, and fails |
+| A feature or its function is `priv` | The script says which. The list is a file of its own and can't name them |
+
+These are errors when the bot is compiled:
+
+- a feature without its function, or a function for an event that Discord doesn't have, or with another event's type
+- two commands with one name, or two buttons whose custom IDs start the same
+- a cron line that isn't one or never comes round
+
+**An enum or features?** [An enum of commands](commands.md) with one handler is less to set up for a bot with a few small commands. Take
 features once the bot has jobs, triggers or buttons, or more than one file. A program uses one or the other.
 
 ## What a feature can be
@@ -79,6 +92,9 @@ features once the bot has jobs, triggers or buttons, or more than one file. A pr
 | `kind: .Trigger` | An answer to messages that its own function picks | `matches(shout: Shout, message: discord.Message) -> bool`, which can't fail, and `run` as for `text` |
 | `reaction: "⭐"` | An answer to reactions. A server's own emoji is `"name:id"` | `added(star: Star, reaction: discord.MessageReactionAdd)`, `removed(star: Star, reaction: discord.MessageReactionRemove)`, or one of them |
 | `kind: .Events` | Anything else that happens | One for each event, named after it in `discord.Event`: `guild_member_add(welcome: Welcome, joined: discord.GuildMemberAdd)`. `unknown(added: Added, event: discord.Event)` gets those without a type, such as the webhook events of a bot over HTTP |
+
+In a feature for reactions or events, make a helper function of your own `priv`. Any other function there counts as one for an event, so that a
+misspelled event is an error and not something that never happens.
 
 Slash and menu commands take every attribute from [Commands](commands.md), on the struct and on its fields: `permissions`, `contexts`,
 `names`, `min`, `channels` and so on. It's `@discord.Feature` here instead of `@discord.Commands`.
@@ -225,8 +241,23 @@ With `log_channel` in the `Config`, unexpected errors are posted to that channel
 
 ## Help
 
-`discord.Help, discord.Help.run` in the list is a ready `/help`. It shows the commands that whoever asks may use in that place, going by
-their permissions. Discord also lets a server change who may use a command. That takes a request to find out, so `/help` doesn't know of it.
+`ctx.show_help()` answers with the commands of the bot, so `/help` is a feature like any other:
+
+```blood
+/// Shows what this bot can do
+@derive(discord.Feature)
+struct Help {}
+
+fn Help.run(help: Help, ctx: discord.Context) needs { discord.Bot, discord.Rest } fails { discord.Error } { ctx.show_help()? }
+```
+
+Only whoever asks sees the answer, and it has only the commands that their permissions and the kind of channel allow. Two things it doesn't
+know:
+
+- **What a server has changed.** In its settings under Integrations, a server can give a command to other people or channels, or take it away.
+  Discord tells a bot about that only on request, so `/help` may show a command that Discord then refuses, or leave out one that somebody was
+  given.
+- **Your own checks.** A command whose function fails with `Refused` for this user is still shown.
 
 ## Testing
 
@@ -235,22 +266,41 @@ their permissions. Discord also lets a server change who may use a command. That
 ```blood
 test "roll answers" {
     provide { discord.testing.Offline } {
-        discord.testing.feed(discord.testing.command("roll", options: [("sides", .Integer(1))])) { call => Bot_for_features(call) }
+        discord.testing.feed(discord.testing.command("roll", options: [("sides", .Integer(1))]), Features_for_bot)
         assert discord.testing.replies() == ["You rolled 1."]
     }
 }
 ```
 
 `discord.testing.click(Count { to: 4 })?` clicks a button, `discord.testing.modal("Feedback", [("text", "good")])?` submits a form, and
-`discord.testing.run_job("Morning") { call => Bot_for_features(call) }?` runs a job now. [Testing](testing.md) has the rest.
+`discord.testing.run_job("Morning", Features_for_bot)?` runs a job now. [Testing](testing.md) has the rest.
 
 ## Running it
 
 | | |
 |---|---|
-| `discord.run_features()` | Through the gateway |
-| `discord.run_features_with_cache()` | With a [cache](cache.md) |
-| `discord.serve_features(port)` | [Over HTTP](http.md). Discord sends no messages, reactions or members this way, and the log warns if a feature waits for some |
+| `discord.run_features(Features_for_bot)` | Through the gateway |
+| `discord.run_features_with_cache(Features_for_bot)` | With a [cache](cache.md) |
+| `discord.serve_features(port, Features_for_bot)` | [Over HTTP](http.md). Discord sends no messages, reactions or members this way, and the log warns if a feature waits for some |
 
 `Config` is the same as for `discord.run`. While you write the bot, `register_in` puts the commands into one server, where they show up at
 once. `events` is only needed for what a handler waits for itself, such as `.MessageCreate` for `discord.wait_for_message`.
+
+## Writing the list yourself
+
+`features.blood` is ordinary code, and `list.blood` only saves you from typing it. To write it by hand, leave the script out:
+
+```blood
+namespace acme
+
+@deriver(discord.features, attr_owner: discord.Feature, uses: [
+    acme.Roll, acme.Roll.run,
+])
+trait Features {}
+
+@derive(Features)
+fn bot(call: discord.Call) {}
+```
+
+`uses` has each struct and then its functions. Without `attr_owner` the list can't see what `@discord.Feature(...)` says, and the bot refuses
+to start.

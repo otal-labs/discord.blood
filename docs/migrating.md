@@ -20,7 +20,7 @@ description: discord.js and Discord.Net side by side with discord.blood.
 | Button | `new ButtonBuilder()` | `ComponentBuilder.WithButton` | `discord.ui.button(id, "Label")?` |
 | State in an ID | Text you split yourself | `[ComponentInteraction("vote:*")]` | `@derive(discord.CustomId)` |
 | Wait for a click | `awaitMessageComponent` | `InteractionUtility.WaitForInteractionAsync` | `discord.wait_for_click` |
-| One class per command | A folder that `client.commands` is filled from | `InteractionModuleBase`, found by `AddModulesAsync` | [A struct per feature](features.md), named once in the bot's list |
+| One class per command | A folder that `client.commands` is filled from | `InteractionModuleBase`, found by `AddModulesAsync` | [A struct per feature](features.md), found by `blood run list.blood` |
 | A check for several commands | A function of your own | `[RequireContext]`, `PreconditionAttribute` | A function that fails with `.Refused`, called with `?` |
 | A cooldown | A `Collection` of your own | Your own `PreconditionAttribute` | `cooldown: 10`, or `ctx.cooldown` |
 | A job by the clock | `node-cron` | A timer of your own | `@discord.Feature(job: "0 9 * * *")` |
@@ -34,8 +34,8 @@ description: discord.js and Discord.Net side by side with discord.blood.
 What differs most:
 
 - **There is one handler, or a struct for each feature.** The handler of `discord.run` gets an `Update` and matches on it. With
-  [features](features.md) each struct has its own functions, as a module or command class has. Blood has no reflection, so instead of being
-  found by a scan of the program they are named in one list, and a test finds the one you forgot.
+  [features](features.md) each struct has its own functions, as a module or command class has. Blood has no reflection, so they aren't found when
+  the bot starts. A script finds them in the source: add a file, then run `blood run list.blood`.
 - **Objects don't have methods that send requests.** It's `discord.rest.delete_message(channel_id, message_id)?` instead of
   `message.delete()`. A function's `needs { discord.Rest }` says that it talks to Discord.
 - **Handlers run on threads, not on an event loop.** Waiting is fine, up to `Config.handlers` of them at once.

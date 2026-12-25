@@ -41,6 +41,15 @@ const sections: Section[] = [
 		pages: [
 			spec('running', 'Running a bot', 'The functions that run a bot, its settings, and what its handler gets.', ['interactions/run', 'interactions/settings', 'interactions/update', 'interactions/bot', 'interactions/log', 'interactions/join_voice']),
 			spec('commands', 'Commands', 'The derive for commands, its attributes, and registering by hand.', ['interactions/commands/commands', 'interactions/commands/values', only('interactions/commands/derive', 'CommandAttrs', 'ChoiceAttrs', 'CommandKind'), 'interactions/commands/definition', 'interactions/commands/register']),
+			spec('features', 'Features', 'The derive for features and its attributes, running a bot made of them, and cron lines.', [
+				'interactions/features/feature',
+				only('interactions/features/derive', 'FeatureAttrs', 'FeatureKind'),
+				'interactions/features/run',
+				'interactions/features/list',
+				'interactions/features/reply',
+				only('interactions/features/help', 'Context.show_help'),
+				'interactions/features/cron',
+			]),
 			spec('context', 'Context', 'Answering an interaction, checking who may do it, and waiting for the next one.', ['interactions/context', 'interactions/checks', 'interactions/typing', 'interactions/wait']),
 			spec('components', 'Components', 'Short functions for buttons, menus, layouts and forms, and the IDs they carry.', ['interactions/ui', 'interactions/custom_id', only('interactions/custom_id_derive', 'CustomIdAttrs', 'IdPart')]),
 			spec('http-interactions', 'Interactions over HTTP', 'The endpoint Discord calls, and its webhook events.', [only('interactions/http', 'Endpoint', 'MAX_AGE_SECONDS'), 'interactions/webhook_event']),
@@ -113,7 +122,7 @@ const sections: Section[] = [
 // Public in Blood, because the library's parts are namespaces of one package, but not made for bots.
 const INTERNAL = [
 	'cache/apply', 'cache/store', 'core/bells', 'gateway/fleet', 'gateway/mail', 'gateway/members', 'gateway/shard', 'interactions/board', 'interactions/commands/limits', 'interactions/commands/names',
-	'interactions/commands/runtime', 'interactions/commands/sync', 'interactions/cooldowns', 'interactions/desk', 'interactions/dispatch', 'interactions/listen', 'interactions/message', 'rest/limiter',
+	'interactions/commands/runtime', 'interactions/commands/sync', 'interactions/cooldowns', 'interactions/desk', 'interactions/dispatch', 'interactions/features/about', 'interactions/features/conduct', 'interactions/features/derive_list', 'interactions/features/runtime', 'interactions/listen', 'interactions/message', 'rest/limiter',
 	'voice/dave/', 'voice/mls/', 'voice/ogg', 'voice/transport', 'ws/',
 ];
 

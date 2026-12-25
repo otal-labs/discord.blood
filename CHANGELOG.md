@@ -8,12 +8,12 @@ One struct for each thing a bot does. [docs/features.md](docs/features.md) is th
 
 **Added**
 
-- `@derive(discord.Feature)` makes a struct a command, a button, a form, a job, or an answer to messages, reactions or events. The bot lists
-  its features once and runs with `discord.run_features`, `run_features_with_cache` or `serve_features`. Events and intents follow from the
-  list. The compiler refuses two commands with one name, custom IDs that collide, bad cron lines and functions that nothing would call.
-- For these: cooldowns, switching one off, `discord.Help` as a ready `/help`, and `Config.log_channel` for unexpected errors.
+- `@derive(discord.Feature)` makes a struct a command, a button, a form, a job, or an answer to messages, reactions or events. `blood run list.blood`
+  finds them and writes the bot's list, which runs with `discord.run_features`, `run_features_with_cache` or `serve_features`. Events and
+  intents follow from it. The compiler refuses two commands with one name, custom IDs that collide, bad cron lines and functions that nothing would call.
+- For these: cooldowns, switching one off, `ctx.show_help` for a `/help`, and `Config.log_channel` for unexpected errors.
 - `discord.Cron` reads cron lines, and `Message.reply` answers a message.
-- `discord.testing` has `feed`, `run_job`, `menu_command`, `typing` and `unlisted_features`, which finds what the list has forgotten.
+- `discord.testing` has `feed`, `run_job`, `menu_command` and `typing`.
 
 **Changed**
 

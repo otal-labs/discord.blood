@@ -29,7 +29,7 @@ test "roll answers" {
 
 For any other event, build the `discord.Event` yourself.
 
-A bot made of [features](features.md) gets the same events with `discord.testing.feed` instead of `discord.handle`.
+A bot made of [features](features.md) gets the same events with `discord.testing.feed(event, Features_for_bot)` instead of `discord.handle`.
 
 Users, roles and channels in options are IDs, and the objects come beside them, as Discord sends them:
 

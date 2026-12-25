@@ -29,27 +29,29 @@ pub struct OutOfDate {}
 pub struct NothingWritten {}
 
 pub fn main() fails { std.sys.IoError, std.Malformed, OutOfDate, NothingWritten } {
-    provide { std.sys.Host } {
-        let is_check = std.os.args().any { arg => arg == "--check" }
-        let found = find(read_sources()?)
-        for note in found.notes { std.sys.Stdio.eprintln("note: $note") }
-        if !found.problems.is_empty() {
-            for problem in found.problems { std.sys.Stdio.eprintln(problem) }
-            fail NothingWritten {}
-        }
-        let is_current = true
-        for list in found.lists {
-            let changes = changes_of(list)?
-            if changes.is_empty() { std.sys.Stdio.eprintln("${list.path} is up to date (${list.features} features)."); continue }
-            for change in changes { std.sys.Stdio.eprintln(change) }
-            if is_check { is_current = false; continue }
-            std.sys.write_text(list.path, list.text)?
-            std.sys.Stdio.eprintln("Wrote ${list.path} (${list.features} features).")
-        }
-        if !is_current {
-            std.sys.Stdio.eprintln("Run `$COMMAND` in the bot's folder.")
-            fail OutOfDate {}
-        }
+    provide { std.sys.Host } { if std.os.args().contains("--check") { check()? } else { write()? } }
+}
+
+priv fn check() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, OutOfDate } {
+    let wrong = out_of_date()?
+    for line in wrong { std.sys.Stdio.eprintln(line) }
+    if !wrong.is_empty() { fail OutOfDate {} }
+    std.sys.Stdio.eprintln("Every list is up to date.")
+}
+
+priv fn write() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, NothingWritten } {
+    let found = find(read_sources()?)
+    for note in found.notes { std.sys.Stdio.eprintln("note: $note") }
+    if !found.problems.is_empty() {
+        for problem in found.problems { std.sys.Stdio.eprintln(problem) }
+        fail NothingWritten {}
+    }
+    for list in found.lists {
+        let changes = changes_of(list)?
+        if changes.is_empty() { std.sys.Stdio.eprintln("${list.path} is up to date (${list.features} features)."); continue }
+        for change in changes { std.sys.Stdio.eprintln(change) }
+        std.sys.write_text(list.path, list.text)?
+        std.sys.Stdio.eprintln("Wrote ${list.path} (${list.features} features).")
     }
 }
 

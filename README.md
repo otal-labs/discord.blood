@@ -116,7 +116,7 @@ fn Morning.run(morning: Morning, due: discord.Timestamp) needs { discord.Rest } 
 }
 ```
 
-[Features](docs/features.md) has the rest.
+Adding one is a new file and `blood run list.blood`. [Features](docs/features.md) has the rest.
 
 The `caps` say what the bot may touch. Blood asks for them again for the packages that `http` uses, which are the three `grants`.
 
