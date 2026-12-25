@@ -78,6 +78,8 @@ pub shareable service Runner {
     fn run_shard(index: u64)
     fn next_batch(worker: u64) -> Option<Batch>
     fn recycle(move batch: Batch)
+    /// Values of an event that couldn't be read, by their paths.
+    fn gave_up(_event: str, _lost: Vec<str>) {}
     fn end_events()
     fn is_stopping() -> bool
     fn finish() -> Vec<SavedSession> fails { RunError }
@@ -112,14 +114,25 @@ pub layer discord.gateway.Client.Live(move config: Config): discord.gateway.Clie
     }
     fn run_shard(index: u64) { shard_loop(fleet, index) }
     fn next_batch(worker: u64) -> Option<Batch> { (try fleet.lanes[worker].recv()).ok() }
+    fn gave_up(event: str, lost: Vec<str>) { log_lost(event, lost) }
     fn recycle(move batch: Batch) { recycle_batch(fleet, move batch) }
     fn end_events() { for lane in fleet.lanes { lane.close() } }
     fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
     fn finish() -> Vec<SavedSession> fails { RunError } {
-        let (refusal, ended) = fleet.shared.with { mut s => (s.refusal, std.mem.take(mut s.ended)) }
-        if refusal is .Some(why) { fail RunError.Refused(why) }
-        ended
+        finish_fleet(fleet)?
     }
+}
+
+/// Says which values of an event couldn't be read. What they were may be a user's, so it stays out of the log.
+pub fn log_lost(event: str, lost: Vec<str>) needs { std.Log } {
+    std.Log.warn("$event had values that don't fit, which are left out: ${std.text.join(lost, ", ")}")
+}
+
+/// Shared by all layers, so that none forgets the sessions.
+priv fn finish_fleet(fleet: Fleet) -> Vec<SavedSession> fails { RunError } {
+    let (refusal, ended) = fleet.shared.with { mut s => (s.refusal, std.mem.take(mut s.ended)) }
+    if refusal is .Some(why) { fail RunError.Refused(why) }
+    ended
 }
 
 /// How long `run` waits for a signal before it looks whether the shards are done.
@@ -166,8 +179,11 @@ priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_even
                         let .Ok(env) = (try Envelope.parse(message_of(batch, i))) else { continue }
                         if !is_decoded {
                             on_envelope(env)
-                        } else if (try discord.Event.decode(env)) is .Ok(event) {
+                        } else {
+                            let lost: Vec<str> = []
                             // One that isn't even JSON has nothing to show.
+                            let .Ok(event) = (try discord.Event.decode_noting(env, mut lost)) else { continue }
+                            if !lost.is_empty() { Runner.gave_up(std.text.from_utf8_lossy(env.name), lost) }
                             on_event(event)
                         }
                     }

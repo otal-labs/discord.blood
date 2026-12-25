@@ -9,9 +9,19 @@ pub fn replace_commands(application_id: discord.Snowflake, guild_id: Option<disc
         route = "/applications/{application_id}/guilds/{guild_id}/commands"
         path = "/applications/$application_id/guilds/$guild/commands"
     }
+    // Discord has these only for commands that are everywhere. It refuses the first, and never sends the others back.
+    if guild_id.is_some() {
+        wanted = [discord.CommandDefinition { contexts: .None, integration_types: .None, ..one.clone() } for one in wanted if one.type != .PrimaryEntryPoint]
+    }
+    for command in wanted {
+        let size = command_chars(command)
+        if size > MAX_COMMAND_CHARS {
+            fail .Invalid { detail: "the command `${command.name}` has $size characters in its names, descriptions and values, and Discord takes 8000" }
+        }
+    }
     let ask = discord.rest.Request { method: .Get, route: "GET $route", path: "$path?with_localizations=true" }
     let live: Vec<discord.CommandDefinition> = discord.Rest.execute(ask)?.json_list()?
-    if !wanted.any({ command => command.type == .PrimaryEntryPoint }) {
+    if guild_id.is_none() && !wanted.any({ command => command.type == .PrimaryEntryPoint }) {
         // Discord makes this one for an app with an Activity, and refuses a list without it.
         for command in live { if command.type == .PrimaryEntryPoint { wanted.push(command.clone()) } }
     }

@@ -52,16 +52,12 @@ priv fn wait_for(kind: interactions.WatchKind, options: WaitOptions, accept: (Ev
     let filter = interactions.Filter {
         kind, guild_id: options.guild_id, channel_id: options.channel_id, message_id: options.message_id, user_id: options.user_id,
     }
-    let inbox: std.sync.Channel<Event> = std.sync.Channel.unbounded()
-    let watch = Bot.watch(filter, inbox.sink())
-    let until = std.sys.Clock.now() + options.seconds * 1_000_000_000
-    let found: Option<Event> = .None
-    while found.is_none() {
-        let .Ok(event) = inbox.recv_timeout(until.saturating_sub(std.sys.Clock.now())) else { break }
-        if accept(event) { found = .Some(event) } else { Bot.hand_back(watch, move event) }
+    let watch = Bot.watch(filter)
+    defer Bot.unwatch(watch)
+    let until = std.sys.Clock.now().saturating_add(options.seconds.saturating_mul(1_000_000_000))
+    loop {
+        let .Some(event) = Bot.next_for(watch, until) else { return .None }
+        if accept(event) { return .Some(event) }
+        Bot.hand_back(watch, move event)
     }
-    Bot.unwatch(watch)
-    // What came after the last look belongs to somebody else.
-    inbox.close_drain { move event => Bot.hand_back(watch, move event) }
-    found
 }

@@ -20,6 +20,8 @@ pub struct Config {
 /// What the gateway has told so far. Pass every event to `update`, first thing in the handler. Everything returned is
 /// a copy, so it stays as it was when the cache moves on.
 pub shareable service discord.cache.Cache {
+    /// What it was told to keep.
+    fn config() -> Config
     fn update(event: discord.Event)
     fn guild(guild: discord.Snowflake) -> Option<Guild>
     fn guild_ids() -> Vec<discord.Snowflake>
@@ -43,6 +45,7 @@ pub layer discord.cache.Cache.Memory(config: Config): discord.cache.Cache needs 
     let store: Store = new_store()
     defer drop_store(move store)
 
+    fn config() -> Config { config }
     fn update(event: discord.Event) { apply(store, config, event) }
     fn guild(guild: discord.Snowflake) -> Option<Guild> { read(store, guild) { g => .Some(g.guild.clone()) } }
     fn guild_ids() -> Vec<discord.Snowflake> { all_guild_ids(store) }

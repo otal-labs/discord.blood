@@ -14,179 +14,161 @@ pub struct Filter {
 @derive(std.Copy, std.Eq, std.Show)
 pub enum WatchKind { Click, Modal, Message, Reaction, Voice }
 
-/// What `discord.run` needs besides `Bot`: the events on their way to the handlers, and how many threads handle them.
-/// A handler that waits for a click gives its place to another thread, so that waiting ones can't use up the bot.
+/// What `discord.run` needs besides `Bot`: the events on their way to the handlers. A handler that waits for a click
+/// gives its place to another thread, so that waiting ones can't use up the bot.
 pub shareable service Queue {
-    fn push(move event: discord.Event)
-    /// False if there is no room.
-    fn push_now(move event: discord.Event) -> bool
-    /// Says that `threads` threads call `next` from now on, for `handlers` handlers at once.
-    fn open(handlers: u64, threads: u64)
-    /// The next one that nobody waits for. `.None` once `end` was called and all are handled.
+    /// How many handlers may run at once besides those that wait, and how many events may wait for one.
+    fn open(handlers: u64, room: u64)
+    /// Hands over an event, and never waits. False if there is no room or the bot has stopped. The log says so too.
+    fn push(move event: discord.Event) -> bool
+    /// The next event nobody waits for. `.None` once `end` was called. Call `done` when it's handled.
     fn next() -> Option<discord.Event>
+    fn done()
+    /// Ends every `next` and every wait. Events that no handler has begun with are refused.
     fn end()
 }
 
-pub struct Desk {
-    state: std.sync.Mutex<DeskState>,
-    queued: std.sync.Channel<Queued>,
-    /// One message for each parked thread that has to go on.
-    recall: std.sync.Channel<bool>,
-}
+/// `Board` for many threads. Events are boxed, because they're large and change hands under the lock.
+pub struct Desk { state: std.sync.Mutex<DeskState>, refused: std.sync.Atomic<u64> }
 
-priv linear struct DeskState { watches: Vec<Watch>, last_watch: u64, turns: Map<str, u64>, ended: bool, staff: Staff }
-
-/// The threads that handle events.
-@derive(std.Copy)
-priv struct Staff {
-    /// How many handlers may run at once, not counting those that wait.
-    handlers: u64 = 0,
-    threads: u64 = 0,
-    /// Handlers that wait for an event.
-    waiting: u64 = 0,
-    /// Threads that take no events, because `handlers` others do.
-    parked: u64 = 0,
-}
-
-priv linear struct Watch { id: u64, filter: Filter, to: std.sync.Sink<discord.Event> }
-
-/// `after` is the last watch that has seen the event.
-priv struct Queued { event: discord.Event, after: u64 }
-
-/// How many events may wait for a handler. Past it, the shards wait too.
-priv const MAX_QUEUED: u64 = 1024
-/// How many cooldowns are kept before the expired ones are thrown out.
-priv const MANY_TURNS: u64 = 4096
+priv linear struct DeskState { board: Board<Filter, std.Box<discord.Event>>, bells: discord.Bells }
 
 pub fn open_desk() -> Desk {
-    Desk {
-        state: std.sync.Mutex.new(DeskState { watches: Vec.new_linear(), last_watch: 0, turns: Map.new(), ended: false, staff: Staff {} }),
-        queued: std.sync.Channel.new(MAX_QUEUED),
-        recall: std.sync.Channel.unbounded(),
-    }
+    Desk { state: std.sync.Mutex.new(DeskState { board: Board {}, bells: discord.Bells.new() }), refused: std.sync.Atomic.new(0u64) }
 }
 
 pub fn close_desk(move desk: Desk) {
-    let Desk { state, queued, recall } = move desk
-    let DeskState { watches, .. } = state.into_inner()
-    watches.drain_with { move watch => watch.drop() }
-    queued.release()
-    recall.release()
+    let Desk { state, .. } = move desk
+    let DeskState { bells, .. } = state.into_inner()
+    bells.close()
 }
 
-priv fn Watch.drop(move watch: Watch) {
-    let Watch { to, .. } = move watch
-    to.release()
+/// Wakes whoever the board names. Belongs at the end of everything that changes it.
+priv fn DeskState.ring(mut s: DeskState) {
+    for id in std.mem.take(mut s.board.wake) { s.bells.ring(id) }
 }
 
-pub fn take_turn(desk: Desk, key: str, every_ms: u64, now: u64) -> Option<u64> {
+/// Logs that events have gone lost: the 1st, 2nd, 4th, 8th, so that a flood doesn't fill the log as well.
+priv fn note_refused(desk: Desk, count: u64) needs { std.Log } {
+    if count == 0 { return }
+    let before = desk.refused.fetch_add(count, .AcqRel)
+    if before == 0 || (before + count).leading_zeros() < before.leading_zeros() {
+        std.Log.error("${before + count} events were refused so far, because all handlers are busy and the queue is full, or the bot has stopped")
+    }
+}
+
+pub fn open_places(desk: Desk, handlers: u64, room: u64) {
     desk.state.with { mut s =>
-        let until = s.turns.lookup_str(key) ?? 0
-        if until > now { Option.Some(until - now) } else {
-            if s.turns.len() >= MANY_TURNS { s.turns.retain({ _, until => until > now }) }
-            s.turns.insert(key.clone(), now + every_ms)
-            Option<u64>.None
-        }
+        s.board.places = handlers
+        s.board.room = room
     }
 }
 
-pub fn add_watch(desk: Desk, filter: Filter, move to: std.sync.Sink<discord.Event>) -> u64 {
-    desk.state.with { mut s =>
-        s.last_watch += 1
-        let watch = Watch { id: s.last_watch, filter: filter.clone(), to }
-        if s.ended { watch.drop() } else {
-            s.watches.push_linear(move watch)
-            s.staff.waiting += 1
-            fill_place(desk, mut s.staff)
-        }
-        s.last_watch
+pub fn push_event(desk: Desk, move event: discord.Event) -> bool needs { std.Log } {
+    let boxed = std.Box.new(move event)
+    let is_taken = desk.state.with { mut s =>
+        let is_taken = s.board.push(move boxed)
+        s.ring()
+        is_taken
     }
+    if !is_taken { note_refused(desk, 1) }
+    is_taken
 }
 
-pub fn remove_watch(desk: Desk, id: u64) {
-    desk.state.with { mut s =>
-        let found: Option<u64> = .None
-        let watches: [Watch] = s.watches.view_linear()
-        for i in 0..watches.len() { if watches[i].id == id { found = .Some(i) } }
-        if found is .Some(i) {
-            if (try s.watches.remove(i)) is .Ok(watch) { watch.drop() }
-            s.staff.waiting -= 1
-        }
-    }
-}
-
-pub fn open_staff(desk: Desk, handlers: u64, threads: u64) {
-    desk.state.with { mut s => s.staff = Staff { handlers, threads, ..s.staff } }
-}
-
-/// Lets another thread do the work of a handler that has begun to wait.
-priv fn fill_place(desk: Desk, mut staff: Staff) {
-    if staff.parked > 0 && staff.threads < staff.handlers + staff.waiting + staff.parked {
-        staff.parked -= 1
-        let _ = desk.recall.try_send(true)
-    }
-}
-
-/// Keeps the thread here for as long as there are enough others.
-priv fn park_if_spare(desk: Desk) {
-    let is_spare = desk.state.with { mut s =>
-        let spare = !s.ended && s.staff.threads > s.staff.handlers + s.staff.waiting + s.staff.parked
-        if spare { s.staff.parked += 1 }
-        spare
-    }
-    if is_spare { let _ = try desk.recall.recv() }
-}
-
-pub fn enqueue(desk: Desk, move event: discord.Event, after: u64) {
-    let .Some(left) = offer(desk, move event, after) else { return }
-    // It's closed only when the bot has stopped, and then nobody is left to handle the event.
-    let _ = desk.queued.send(Queued { event: left, after })
-}
-
-/// Returns false instead of waiting for room. A handler that waited here could wait for itself.
-pub fn enqueue_now(desk: Desk, move event: discord.Event, after: u64) -> bool {
-    let .Some(left) = offer(desk, move event, after) else { return true }
-    desk.queued.try_send(Queued { event: left, after }).is_ok()
-}
-
-/// Also ends every wait, so that a stopping bot doesn't take as long as its handlers' patience.
-pub fn end_queue(desk: Desk) {
-    desk.queued.close()
-    desk.recall.close()
-    desk.state.with { mut s =>
-        s.ended = true
-        s.staff.waiting = 0
-        while (try s.watches.pop_linear()) is .Ok(watch) { watch.drop() }
-    }
-}
-
-pub fn next_unclaimed(desk: Desk) -> Option<discord.Event> {
-    park_if_spare(desk)
+pub fn next_event(desk: Desk) -> Option<discord.Event> {
     loop {
-        let .Ok(queued) = (try desk.queued.recv()) else { return .None }
-        // Somebody may have begun to wait for it since.
-        let left = offer(desk, move queued.event, queued.after)
-        if left.is_some() { return left }
+        let bell = discord.new_bell()
+        let turn = desk.state.with { mut s =>
+            let turn = s.board.take()
+            if turn is .Sleep(id) { s.bells.hang(id, bell.share()) }
+            s.ring()
+            turn
+        }
+        match move turn {
+            .Event(event) => { bell.release(); return .Some(event.take()) },
+            .Over => { bell.release(); return .None },
+            .Sleep(id) => if !discord.sleep_until_rung(move bell, .None) {
+                desk.state.with { mut s =>
+                    s.board.leave(id)
+                    s.bells.ring(id)
+                    s.ring()
+                }
+                return .None
+            },
+        }
     }
 }
 
-/// Gives the event to the oldest watch after `after` that it fits, or returns it.
-priv fn offer(desk: Desk, move event: discord.Event, after: u64) -> Option<discord.Event> {
+pub fn finish_event(desk: Desk) {
     desk.state.with { mut s =>
-        let left: Option<discord.Event> = .Some(event)
-        let watches: [Watch] = s.watches.view_linear()
-        for i in 0..watches.len() {
-            if watches[i].id <= after { continue }
-            let .Some(one) = std.mem.take(mut left) else { break }
-            if !fits(watches[i].filter, one) { left = .Some(one); continue }
-            match watches[i].to.try_send(move one) {
-                .Ok(_) => break,
-                .Err(.Full { item }) | .Err(.Closed { item }) => left = .Some(item),
-            }
-        }
-        left
+        s.board.done()
+        s.ring()
     }
 }
+
+pub fn add_watch(desk: Desk, filter: Filter) -> u64 {
+    desk.state.with { mut s =>
+        let id = s.board.watch(filter.clone())
+        s.ring()
+        id
+    }
+}
+
+/// The longest sleep in one go, because the system's clock can't hold just any number.
+priv const LONG_NS: u64 = 3_600_000_000_000
+
+/// Waits for the watch's next event until the clock shows `until_ns`. `.None` also if the bot stops or the task is
+/// cancelled.
+pub fn next_for_watch(desk: Desk, watch: u64, until_ns: u64) -> Option<discord.Event> needs { std.sys.Clock } {
+    loop {
+        let left = until_ns.saturating_sub(std.sys.Clock.now())
+        let bell = discord.new_bell()
+        let turn = desk.state.with { mut s =>
+            let turn = s.board.poll(watch)
+            if turn is .Sleep(_) && left > 0 { s.bells.hang(watch, bell.share()) }
+            turn
+        }
+        match move turn {
+            .Event(event) => { bell.release(); return .Some(event.take()) },
+            .Over => { bell.release(); return .None },
+            .Sleep(_) => {
+                if left == 0 { bell.release(); return .None }
+                if !discord.sleep_until_rung(move bell, .Some(std.num.min(left, LONG_NS))) && std.tasks.scope_cancelled() { return .None }
+            },
+        }
+    }
+}
+
+pub fn remove_watch(desk: Desk, watch: u64) needs { std.Log } {
+    let lost = desk.state.with { mut s =>
+        let lost = s.board.unwatch(watch)
+        s.bells.ring(watch)
+        s.ring()
+        lost
+    }
+    note_refused(desk, lost)
+}
+
+pub fn hand_back(desk: Desk, watch: u64, move event: discord.Event) needs { std.Log } {
+    let boxed = std.Box.new(move event)
+    let is_taken = desk.state.with { mut s =>
+        let is_taken = s.board.hand_back(watch, move boxed)
+        s.ring()
+        is_taken
+    }
+    if !is_taken { note_refused(desk, 1) }
+}
+
+pub fn end_events(desk: Desk) needs { std.Log } {
+    let lost = desk.state.with { mut s =>
+        let lost = s.board.end()
+        s.ring()
+        lost
+    }
+    note_refused(desk, lost)
+}
+
+impl Wants<std.Box<discord.Event>> for Filter { fn wants(filter: Self, event: std.Box<discord.Event>) -> bool { fits(filter, event.view()) } }
 
 priv fn agrees(wanted: Option<discord.Snowflake>, found: Option<discord.Snowflake>) -> bool { wanted.is_none() || wanted == found }
 

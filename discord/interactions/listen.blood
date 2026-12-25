@@ -22,11 +22,11 @@ priv fn count_threads(others: u64) -> u64 needs { discord.Settings, Queue, std.t
     let settings = discord.Settings.read()
     let handlers = std.num.max(settings.handlers, 1)
     let limit = std.tasks.Tasks.carrier_limit()
-    if others + handlers >= limit {
+    if others.saturating_add(handlers) >= limit {
         fail .CannotRun { detail: "$handlers handlers and $others threads for the network are more than the $limit this system allows" }
     }
     let threads = handlers + std.num.min(settings.waiting_handlers, (limit - others - handlers).saturating_sub(SPARE_THREADS))
-    Queue.open(handlers, threads)
+    Queue.open(handlers, settings.queued_events)
     threads
 }
 
@@ -39,8 +39,68 @@ pub fn watch_signals() -> std.sys.SignalWatcher needs { std.sys.Signals } fails 
     std.sys.Signals.open([.Int, .Term]) catch { std.sys.IoError { kind, .. } => fail no_signals(kind) }
 }
 
-pub fn listen() needs { Queue, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
-    let _ = discord.gateway.run({ event => Queue.push(event.clone()) }) catch {
+/// Where a bot's events come from. It isn't a function that `conduct` gets, because `std.sys.Signals` can't go into one.
+pub service Source {
+    /// How many threads it takes itself.
+    fn threads() -> u64
+    /// Puts events into the `Queue` until the bot stops.
+    fn listen(signals: std.sys.SignalWatcher) fails { discord.Error }
+}
+
+pub layer Source.Gateway: Source needs { Queue, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } {
+    fn threads() -> u64 { gateway_threads() }
+    fn listen(signals: std.sys.SignalWatcher) fails { discord.Error } { listen_to_gateway()? }
+}
+
+/// The cache sees the events of each guild in their order, before a handler gets them.
+pub layer Source.GatewayWithCache: Source
+    needs { Queue, discord.Settings, discord.cache.Cache, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } {
+    fn threads() -> u64 { gateway_threads() }
+    fn listen(signals: std.sys.SignalWatcher) fails { discord.Error } { listen_with_cache()? }
+}
+
+pub layer Source.Http(port: u16): Source needs { discord.Settings, http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
+    fn threads() -> u64 { 1 }
+    fn listen(signals: std.sys.SignalWatcher) fails { discord.Error } { listen_http(port, discord.Settings.read().public, signals)? }
+}
+
+/// Runs a bot: registers its commands, handles what `Source` brings, and stops when that ends.
+pub fn conduct<C: discord.Commands>(handler: (discord.Update<C>) -> Result<(), discord.Error> from { handler })
+    needs { discord.Rest, discord.Settings, Queue, Source, std.Log, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
+    let threads = prepare<C>(Source.threads())?
+    let signals = watch_signals()?
+    let outcome: Result<(), discord.Error> = scope {
+        let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..threads {
+            running.push_linear(fork {
+                while Queue.next() is .Some(event) {
+                    discord.handle<C>(move event, handler)
+                    Queue.done()
+                }
+            })
+        }
+        let outcome: Result<(), discord.Error> = try Source.listen(signals)
+        Queue.end()
+        // What a handler still sends may go, but not wait for a rate limit.
+        discord.Rest.hurry(true)
+        // From here on a second Ctrl-C ends the process, should a handler never finish.
+        signals.close() ?? ()
+        running.drain_with { move task => task.join_ok() }
+        discord.Rest.hurry(false)
+        outcome
+    }
+    if outcome is .Err(error) { fail logged(error.clone()) }
+}
+
+priv fn gateway_threads() -> u64 needs { discord.gateway.Runner } {
+    let shape = discord.gateway.Runner.shape()
+    shape.shards.saturating_add(shape.workers)
+}
+
+priv fn listen_to_gateway() needs { Queue, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
+    let _ = discord.gateway.run_envelopes({ env =>
+        if (try discord.Event.decode(env)) is .Ok(event) { let _ = Queue.push(event) }
+    }) catch {
         discord.gateway.RunError.Refused(why) => fail refused(why),
         discord.gateway.RunError.TooManyShards { limit } => fail too_many_shards(limit),
         discord.gateway.RunError.OutOfDescriptors => fail out_of_descriptors(),
@@ -48,11 +108,22 @@ pub fn listen() needs { Queue, discord.gateway.Client, discord.gateway.Runner, s
     }
 }
 
-/// The cache sees the events of each guild in their order, before a handler gets them.
-pub fn listen_with_cache() needs { Queue, discord.cache.Cache, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
-    let _ = discord.gateway.run({ event =>
-        discord.cache.Cache.update(event)
-        Queue.push(event.clone())
+priv fn listen_with_cache()
+    needs { Queue, discord.Settings, discord.cache.Cache, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
+    let settings = discord.Settings.read()
+    let cached = discord.cache.Cache.config()
+    // The gateway is told the events it needs by the settings, so without this they'd be missing without a word.
+    if settings.cache != .Some(cached) {
+        fail .CannotRun { detail: "`Config.cache` has to be what `Cache.Memory` was given, or the cache misses events" }
+    }
+    let for_cache = discord.gateway.EventSet.of(cached.events())
+    // The cache needs events that the bot may not have asked for.
+    let for_handlers = settings.event_set()
+    let _ = discord.gateway.run_envelopes({ env =>
+        if (try discord.Event.decode(env)) is .Ok(event) {
+            if for_cache.contains(env.kind) { discord.cache.Cache.update(event) }
+            if for_handlers.contains(env.kind) { let _ = Queue.push(event) }
+        }
     }) catch {
         discord.gateway.RunError.Refused(why) => fail refused(why),
         discord.gateway.RunError.TooManyShards { limit } => fail too_many_shards(limit),

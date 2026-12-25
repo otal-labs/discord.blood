@@ -44,9 +44,9 @@ test "nulls the docs allow are read as missing" {
     assert event_of("VOICE_CHANNEL_EFFECT_SEND", r#"{"channel_id":"5","guild_id":"9","user_id":"3","emoji":null,"animation_type":null,"sound_id":42}"#)? is .VoiceChannelEffectSend(effect) && effect.sound_id == .Some(Snowflake.new(42))
 }
 
-test "an unknown event, or one with data that doesn't fit, arrives as raw JSON" {
+test "an unknown event, or one without an object, arrives as raw JSON" {
     assert event_of("BRAND_NEW", "{\"a\":[1]}")? == .Unknown { name: "BRAND_NEW", data: RawJson { text: "{\"a\":[1]}" } }
-    assert event_of("TYPING_START", "{\"user_id\":{}}")? == .Unknown { name: "TYPING_START", data: RawJson { text: "{\"user_id\":{}}" } }
+    assert event_of("TYPING_START", "[1]")? == .Unknown { name: "TYPING_START", data: RawJson { text: "[1]" } }
     let broken: Result<Event, std.json.Bad> = try event_of("BRAND_NEW", "{\"a\":")
     assert broken.is_err()
 }

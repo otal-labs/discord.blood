@@ -25,10 +25,11 @@ pub struct IdentifyLimit {
 }
 
 pub fn IdentifyLimit.new(limits: SessionLimits, now: u64) -> IdentifyLimit {
-    let max_concurrency = std.num.max(limits.max_concurrency, 1)
+    // Discord's largest bots have a few hundred. The limits only keep a nonsensical answer from hurting.
+    let max_concurrency = std.num.clamp(limits.max_concurrency, 1, 65_536)
     IdentifyLimit {
         limits: SessionLimits { max_concurrency, total: std.num.max(limits.total, 1), ..limits },
-        resets_at: now + limits.reset_after_ms,
+        resets_at: now + std.num.min(limits.reset_after_ms, DAY_MS),
         free_at: Vec.filled(max_concurrency, 0u64),
     }
 }

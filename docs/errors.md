@@ -22,6 +22,19 @@ discord.rest.delete_message(channel_id, message_id) catch {
 }
 ```
 
+## Values that don't fit
+
+Discord sometimes sends a value that its own documentation rules out, and a few come from users' own programs, such as the times in a
+status. One of them never costs the bot the whole event or answer:
+
+- The field gets its default: `.None`, 0, an empty text or an empty list.
+- An item of a list that can't be read is left out, and so is an object in it whose own `id` can't be read.
+- Only if the event's or answer's own `id` can't be read, or it isn't JSON, does it arrive as `Event.Unknown` or fail with `Decode`.
+
+If more than a few kinds of values are wrong, the whole fields around them go, so that a message made to be slow to read isn't. Events
+and requests over HTTP that had such values get a line in the log, with the fields' names but not what was in them. Answers of
+`discord.rest` don't. To see the names yourself, use `discord.decode_json_noting`.
+
 ## What users see
 
 If a handler for a command, click or form fails, the user gets "Something went wrong. Try again later.", and the error goes to the log.

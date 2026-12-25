@@ -28,7 +28,7 @@ pub enum Dialed { Open { socket: Socket }, Waiting { dialing: Dialing } }
 
 /// Looks the host up. The first `step` begins to connect.
 pub fn Dialing.start(url: str, options: Dial) -> Dialing needs { Host } fails { Error } {
-    let deadline = std.sys.Clock.now() + options.timeout_ms * 1_000_000
+    let deadline = std.sys.Clock.now().saturating_add(options.timeout_ms.saturating_mul(1_000_000))
     let target = http.ws_parse_url(url) catch { _ => fail Error.BadUrl }
     let is_secure = target.scheme == .Https
     if !is_secure && !options.allow_insecure { fail Error.Insecure }

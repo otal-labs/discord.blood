@@ -137,7 +137,7 @@ pub struct InputOptions {
     pub max_length: Option<i64> = .None,
 }
 
-/// `id` names the input when the modal comes back: `modal.text("name")`.
+/// `id` names the input when the modal comes back: `ctx.input_text("name")`.
 pub fn text_input(id: str, options: InputOptions = InputOptions {}) -> discord.LabelItem {
     .TextInput(discord.TextInputComponentForModalRequest {
         custom_id: id.clone(),

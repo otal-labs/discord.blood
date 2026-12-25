@@ -73,6 +73,8 @@ pub enum ConnectedAccountProviders {
     Xbox,
     Youtube,
     Domain,
+    AmazonMusic,
+    Crunchyroll,
     /// A value this version has no name for.
     Unknown(str),
 }
@@ -104,6 +106,8 @@ pub fn ConnectedAccountProviders.as_str(x: ConnectedAccountProviders) -> view st
         .Xbox => "xbox",
         .Youtube => "youtube",
         .Domain => "domain",
+        .AmazonMusic => "amazon-music",
+        .Crunchyroll => "crunchyroll",
         .Unknown(value) => value,
     }
 }
@@ -135,6 +139,8 @@ pub fn ConnectedAccountProviders.from_str(value: str) -> ConnectedAccountProvide
         "xbox" => .Xbox,
         "youtube" => .Youtube,
         "domain" => .Domain,
+        "amazon-music" => .AmazonMusic,
+        "crunchyroll" => .Crunchyroll,
         _ => .Unknown(value.clone()),
     }
 }

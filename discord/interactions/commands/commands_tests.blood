@@ -137,10 +137,40 @@ test "commands are registered only when they differ from what is live" {
 
 test "the entry point that Discord made is kept" {
     provide { discord.Rest.Stub } {
-        discord.RestStub.reply("GET /applications/{application_id}/guilds/{guild_id}/commands", 200, r#"[{"type":4,"name":"launch","description":"Launch","handler":2}]"#)
-        assert discord.register_commands<TagCommand>(discord.Snowflake.new(1), guild_id: .Some(discord.Snowflake.new(9)))?
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, r#"[{"type":4,"name":"launch","description":"Launch","handler":2}]"#)
+        assert discord.register_commands<TagCommand>(discord.Snowflake.new(1))?
         let sent: Vec<discord.CommandDefinition> = discord.RestStub.requests()[1].json()?
         assert [command.name.clone() for command in sent] == ["get", "edit", "launch"]
+    }
+}
+
+test "one guild gets only what Discord takes there, and only once" {
+    let (application, guild) = (discord.Snowflake.new(1), discord.Snowflake.new(9))
+    let route = "/applications/{application_id}/guilds/{guild_id}/commands"
+    provide { discord.Rest.Stub } {
+        discord.RestStub.reply("GET $route", 200, "[]")
+        assert discord.register_commands<TestCommand>(application, guild_id: .Some(guild))?
+        let sent: Vec<discord.CommandDefinition> = discord.RestStub.requests()[1].json()?
+        assert sent.all({ command => command.type != .PrimaryEntryPoint && command.contexts.is_none() }) && sent.len() == 4
+        // Discord answers with what it took.
+        discord.RestStub.reply("GET $route", 200, std.json.encode(sent))
+        assert !discord.register_commands<TestCommand>(application, guild_id: .Some(guild))?
+    }
+}
+
+test "a command over Discord's 8000 characters is refused before it's sent" {
+    let long = std.text.join(["é" for _ in 0..100u64], "")
+    let choices = [discord.ChoiceDefinition { name: long.clone(), value: .Text("0123456789") } for _ in 0..25u64]
+    // 10 for the command, and 2754 for each option: Discord counts characters, and only the longest language.
+    let german: Map<str, str> = Map.new()
+    german.insert("de", "a")
+    let option = discord.OptionDefinition { name: "abcd", name_localizations: .Some(german), description: "", choices }
+    let command = discord.CommandDefinition { name: "0123456789", options: [option.clone(), option.clone()] }
+    assert command_chars(command) == 5518
+    command.options.push(discord.OptionDefinition { type: .SubCommand, options: [move option] })
+    provide { discord.Rest.Stub } {
+        let sent = try replace_commands(discord.Snowflake.new(1), .None, [move command])
+        assert sent is .Err(.Invalid { .. }) && discord.RestStub.requests().is_empty()
     }
 }
 

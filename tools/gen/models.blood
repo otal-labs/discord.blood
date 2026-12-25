@@ -202,19 +202,21 @@ priv fn add_struct(mut g: Gen, spec: std.json.Value, name: str, schema: std.json
     code.push("@derive(std.Json, std.Eq, std.Show${if place.response { ", std.Default" } else { "" }})\npub struct $name {\n")
     let .Some(properties) = schema.get_view("properties") else { fail Unsupported { what: "$name has no properties" } }
     let fields = [field.clone() for field in keys(properties)]
+    for extra in EXTRA_FIELDS { if extra.owner == name && !fields.contains(extra.field) { fields.push(extra.field.clone()) } }
     if place.response {
-        for extra in EVENT_FIELDS { if extra.owner == name { fields.push(extra.field.clone()) } }
         // As Discord writes them, which lets the reader find each where it expects it.
         fields.sort_by({ a, b => wire_order(b, a) })
     }
     for field in fields {
-        for extra in EVENT_FIELDS {
-            if place.response && extra.owner == name && extra.field == field {
+        let .Some(property) = properties.get_view(field) else {
+            for extra in EXTRA_FIELDS {
+                if extra.owner != name || extra.field != field { continue }
                 push_doc(mut code, "    ", extra.about)
-                code.push("    pub $field: Option<${extra.type}>,\n")
+                code.push(if place.response { "    pub $field: Option<${extra.type}>,\n" }
+                    else { "    @std.Json(omit_empty: true) pub $field: Option<${extra.type}> = .None,\n" })
             }
+            continue
         }
-        let .Some(property) = properties.get_view(field) else { continue }
         // A file goes beside the JSON, so it's a parameter of the endpoint instead.
         if text(property, "contentEncoding") == "binary" { continue }
         let ty = type_of(mut g, spec, property, Place { owner: name.clone(), field: field.clone(), ..place })?
@@ -272,7 +274,7 @@ priv fn add_enum(mut g: Gen, name: str, schema_name: str, schema: std.json.Value
         rows.push((text(item, "title"), text(item, "description"), value.encode()))
     }
     for extra in EXTRA_VALUES {
-        if extra.schema == schema_name { rows.push((extra.title.clone(), "", "${extra.value}")) }
+        if extra.schema == schema_name { rows.push((extra.title.clone(), "", extra.value.clone())) }
     }
     for row in rows {
         let variant = camel(row.0)
@@ -336,10 +338,12 @@ priv fn add_union(mut g: Gen, spec: std.json.Value, move members: Vec<str>) -> s
 
 /// The values, as JSON, that `field` can have in this schema.
 priv fn tag_values(spec: std.json.Value, member: str, field: str) -> Vec<str> {
-    match find(spec, "components schemas $member properties $field") {
+    let values: Vec<str> = match find(spec, "components schemas $member properties $field") {
         .Some(property) => [value.encode() for value in items(property, "enum")],
         .None => [],
     }
+    for extra in EXTRA_TAGS { if extra.member == member && extra.field == field { values.push(extra.value.clone()) } }
+    values
 }
 
 /// The field that tells the members apart, or `""`.

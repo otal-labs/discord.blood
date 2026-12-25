@@ -27,6 +27,7 @@ priv layer FakeDiscord: http.App, FakeLog needs { std.sys.Clock } {
         b.add(.Get, "/voice/regions", 8)?
         b.add(.Get, "/sticker-packs", 9)?
         b.add(.Post, "/oauth2/token/revoke", 10)?
+        b.add(.Get, "/oauth2/@me", 11)?
     }
     fn handle(mut req: http.Request) -> http.Response {
         let now = now_ms()
@@ -65,7 +66,7 @@ priv fn Fake.answer(mut fake: Fake, req: http.Request, now: u64) -> http.Respons
                 .with_header("X-RateLimit-Remaining", "${4 - count}")
                 .with_header("X-RateLimit-Reset-After", "${(opened + 250 - now).to_f64() / 1000.0}")
         }
-        2 => http.Response.text(401, "{\"message\":\"401: Unauthorized\",\"code\":0}"),
+        2 | 11 => http.Response.text(401, "{\"message\":\"401: Unauthorized\",\"code\":0}"),
         3 => if before < 2 { http.Response.text(502, "<html>") } else { http.Response.text(200, "{\"username\":\"alice\"}") },
         4 => http.Response.no_content(),
         5 => http.Response.text(502, "<html>"),
@@ -160,6 +161,9 @@ test "the client retries what is safe, waits after a 429, and stops when the tok
                 let refused = try list_sticker_packs()
                 assert refused is .Err(.RateLimited { .. }) && times_seen("/sticker-packs") == 5
 
+                // This one takes only a user's token, so its 401 says nothing about the bot's.
+                assert (try get_my_oauth2_authorization()) is .Err(.Api(_)) && get_gateway()?.url != ""
+
                 assert (try get_my_user()) == .Err(.Unauthorized)
                 assert (try get_user(one)) == .Err(.Unauthorized)
                 assert times_seen("/users/@me") == 1 && times_seen("/users/1") == 3
@@ -173,3 +177,28 @@ test "the client retries what is safe, waits after a 429, and stops when the tok
 }
 
 priv fn times_seen(path: str) -> u64 needs { FakeLog } { FakeLog.seen().count({ seen => seen.path == path }) }
+
+test "a message goes again only if Discord can't have seen it" {
+    for (kind, tries) in [(http.RequestError.Timeout { phase: .Connect }, 4u64), (.Timeout { phase: .Header }, 1u64)] {
+        provide { std.sys.Clock.Live, http.Client.Stub(http.ClientStubConfig.empty()) } {
+            http.ClientStubCtrl.set_default_reply(.Some(.Err { kind: kind.clone() }))
+            let config = Config { auth: .Bot("made-up-token"), api: "https://example.com" }
+            provide { discord.Rest.Live(move config) } { assert !send_message(1) }
+            assert http.ClientStubCtrl.request_count() == tries
+        }
+    }
+}
+
+priv fn asked(path: str) -> Request { Request { method: .Get, route: "GET $path", path: path.clone() } }
+
+test "each kind of token is judged only by the endpoints that take it" {
+    for (path, by_bot, by_user) in [
+        ("/channels/1", true, false),
+        ("/users/@me", true, true),
+        ("/users/@me/connections", false, true),
+        ("/oauth2/@me", false, true),
+    ] {
+        assert judges_token(.Bot("a"), asked(path)) == by_bot && judges_token(.Bearer("a"), asked(path)) == by_user
+    }
+    assert !judges_token(.Bot("a"), Request { authorized: false, ..asked("/channels/1") })
+}

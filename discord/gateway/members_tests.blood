@@ -1,0 +1,15 @@
+namespace discord.gateway
+
+priv fn chunk(data: str) -> str { "{\"t\":\"GUILD_MEMBERS_CHUNK\",\"s\":1,\"op\":0,\"d\":{\"chunk_index\":0,\"nonce\":\"m1\",$data}}" }
+
+test "a part of the member list is whole or an error, whatever else in it can't be read" {
+    let whole = read_chunk(chunk(r#""chunk_count":2,"members":[{"nick":5,"user":{"id":"5"}}],"presences":[{"activities":[{"timestamps":{"start":-1}}]}]"#))?
+    assert whole.chunk_count == 2 && whole.members[0].user.id.value == 5
+    for data in [
+        r#""chunk_count":2,"members":[{"user":{"id":"5"}},7]"#,
+        r#""chunk_count":2,"members":[{"user":{"id":"x"}}]"#,
+        r#""chunk_count":2,"members":{}"#,
+        r#""chunk_count":-1,"members":[{"user":{"id":"5"}}]"#,
+        r#""chunk_count":2,"chunk_count":2,"members":[]"#,
+    ] { assert (try read_chunk(chunk(data))) is .Err(.Decode { .. }) }
+}

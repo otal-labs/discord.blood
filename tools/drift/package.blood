@@ -1,0 +1,5 @@
+Package {
+    name: "drift",
+    entry: "drift.main",
+    caps: [.Env, .Fs, .Stdio],
+}

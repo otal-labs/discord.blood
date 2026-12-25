@@ -23,8 +23,54 @@ test "leaving out a null keeps the nulls that mean something, and text that look
     assert tags.premium_subscriber.set
 }
 
-test "what is wrong for another reason still fails" {
-    for text in ["{\"name\":5}", "{\"name\":null", "null", "{\"name\":null,\"id\":[]}"] {
-        assert (try RawJson { text: text.clone() }.decode<GuildRole>()).is_err()
+test "a value that doesn't fit is given up by itself, and what is around it stays" {
+    let text = r#"{"id":"1","name":5,"roles":[{"id":"2","position":"high","color":7},"admin",{"id":"3"}],"features":["NEWS"],"max_members":1.5}"#
+    let lost: Vec<str> = []
+    let guild: Guild = decode_json_noting(text, mut lost)?
+    assert guild.id.value == 1 && guild.name == "" && guild.max_members == 0 && guild.features.len() == 1
+    assert [role.id.value for role in guild.roles] == [2, 3]
+    assert guild.roles[0].position == 0 && guild.roles[0].color == 7
+    assert lost == ["name", "roles[].position", "roles[]", "max_members"]
+}
+
+test "an object without a readable ID is left out, and at the top it is an error" {
+    let guild: Guild = decode_json(r#"{"id":"1","roles":[{"id":"two","name":"a"},{"id":"3","name":"b"}]}"#)?
+    assert [role.name.clone() for role in guild.roles] == ["b"]
+    for text in [r#"{"id":[],"name":"Acme"}"#, r#"{"id":"1""#, "[]", "5"] { assert (try decode_json<Guild>(text)).is_err() }
+}
+
+test "what a user's program or message says can't hide an event" {
+    for (kind, data) in [
+        ("MESSAGE_CREATE", r#"{"id":"1","channel_id":"2","content":"spam","nonce":1234567890123456789012345}"#),
+        ("MESSAGE_CREATE", r#"{"id":"1","channel_id":"2","content":"spam","embeds":[{"timestamp":"9999-12-31T23:59:59+00:00"}]}"#),
+        ("GUILD_CREATE", r#"{"id":"1","presences":[{"user":{"id":"3"},"activities":[{"name":"x","type":0,"timestamps":{"start":-1,"end":1507665886.5},"party":{"size":[-1,2]},"application_id":""}]}]}"#),
+    ] {
+        let event = Event.decode(gateway.Envelope.parse("{\"t\":\"$kind\",\"s\":1,\"op\":0,\"d\":$data}")?)?
+        assert !(event is .Unknown { .. })
+        if event is .GuildCreate(created) { assert created.presences[0].activities[0].name == "x" }
     }
+}
+
+/// Embeds that are wrong in thousands of places and in many ways.
+priv fn hostile_message() -> str {
+    let wrong = ["-1", "1.5", "\"x\"", "[]", "{}", "true"]
+    let fields = ["color", "title", "image", "footer", "fields", "timestamp", "author", "video"]
+    let embeds = ["{\"${fields[i % 8]}\":${wrong[(i / 8) % 6]},\"fields\":[{\"name\":$i,\"inline\":\"$i\"}]}" for i in 0..2000u64]
+    "{\"id\":\"1\",\"channel_id\":\"2\",\"author\":{\"id\":\"3\",\"username\":\"alice\"},\"content\":\"spam\",\"embeds\":[${std.text.join(embeds, ",")}]}"
+}
+
+test "a message with thousands of bad values arrives, after a bounded number of tries" {
+    let lost: Vec<str> = []
+    let message: Message = decode_json_noting(hostile_message(), mut lost)?
+    assert message.id.value == 1 && message.channel_id.value == 2 && message.content == "spam" && message.author.username == "alice"
+    // Every try gives up one more thing.
+    assert lost.len() <= 5
+}
+
+test "a number too long for a nonce is kept as text, and a date past 2262 is the last one there is" {
+    let nonce: Nonce = std.json.decode("1234567890123456789012345")?
+    assert nonce == .Text("1234567890123456789012345")
+    let (late, early): (Timestamp, Timestamp) = (std.json.decode("\"9999-12-31T23:59:59+00:00\"")?, std.json.decode("\"0001-01-01T00:00:00+00:00\"")?)
+    assert late.unix_ns == std.i64.MAX && early.unix_ns == std.i64.MIN
+    assert (try std.json.decode<Timestamp>("\"9999-13-31T23:59:59+00:00\"")).is_err()
 }
