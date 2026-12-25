@@ -100,7 +100,7 @@ priv fn way_of(name: str, attrs: Vec<std.meta.AttrArg>) -> Way fails { std.meta.
 
 priv fn words_for(way: Way) -> str {
     match way {
-        .Command => "a command, but on its options",
+        .Command => "a command",
         .Component => "a button or menu",
         .Form => "a form",
         .Job => "a job",
@@ -187,7 +187,7 @@ pub fn derive_feature(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
     let call = std.meta.param(mut b, 0)
     let target = s.target
     let self_type = std.meta.named_ty(mut b, target)
-    let about = About { name: info.name.clone(), path: info.path.clone(), is_off: std.meta.attr_bool(attrs, "disabled")? }
+    let about = About { name: info.name.clone(), path: info.path.clone(), words: attrs.len(), is_off: std.meta.attr_bool(attrs, "disabled")? }
     let extras: Vec<Addition> = []
     let inits: Vec<std.meta.FieldInit> = []
     let read = Option<std.meta.Expr>.None

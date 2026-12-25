@@ -6,6 +6,7 @@ pub fn conduct_features(features: (discord.Call) -> Vec<About> from { features }
     needs { discord.Bot, discord.Rest, discord.Settings, Queue, Source, std.Log, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
     let settings = discord.Settings.read()
     let known = learn(settings.log_channel, features)
+    if known.trouble != "" { fail logged(.CannotRun { detail: known.trouble.clone() }) }
     let jobs = [one.clone() for one in known.features if one.cron != "" && !one.is_off]
     let commands: Vec<discord.CommandDefinition> = []
     for one in known.features { if one.command is .Some(definition) { if !one.is_off { commands.push(definition.clone()) } } }

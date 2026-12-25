@@ -80,6 +80,15 @@ priv fn check_functions(one: Listed, way: Way, variants: Vec<std.meta.Variant>) 
     }
 }
 
+/// Two uses that Discord couldn't tell apart. `keys` has those of the features before this one.
+priv fn check_key(way: Way, key: str, path: str, keys: Vec<(str, str)>) fails { std.meta.Refused } {
+    for (other, owner) in keys {
+        if other != key { continue }
+        let what = if way == .Command { "are commands with the name" } else { "have custom IDs that start with" }
+        fail refuse("", "`$owner` and `$path` $what `${key[(key.find(":") ?? 0) + 1..]}`. Give one of them another `name`")
+    }
+}
+
 priv fn event_name(v: std.meta.Variant) -> str { std.text.camel_case(v.name, '_') }
 
 priv fn when(mut b: std.meta.Builder, cond: std.meta.Expr, body: std.meta.Expr) -> std.meta.Expr {
@@ -134,7 +143,8 @@ pub fn derive_list(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
         check_functions(one, way, variants)?
         let ty = std.meta.named_ty(mut b, one.def)
         let names = std.text.join(one.names, " ")
-        abouts.push(.Value { expr: quote { discord.interactions.about_of::<$ty>($names) } })
+        let words = one.attrs.len()
+        abouts.push(.Value { expr: quote { discord.interactions.about_of::<$ty>($names, $words) } })
         let is_off = std.meta.attr_bool(one.attrs, "disabled")?
         let name = one.name
         let cooldown = cooldown_of(one.path, one.attrs)?
@@ -147,12 +157,7 @@ pub fn derive_list(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
         }
         // A command that's switched off isn't there at all. An old button of one that is may still be clicked.
         if key != "" && !(is_off && way == .Command) {
-            for (other, path) in keys {
-                if other == key {
-                    let what = if way == .Command { "are commands with the name" } else { "have custom IDs that start with" }
-                    fail refuse("", "`$path` and `${one.path}` $what `${key[(key.find(":") ?? 0) + 1..]}`. Give one of them another `name`")
-                }
-            }
+            check_key(way, key, one.path, keys)?
             keys.push((key.clone(), one.path.clone()))
             if way == .Command {
                 let type = kind_of(one.attrs)?

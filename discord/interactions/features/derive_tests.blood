@@ -1,0 +1,29 @@
+namespace discord.interactions
+
+priv fn arg(key: str, move value: std.meta.AttrValue) -> std.meta.AttrArg { std.meta.AttrArg { key: key.clone(), value } }
+
+test "a feature is one thing, and takes only the words that mean something for it" {
+    let text = arg("text", .Str { value: "!ping" })
+    let cooldown = arg("cooldown", .Int { value: 3 })
+    assert way_of("Ping", [])? == .Command && way_of("Ping", [text.clone()])? == .Trigger && way_of("Ping", [cooldown.clone()])? == .Command
+    let wrongs: Vec<Vec<std.meta.AttrArg>> = [[text.clone(), cooldown.clone()], [text.clone(), arg("job", .Str { value: "* * * * *" })], [arg("text", .Str { value: "" })]]
+    for wrong in wrongs {
+        assert (try way_of("Ping", wrong)).is_err()
+    }
+}
+
+test "an emoji is itself, or the ID of a server's own" {
+    for (text, wanted) in [("⭐", "⭐"), ("1️⃣", "1️⃣"), ("party:42", "42")] { assert emoji_of("Star", text)? == wanted }
+    for wrong in ["star", ":star:", "party:"] { assert (try emoji_of("Star", wrong)).is_err() }
+}
+
+test "the list refuses two features with one name, and a function that nothing would call" {
+    let keys: Vec<(str, str)> = [("command:roll", "bot.Roll"), ("component:Vote", "bot.Vote")]
+    // A button and a command may share a name.
+    assert (try check_key(.Command, "command:Vote", "bot.Other", keys)).is_ok()
+    assert (try check_key(.Command, "command:roll", "bot.Other", keys)) is .Err(why) && why.reason.contains("`bot.Roll` and `bot.Other`")
+    for (names, is_right) in [("run", true), ("run suggest", true), ("suggest", false), ("run start", false)] {
+        let roll = Listed { def: std.meta.Def { id: 0 }, name: "Roll", path: "bot.Roll", attrs: [], fields: [], names: words(names) }
+        assert (try check_functions(roll, .Command, [])).is_ok() == is_right
+    }
+}

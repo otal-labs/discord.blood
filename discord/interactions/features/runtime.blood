@@ -1,7 +1,11 @@
 /// What the code of a bot's list calls. It isn't meant for a bot.
 namespace discord.interactions
 
-pub fn about_of<T: discord.Feature>(functions: str) -> About { About { functions: [name.clone() for name in functions.split(" ") if name != ""], ..T.about() } }
+/// `words` is how many words of `@discord.Feature(...)` the list has seen.
+pub fn about_of<T: discord.Feature>(functions: str, words: u64) -> About {
+    let about = T.about()
+    About { functions: [name.clone() for name in functions.split(" ") if name != ""], is_misread: about.words != words, ..about }
+}
 
 pub fn nothing() -> Vec<About> { [] }
 
@@ -96,6 +100,7 @@ priv fn report(call: discord.Call, name: str, error: discord.Error) needs { disc
 
 /// Takes one event through the bot's features.
 pub fn dispatch(move event: discord.Event, known: Known, features: (discord.Call) -> Vec<About> from { features }) needs { discord.Rest, std.Log } {
+    if known.trouble != "" { return std.Log.error(known.trouble) }
     let interaction = match move event {
         .InteractionCreate(interaction) => interaction,
         other => {
@@ -135,6 +140,8 @@ priv fn key_of_interaction(interaction: discord.Interaction) -> str {
 pub fn learn(log_channel: Option<discord.Snowflake>, features: (discord.Call) -> Vec<About> from { features }) -> Known {
     let known = Known { features: features(discord.Call {}), log_channel }
     for one in known.features {
+        // The compiler doesn't tell the list's deriver that it's blind. Every button would then look like a command.
+        if one.is_misread { known.trouble = "the list can't see what `@discord.Feature(...)` says about `${one.path}`, because its `@deriver` lacks `attr_owner: discord.Feature`" }
         let key = if one.command is .Some(command) { "command:${command_key(command.type, command.name)}" }
             else if one.form is .Some(form) { "form:${form.id}" }
             else if one.component != "" { "component:${one.component}" }

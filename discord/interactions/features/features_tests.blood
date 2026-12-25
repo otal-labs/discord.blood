@@ -252,3 +252,16 @@ test "the bot asks for the events and intents of its features, and no more" {
         assert !intents.contains(discord.gateway.Intents.GUILD_PRESENCES) && !intents.contains(discord.gateway.Intents.GUILDS)
     }
 }
+
+@deriver(discord.features, uses: [Roll, Roll.run])
+trait Blind {}
+@derive(Blind)
+fn blind(call: discord.Call) {}
+
+test "a list that can't see the features' attributes does nothing and says why" {
+    provide { discord.testing.Offline } {
+        discord.testing.feed(discord.testing.command("roll")) { call => Blind_for_blind(call) }
+        assert discord.testing.replies().is_empty()
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("attr_owner: discord.Feature")
+    }
+}

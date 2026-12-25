@@ -18,6 +18,9 @@ pub struct About {
     pub direct_messages: bool = false,
     pub is_reaction: bool = false,
     pub is_events: bool = false,
+    /// How many words its `@discord.Feature(...)` has.
+    pub words: u64 = 0,
+    pub is_misread: bool = false,
     /// Its functions in the bot's list, such as "run".
     pub functions: Vec<str> = [],
 }
@@ -47,6 +50,8 @@ pub struct Known {
     /// The start of each interaction's key, and whether its feature is switched off.
     pub keys: Map<str, bool> = Map.new(),
     pub log_channel: Option<discord.Snowflake> = .None,
+    /// Why the list can't be right. Empty if it can.
+    pub trouble: str = "",
 }
 
 pub fn about_from(json: str) -> About { std.json.decode(json) ?? About {} }
