@@ -71,3 +71,19 @@ test "scanning an event allocates nothing" {
     assert std.perf.heap_allocs() == before
     assert env.kind == .MessageCreate
 }
+
+test "an event's place is its guild, or else its channel, wherever Discord puts them" {
+    for (kind, data, place) in [
+        ("MESSAGE_CREATE", r#"{"channel_id":"5","message_reference":{"guild_id":"8"},"guild_id":"9"}"#, Option<u64>.Some(9)),
+        ("MESSAGE_CREATE", r#"{"guild_id":"9","channel_id":"5"}"#, .Some(9)),
+        ("MESSAGE_CREATE", r#"{"channel_id":"5","message_reference":{"guild_id":"8"}}"#, .Some(5)),
+        ("MESSAGE_CREATE", r#"{"channel_id":"5","content":"\"guild_id\":\"8"}"#, .Some(5)),
+        ("MESSAGE_CREATE", r#"{"channel_id":"5","guild_id":"18446744073709551615"}"#, .Some(std.u64.MAX)),
+        ("MESSAGE_CREATE", r#"{"channel_id":"5","guild_id":null}"#, .Some(5)),
+        ("GUILD_CREATE", r#"{"channels":[{"id":"5","guild_id":"8"}],"id":"9"}"#, .Some(9)),
+        ("READY", "{}", .None),
+    ] {
+        let env = Envelope.parse("{\"t\":\"$kind\",\"s\":1,\"op\":0,\"d\":$data}")?
+        assert env.place() == place
+    }
+}
