@@ -48,12 +48,14 @@ priv fn write() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std
     }
     for list in found.lists {
         let changes = changes_of(list)?
-        if changes.is_empty() { std.sys.Stdio.eprintln("${list.path} is up to date (${list.features} features)."); continue }
+        if changes.is_empty() { std.sys.Stdio.eprintln("${list.path} is up to date (${count(list)})."); continue }
         for change in changes { std.sys.Stdio.eprintln(change) }
         std.sys.write_text(list.path, list.text)?
-        std.sys.Stdio.eprintln("Wrote ${list.path} (${list.features} features).")
+        std.sys.Stdio.eprintln("Wrote ${list.path} (${count(list)}).")
     }
 }
+
+priv fn count(list: List) -> str { if list.features == 1 { "1 feature" } else { "${list.features} features" } }
 
 /// What's wrong with the lists in this folder and below. The test that `features.blood` brings along asks this.
 pub fn out_of_date() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
