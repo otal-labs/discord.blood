@@ -280,7 +280,8 @@ priv fn receive_welcome(mut dave: Dave, message: [u8]) -> bool fails { mls.Error
 priv fn prepare(mut dave: Dave, id: u16, version: u16, now: u64, mut out: Vec<Action>) fails { mls.Error } {
     let epoch: Option<u64> = .None
     if version == 0 {
-        dave.passthrough_until = std.u64.MAX
+        // Only for the moments until it runs: a downgrade that never does must not leave the door open.
+        dave.passthrough_until = std.num.max(dave.passthrough_until, now + KEY_GRACE_MS)
     } else if is_established(dave) {
         install_openers(mut dave, now)?
         epoch = .Some(dave.entered)
@@ -301,8 +302,12 @@ priv fn execute(mut dave: Dave, id: u16, now: u64, mut out: Vec<Action>) {
 }
 
 priv fn apply_transition(mut dave: Dave, transition: Transition, now: u64, mut out: Vec<Action>) {
-    if transition.version == 0 { drop_group(mut dave) }
-    else if dave.version == 0 { dave.passthrough_until = std.num.min(dave.passthrough_until, now + KEY_GRACE_MS) }
+    if transition.version == 0 {
+        drop_group(mut dave)
+        dave.passthrough_until = std.u64.MAX
+    } else {
+        dave.passthrough_until = std.num.min(dave.passthrough_until, now + KEY_GRACE_MS)
+    }
     dave.version = transition.version
     dave.sending = transition.epoch
     drop_sealers(mut dave)

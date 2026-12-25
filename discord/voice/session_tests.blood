@@ -249,6 +249,22 @@ test "a call sends and receives without allocating" {
     }
 }
 
+test "a downgrade that never runs lets frames in the clear in for ten seconds only" {
+    provide { SeededRandom } {
+        let call = in_call()?
+        let out = std.bytes.Bytes.new()
+        assert !open_media(mut call.session.dave, 2001, "opus", 100, mut out)?
+        let _ = told(mut call.session, transition(21, 9, 0), 100)
+        assert open_media(mut call.session.dave, 2001, "opus", 10_099, mut out)?
+        assert !open_media(mut call.session.dave, 2001, "opus", 10_100, mut out)?
+        // Nor does it stay open when another transition overtakes it.
+        let _ = told(mut call.session, transition(21, 9, 0), 20_000)
+        let _ = told(mut call.session, transition(21, 10, 1), 20_000)
+        let _ = told(mut call.session, transition(22, 10, 1), 20_000)
+        assert !open_media(mut call.session.dave, 2001, "opus", 30_000, mut out)?
+    }
+}
+
 /// A session, and the voice gateway's key for its group.
 struct Call { session: Session, gateway: mls.KeyPair }
 
