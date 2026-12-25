@@ -1,0 +1,19 @@
+namespace examples.features
+
+const NEWS_MESSAGE: discord.Snowflake = discord.Snowflake { value: 1100000000000000000 }
+const NEWS_ROLE: discord.Snowflake = discord.Snowflake { value: 1100000000000000001 }
+
+/// Whoever reacts to one message with a bell has a role, until they take the reaction back.
+@derive(discord.Feature)
+@discord.Feature(reaction: "🔔")
+struct Subscribe {}
+
+fn Subscribe.added(subscribe: Subscribe, reaction: discord.MessageReactionAdd) needs { discord.Rest } fails { discord.Error } {
+    if reaction.message_id != NEWS_MESSAGE { return }
+    if reaction.guild_id is .Some(guild) { discord.rest.add_guild_member_role(guild, reaction.user_id, NEWS_ROLE)? }
+}
+
+fn Subscribe.removed(subscribe: Subscribe, reaction: discord.MessageReactionRemove) needs { discord.Rest } fails { discord.Error } {
+    if reaction.message_id != NEWS_MESSAGE { return }
+    if reaction.guild_id is .Some(guild) { discord.rest.delete_guild_member_role(guild, reaction.user_id, NEWS_ROLE)? }
+}

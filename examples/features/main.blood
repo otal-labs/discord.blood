@@ -1,0 +1,8 @@
+/// A bot with a file for each thing it does. To add one, write its file and run `blood run list.blood` in this folder.
+namespace examples.features
+
+pub fn main() needs { std.sys.Env } fails { discord.Error } {
+    provide { http.Client.Host, discord.Settings.Of(discord.Config.from_env()), discord.Live } {
+        discord.run_features(Features_for_bot)?
+    }
+}

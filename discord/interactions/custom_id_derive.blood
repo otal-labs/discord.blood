@@ -84,7 +84,7 @@ priv fn part_width(s: std.meta.Schema, f: std.meta.Field, is_last: bool) -> u64 
         .Bool => return 1,
         .Scalar { kind: .U64 } | .Scalar { kind: .I64 } => return 20,
         .Str => {
-            if max_length < 1 || max_length > 98 { fail refuse(f.name, "text in a custom ID needs a limit, such as `@discord.CustomId(max_length: 20)`") }
+            if max_length < 1 || max_length > 98 { fail refuse(f.name, "text in a custom ID needs a limit of its own, such as `max_length: 20`") }
             if !is_last { fail refuse(f.name, "text has to be the last field, because it may contain anything") }
             return max_length.to_u64()
         },

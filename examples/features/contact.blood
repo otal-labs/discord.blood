@@ -1,0 +1,31 @@
+namespace examples.features
+
+@derive(discord.Choice)
+enum Topic { Billing, Bug, @discord.Choice(name: "Something else") Other }
+
+/// Writes to the team
+@derive(discord.Feature)
+struct Contact {}
+
+fn Contact.run(contact: Contact, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.show_form<ContactForm>()? }
+
+@derive(discord.Feature)
+@discord.Feature(form: "Contact us")
+struct ContactForm {
+    /// What it's about
+    topic: Topic,
+    /// Your message
+    @discord.Feature(long: true, min_length: 10, max_length: 1000) message: str,
+    /// Your email, if you want an answer
+    email: Option<str>,
+}
+
+fn ContactForm.run(form: ContactForm, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } {
+    if form.topic is .Billing { need_email(form.email)? }
+    ctx.reply("Thanks, we'll read it.", ephemeral: true)?
+}
+
+/// A check that several features can share is a function that fails with `Refused`.
+fn need_email(email: Option<str>) fails { discord.Error } {
+    if !(email ?? "").contains("@") { fail .Refused { why: "For billing we need your email." } }
+}

@@ -26,6 +26,9 @@ snake_case, so `BanMember` is `/ban_member`.
 An option is optional if its type is an `Option` or if it has a default. Discord wants the optional ones last. A default has to be a
 plain number, text or bool, and one the user could have given: inside `min` and `max`, for example.
 
+A bot that has more than commands can give each one a struct of its own: see [Features](features.md). Everything about types and attributes
+below holds there too.
+
 ## Types
 
 | Field | What the user gives |
@@ -127,6 +130,16 @@ asking the bot.
 | `ctx.launch_activity()` | Starts the app's Activity |
 
 `reply` also takes `embeds`, `components`, `files` and `allowed_mentions`.
+
+An answer pings the users it mentions, but no roles and not `@everyone`, because its text may be what somebody typed. To ping those too, say so:
+
+```blood
+let mentions = discord.MessageAllowedMentionsRequest { parse: .Some([.Users, .Roles, .Everyone]) }
+ctx.reply("@everyone, it begins!", allowed_mentions: .Some(mentions))?
+```
+
+That goes for everything that `Context` sends and for `message.reply`. Requests through `discord.rest` go out as you write them, and without
+`allowed_mentions` Discord pings everybody they mention.
 
 Discord waits **3 seconds** for the first answer. If your work may take longer, call `ctx.defer()` first. After that you have **15
 minutes** in all.

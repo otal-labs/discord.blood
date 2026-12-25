@@ -175,7 +175,7 @@ test "what comes after a Ready waits until it is handled, takes room meanwhile, 
         let fleet = new_fleet(test_config(1))
         defer drop_fleet(move fleet)
         let .Some(poll) = fleet.pollers.with { mut p => std.mem.take(mut p[0]) } else { fail std.NotFound {} }
-        let shard = Shard { index: 0, id: 0, poll }
+        let shard = Shard { index: 0, id: 0, poll, events: EventSet.all() }
         let ready_place = SHARD_PLACES
         for (place, is_ready, text) in [(ready_place, true, "Ready 1"), (1u64, false, "guild a"), (ready_place, true, "Ready 2"), (2, false, "guild b")] {
             deliver(fleet, mut shard, place, is_ready, text, 0)
@@ -196,7 +196,7 @@ test "a guild whose handler is stuck makes its shard pause once, not at every ev
         let fleet = new_fleet(test_config(1))
         defer drop_fleet(move fleet)
         let .Some(poll) = fleet.pollers.with { mut p => std.mem.take(mut p[0]) } else { fail std.NotFound {} }
-        let shard = Shard { index: 0, id: 0, poll }
+        let shard = Shard { index: 0, id: 0, poll, events: EventSet.all() }
         let crowd = numbered(0, CROWDED_BYTES)
         let paused: Vec<bool> = []
         for _ in 0..3 {

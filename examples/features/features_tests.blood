@@ -1,0 +1,17 @@
+namespace examples.features
+
+test "a click counts on, whoever pressed the button before" {
+    provide { discord.testing.Offline } {
+        discord.testing.feed(discord.testing.click(Count { to: 4 })?, Features_for_bot)
+        assert discord.testing.replies() == ["Clicked 4 times."]
+    }
+}
+
+test "billing needs an email, a bug doesn't" {
+    provide { discord.testing.Offline } {
+        for topic in ["billing", "bug"] {
+            discord.testing.feed(discord.testing.modal("ContactForm", [("topic", topic.clone()), ("message", "It is broken")])?, Features_for_bot)
+        }
+        assert discord.testing.replies() == ["For billing we need your email.", "Thanks, we'll read it."]
+    }
+}

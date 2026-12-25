@@ -1,0 +1,17 @@
+namespace discord
+
+/// Answers a message with one that points to it. Unless `allowed_mentions` says otherwise, it pings whoever wrote that
+/// message and the users it mentions.
+pub fn Message.reply(message: Message, text: str, options: Reply = Reply {}) -> Message needs { Rest } fails { Error } {
+    let made = interactions.message(text, options)
+    let mentions = options.allowed_mentions.clone() ?? MessageAllowedMentionsRequest { replied_user: .Some(true), ..interactions.ONLY_USERS }
+    rest.create_message(message.channel_id, MessageCreateRequest {
+        content: made.content.clone(),
+        embeds: made.embeds.clone(),
+        components: made.components.clone(),
+        allowed_mentions: .Some(mentions),
+        flags: made.flags,
+        // Somebody may have deleted the message by now.
+        message_reference: .Some(MessageReferenceRequest { message_id: message.id, fail_if_not_exists: .Some(false) }),
+    }, files: options.files.clone())?
+}

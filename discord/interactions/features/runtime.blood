@@ -1,0 +1,173 @@
+/// What the code of a bot's list calls. It isn't meant for a bot.
+namespace discord.interactions
+
+/// `words` is how many words of `@discord.Feature(...)` the list has seen.
+pub fn about_of<T: discord.Feature>(functions: str, words: u64) -> About {
+    let about = T.about()
+    About { functions: [name.clone() for name in functions.split(" ") if name != ""], is_misread: about.words != words, ..about }
+}
+
+pub fn nothing() -> Vec<About> { [] }
+
+pub fn is_asking(call: discord.Call) -> bool { call.key == "" }
+
+pub fn is_for(call: discord.Call, key: str) -> bool { call.key == key }
+
+pub fn event_of(call: discord.Call) -> Option<view discord.Event> from { call } { call.event }
+
+/// The event, if this library has no type for it.
+pub fn unknown_event_of(call: discord.Call) -> Option<view discord.Event> from { call } {
+    if call.event is .Some(.Unknown { .. }) { call.event } else { .None }
+}
+
+/// Nobody answers a bot's message, or two bots could answer each other forever.
+priv fn is_from_bot(message: discord.Message) -> bool { message.author.bot == .Some(true) || message.webhook_id.is_some() }
+
+/// The message, if it's one that a feature for messages may answer.
+pub fn message_of(call: discord.Call, text: str, in_guild: bool, in_dm: bool) -> Option<view discord.Message> from { call } {
+    let .Some(.MessageCreate(message)) = call.event else { return .None }
+    let is_right_place = if message.guild_id.is_some() { in_guild } else { in_dm }
+    if is_right_place && !is_from_bot(message) && (text == "" || message.content == text) { .Some(message) } else { .None }
+}
+
+/// Whether somebody reacted with `emoji`, which is an ID or the emoji itself. A bot's reaction doesn't count, because
+/// bots often add the first one for people to click. Outside of servers, and when one is taken back, Discord doesn't say
+/// whether it was a bot's, so there only this bot's own don't count.
+/// Some hearts and stars end with an invisible character, which Discord sends or leaves out.
+pub fn is_reaction(call: discord.Call, emoji: str) -> bool {
+    let (user, found) = match call.event {
+        .Some(.MessageReactionAdd(reaction)) => {
+            if reaction.member is .Some(member) && member.user.bot == .Some(true) { return false }
+            (reaction.user_id, reaction.emoji.clone())
+        },
+        .Some(.MessageReactionRemove(reaction)) => (reaction.user_id, reaction.emoji.clone()),
+        _ => return false,
+    }
+    if call.known is .Some(known) && known.user_id == .Some(user) { return false }
+    if found.id is .Some(id) { return "$id" == emoji }
+    (found.name ?? "").replace("\u{fe0f}", "") == emoji.replace("\u{fe0f}", "")
+}
+
+pub fn due_of(call: discord.Call) -> discord.Timestamp { call.due }
+
+pub fn context_of(call: discord.Call) -> view discord.Context from { call } fails { discord.Error } {
+    let .Some(ctx) = call.ctx else { fail no_interaction() }
+    ctx
+}
+
+pub fn typing_of(call: discord.Call) -> discord.Typing fails { discord.Error } {
+    context_of(call)?.interaction.typing() ?? { fail no_interaction() }
+}
+
+priv fn no_interaction() -> discord.Error { .Invalid { detail: "this call isn't an interaction" } }
+
+/// Reads what the user sent, unless they have to wait.
+pub fn feature<T: discord.Feature>(call: discord.Call, name: str, cooldown: u64) -> T needs { discord.Bot, std.Log } fails { discord.Error } {
+    let ctx = context_of(call)?
+    let read = T.read(call) catch {
+        error => {
+            std.Log.error("${describe(ctx.interaction)} doesn't fit this bot: $error")
+            fail .Refused { why: misfit_text(error) }
+        },
+    }
+    if cooldown > 0 { ctx.cooldown(name, cooldown)? }
+    read
+}
+
+/// A feature's function is through.
+pub fn settle(call: discord.Call) needs { std.Log } {
+    if call.ctx is .Some(ctx) { if !ctx.is_answered() { std.Log.warn("${describe(ctx.interaction)} got no answer, so the user sees that it failed") } }
+}
+
+/// Tells whoever has to know that a feature's function failed: the user, the log, the log channel.
+pub fn settle_failure(call: discord.Call, name: str, error: discord.Error) needs { discord.Bot, discord.Rest, std.Log } {
+    if call.ctx is .Some(ctx) { answer_failure(ctx, error) } else {
+        match error {
+            .Cancelled => return,
+            .Refused { why } => if call.event is .Some(.MessageCreate(message)) {
+                if is_from_bot(message) { return }
+                let sent: Result<discord.Message, discord.Error> = try message.reply(why, allowed_mentions: .Some(NOBODY))
+                if sent is .Err(error) { std.Log.error("$name couldn't answer a message: $error") }
+                return
+            },
+            _ => {},
+        }
+        std.Log.error("$name failed: $error")
+    }
+    if !(error is .Refused { .. } | .Cancelled) { report(call, name, error) }
+}
+
+priv const REPORT_EVERY_MS: u64 = 60_000
+
+/// Posts an error to the bot's log channel.
+priv fn report(call: discord.Call, name: str, error: discord.Error) needs { discord.Bot, discord.Rest, std.Log } {
+    let .Some(known) = call.known else { return }
+    let .Some(channel) = known.log_channel else { return }
+    if discord.Bot.take_turn("the error of $name", REPORT_EVERY_MS).is_some() { return }
+    // Discord takes 2000 characters, which are never more than the bytes.
+    let shown = std.text.from_utf8_lossy(first_bytes("**$name** failed: $error", 1900))
+    let sent: Result<discord.Message, discord.Error> = try discord.rest.create_message(channel, discord.MessageCreateRequest {
+        content: .Some(shown), allowed_mentions: .Some(NOBODY),
+    })
+    if sent is .Err(error) { std.Log.error("couldn't post to the log channel: $error") }
+}
+
+/// Takes one event through the bot's features.
+pub fn dispatch(move event: discord.Event, known: Known, features: (discord.Call) -> Vec<About> from { features }) needs { discord.Rest, std.Log } {
+    if known.trouble != "" { return std.Log.error(known.trouble) }
+    let interaction = match move event {
+        .InteractionCreate(interaction) => interaction,
+        other => {
+            let _ = features(discord.Call { key: "event", event: .Some(other), known: .Some(known) })
+            return
+        },
+    }
+    let ctx = discord.Context.new(move interaction)
+    let key = key_of_interaction(ctx.interaction)
+    let is_typing = key.starts_with("typing:")
+    let is_off = match known.keys.lookup_str(if is_typing { "command:${key[7..]}" } else { key.clone() }) {
+        .Some(is_off) => is_off,
+        .None if is_typing => true,
+        .None => return if key != "" { answer_misfit(ctx, .UnknownCommand { name: key[(key.find(":") ?? 0) + 1..].clone() }) },
+    }
+    if is_off { return say(ctx, "That is switched off.") }
+    if ctx.interaction.data is .Some(.Command(data)) {
+        let invocation = Invocation { name: data.name, type: data.type, options: data.options, data }
+        let _ = features(discord.Call { key, ctx: .Some(ctx), invocation: .Some(invocation), known: .Some(known) })
+    } else {
+        let _ = features(discord.Call { key, ctx: .Some(ctx), known: .Some(known) })
+    }
+}
+
+priv fn key_of_interaction(interaction: discord.Interaction) -> str {
+    match interaction.data {
+        .Some(.Command(data)) => {
+            let what = if interaction.type == .ApplicationCommandAutocomplete { "typing" } else { "command" }
+            "$what:${command_key(data.type, data.name)}"
+        },
+        .Some(.Component(data)) => "component:${id_name(data.custom_id)}",
+        .Some(.Modal(data)) => "form:${id_name(data.custom_id)}",
+        _ => "",
+    }
+}
+
+/// Asks the bot's list what there is.
+pub fn learn(log_channel: Option<discord.Snowflake>, user_id: Option<discord.Snowflake>, features: (discord.Call) -> Vec<About> from { features }) -> Known {
+    let known = Known { features: features(discord.Call {}), log_channel, user_id }
+    for one in known.features {
+        // The compiler doesn't tell the list's deriver that it's blind. Every button would then look like a command.
+        if one.is_misread { known.trouble = "the list can't see what `@discord.Feature(...)` says about `${one.path}`, because its `@deriver` lacks `attr_owner: discord.Feature`" }
+        let key = if one.command is .Some(command) { "command:${command_key(command.type, command.name)}" }
+            else if one.form is .Some(form) { "form:${form.id}" }
+            else if one.component != "" { "component:${one.component}" }
+            else { continue }
+        // The one that's switched on wins.
+        if !one.is_off || known.keys.lookup_str(key).is_none() { known.keys.insert(key, one.is_off) }
+    }
+    known
+}
+
+priv fn first_bytes(text: str, most: u64) -> [u8] from { text } {
+    let bytes: [u8] = text
+    bytes[0..std.num.min(bytes.len(), most)]
+}

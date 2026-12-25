@@ -12,7 +12,11 @@ pub struct Filter {
 }
 
 @derive(std.Copy, std.Eq, std.Show)
-pub enum WatchKind { Click, Modal, Message, Reaction, Voice }
+pub enum WatchKind {
+    Click, Modal, Message, Reaction, Voice,
+    /// No event. The wait ends with its time or with the bot, and isn't a handler's.
+    Nothing,
+}
 
 /// What `discord.run` needs besides `Bot`: the events on their way to the handlers. A handler that waits for a click
 /// gives its place to another thread, so that waiting ones can't use up the bot.
@@ -108,7 +112,7 @@ pub fn finish_event(desk: Desk) {
 
 pub fn add_watch(desk: Desk, filter: Filter) -> u64 {
     desk.state.with { mut s =>
-        let id = s.board.watch(filter.clone())
+        let id = s.board.watch(filter.clone(), filter.kind != .Nothing)
         s.ring()
         id
     }

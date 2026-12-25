@@ -30,6 +30,28 @@ priv const CLICK: str = r#"
 enum Click { Tea { cups: u64 }, Page { number: u64, @discord.CustomId(max_length: 40) search: str }, Drink, Feedback }
 "#
 
+priv const FEATURE: str = r#"
+/// Rolls a die
+@derive(discord.Feature)
+struct Roll {
+    /// How many sides
+    sides: u64 = 6,
+}
+
+fn Roll.run(roll: Roll, ctx: discord.Context) needs { std.sys.Clock, discord.Rest } fails { discord.Error } {
+    ctx.reply("You rolled ${std.sys.Clock.now() % roll.sides + 1}.")?
+}
+
+"#
+
+priv const LIST: str = r#"
+@deriver(discord.features, attr_owner: discord.Feature, uses: [Roll, Roll.run])
+trait Features {}
+
+@derive(Features)
+fn bot(call: discord.Call) {}
+"#
+
 priv const HANDLER: str = r#"
 fn matching_tags(text: str) -> Vec<discord.ChoiceDefinition> { [] }
 
@@ -45,13 +67,19 @@ priv fn main_around(code: str) -> str { "pub fn main() needs { std.sys.Env } fai
 /// A whole program around `code`, or `.None` for a part of a package.blood.
 priv fn complete(code: str) -> Option<str> {
     if code.starts_with("Package {") || code.starts_with("Dep {") { return .None }
-    if code.starts_with("namespace ") { return .Some(code[code.find("\n") ?? 0..].clone()) }
     let around = ""
+    if code.contains("Roll.run,") || code.contains("Features_for_bot") { around.push(FEATURE) }
+    if code.contains("Features_for_bot") { around.push(LIST) }
+    if code.starts_with("namespace ") {
+        // Every piece gets a namespace of its own, so names can't start with the one it shows.
+        around.push(code[code.find("\n") ?? 0..].clone().replace("hello.", ""))
+        return .Some(around)
+    }
     if !code.contains("enum Command") { around.push(COMMAND) }
     if !code.contains("enum Click") { around.push(CLICK) }
     if code.starts_with("@discord.Commands(") {
         around.push("\n@derive(discord.Commands)\nenum Menus {\n$code}\n")
-    } else if code.starts_with("@") || code.starts_with("fn ") || code.starts_with("pub fn ") || code.starts_with("test ") {
+    } else if code.starts_with("@") || code.starts_with("///") || code.starts_with("fn ") || code.starts_with("pub fn ") || code.starts_with("test ") {
         around.push("\n$code")
     } else if code.contains("\nprovide {") {
         around.push("\n${main_around(code)}")

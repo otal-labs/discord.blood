@@ -16,6 +16,8 @@ pub bundle Offline = { discord.Rest.Stub, discord.Bot.Live, discord.LogToStderr,
 
 /// Who runs commands and clicks in these events, and where.
 pub const USER_ID: discord.Snowflake = discord.Snowflake { value: 80351110224678912 }
+/// The bot itself.
+pub const BOT_ID: discord.Snowflake = discord.Snowflake { value: 1100000000000000002 }
 pub const GUILD_ID: discord.Snowflake = discord.Snowflake { value: 290926798626357999 }
 pub const CHANNEL_ID: discord.Snowflake = discord.Snowflake { value: 290926798999357250 }
 
@@ -38,6 +40,18 @@ pub fn command(name: str, options: CommandOptions = CommandOptions {}) -> discor
     }
     let data = discord.CommandData { name: words[0].clone(), type: .Chat, options: filled, resolved: options.resolved.clone() }
     interaction(.ApplicationCommand, .Command(data), options.permissions)
+}
+
+/// Somebody uses a command in the menu of the user or message `target`, which belongs into `resolved` too.
+pub fn menu_command(name: str, type: discord.ApplicationCommandType, target: discord.Snowflake, options: CommandOptions = CommandOptions {}) -> discord.Event {
+    let data = discord.CommandData { name: name.clone(), type, target_id: .Some(target), resolved: options.resolved.clone() }
+    interaction(.ApplicationCommand, .Command(data), options.permissions)
+}
+
+/// Somebody has typed `text` into the option of a command without subcommands.
+pub fn typing(command: str, option: str, text: str) -> discord.Event {
+    let typed = discord.CommandDataOption { name: option.clone(), type: .String, value: .Some(.Text(text.clone())), focused: true }
+    interaction(.ApplicationCommandAutocomplete, .Command(discord.CommandData { name: command.clone(), type: .Chat, options: [typed] }), discord.Permissions {})
 }
 
 /// Somebody clicks a button, or picks `values` in a select menu.
@@ -95,7 +109,7 @@ priv fn interaction(kind: discord.InteractionTypes, move data: discord.Interacti
     let user = discord.User { id: USER_ID, username: "alice", ..std.Default.default() }
     .InteractionCreate(discord.Interaction {
         id: discord.Snowflake.new(1100000000000000001),
-        application_id: discord.Snowflake.new(1100000000000000002),
+        application_id: BOT_ID,
         type: kind,
         data: .Some(data),
         guild_id: .Some(GUILD_ID),
@@ -104,4 +118,27 @@ priv fn interaction(kind: discord.InteractionTypes, move data: discord.Interacti
         token: discord.Secret.new("made-up-token"),
         app_permissions: discord.Permissions.ADMINISTRATOR,
     })
+}
+
+/// Takes an event through a bot's features, as `discord.run_features` does. Errors that nobody expected go to
+/// `log_channel` too, if there is one.
+///
+/// ```blood
+/// discord.testing.feed(discord.testing.command("roll"), Features_for_bot)
+/// ```
+pub fn feed(move event: discord.Event, features: (discord.Call) -> Vec<discord.interactions.About> from { features }, log_channel: Option<discord.Snowflake> = .None)
+    needs { discord.Bot, discord.Rest, std.Log } {
+    let known = discord.interactions.learn(log_channel, .Some(BOT_ID), features)
+    discord.Bot.know(discord.interactions.commands_of(known))
+    discord.interactions.dispatch(move event, known, features)
+}
+
+/// Runs a job now, by its struct's name. If two jobs have the same, write its namespace too, as in "acme.fun.Daily".
+pub fn run_job(name: str, features: (discord.Call) -> Vec<discord.interactions.About> from { features }) fails { discord.Error } {
+    let known = discord.interactions.learn(.None, .Some(BOT_ID), features)
+    let jobs = [one.clone() for one in known.features if one.cron != "" && (one.path == name || one.path.ends_with(".$name"))]
+    if jobs.is_empty() { fail .Invalid { detail: "there is no job `$name` in the list" } }
+    if jobs.len() > 1 { fail .Invalid { detail: "`$name` could be ${std.text.join(["`${one.path}`" for one in jobs], " or ")}" } }
+    if jobs[0].is_off { fail .Invalid { detail: "the job `$name` is switched off" } }
+    let _ = features(discord.Call { key: "job:${jobs[0].path}", known: .Some(known) })
 }

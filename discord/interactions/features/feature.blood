@@ -1,0 +1,48 @@
+namespace discord
+
+/// One thing a bot does, as a struct: a command, a button, a form, a job. The struct is one use of it, so its fields
+/// are what the user chose or typed. What it does is a function beside it.
+///
+/// ```blood
+/// /// Rolls a die
+/// @derive(discord.Feature)
+/// struct Roll {
+///     /// How many sides
+///     @discord.Feature(min: 2) sides: u64 = 6,
+/// }
+///
+/// fn Roll.run(roll: Roll, ctx: discord.Context) needs { std.sys.Clock, discord.Rest } fails { discord.Error } {
+///     ctx.reply("${std.sys.Clock.now() / 1000 % roll.sides + 1}")?
+/// }
+/// ```
+///
+/// `@discord.Feature(...)` on the struct says what it is, and nothing makes it a slash command. docs/features.md has
+/// them all. `blood run list.blood` lists the bot's features for `discord.run_features`.
+@deriver(
+    discord.interactions.derive_feature,
+    attrs: discord.interactions.FeatureAttrs,
+    outputs: ["default", "impl discord.CustomId for {T}"],
+    uses: [
+        discord.interactions.definitions, discord.interactions.add_choices, discord.interactions.add_options,
+        discord.interactions.required, discord.interactions.optional, discord.interactions.with_default,
+        discord.interactions.target, discord.interactions.unknown_command, discord.interactions.subcommand_of,
+        discord.interactions.key_of,
+        discord.OptionValue, discord.CustomId,
+    ],
+)
+pub trait Feature {
+    fn about() -> interactions.About;
+    fn read(call: Call) -> Self from {} fails { CommandError };
+}
+
+/// Something that happens, on its way through the bot's features. Only `discord.run_features` makes one.
+pub struct Call {
+    /// What it is, such as "command:roll". Empty when the bot starts and asks what there is.
+    pub key: str = "",
+    pub ctx: Option<view Context> = .None,
+    pub invocation: Option<interactions.Invocation> = .None,
+    pub event: Option<view Event> = .None,
+    /// When a job was due.
+    pub due: Timestamp = Timestamp.from_unix_ms(0),
+    pub known: Option<view interactions.Known> = .None,
+}

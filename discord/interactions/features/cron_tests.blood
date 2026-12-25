@@ -1,0 +1,35 @@
+namespace discord
+
+priv fn after(line: str, moment: str) -> str fails { BadCron, std.Malformed } {
+    let from = (std.time.parse_rfc3339(moment)?.ns / 1_000_000_000).to_u64()
+    let .Some(next) = Cron.parse(line)?.next_after(from) else { return "never" }
+    "${Timestamp.from_unix_ms(next.to_i64() * 1000)}"
+}
+
+test "a schedule's next time" {
+    for (line, from, wanted) in [
+        ("* * * * *", "2026-12-25T10:00:00Z", "2026-12-25T10:01:00Z"),
+        ("*/15 * * * *", "2026-12-25T10:46:59Z", "2026-12-25T11:00:00Z"),
+        ("0 9 * * *", "2026-12-25T09:00:00Z", "2026-12-26T09:00:00Z"),
+        ("30 23 31 12 *", "2026-12-31T23:30:00Z", "2027-12-31T23:30:00Z"),
+        ("0 0 * * mon-fri", "2026-12-25T00:00:00Z", "2026-12-28T00:00:00Z"),
+        ("0 0 * * 7", "2026-12-25T00:00:00Z", "2026-12-27T00:00:00Z"),
+        // A date or a weekday, whichever comes first.
+        ("0 0 13 * fri", "2026-12-25T00:00:00Z", "2027-01-01T00:00:00Z"),
+        ("0 12 29 feb *", "2096-03-01T00:00:00Z", "2104-02-29T12:00:00Z"),
+        // A step isn't a date for that rule, so this is a Wednesday that is the first of February.
+        ("0 9 */30 2 wed", "2026-12-25T00:00:00Z", "2034-02-01T09:00:00Z"),
+        ("0 9 */30 2 wed", "2096-03-01T00:00:00Z", "2102-02-01T09:00:00Z"),
+        ("5/20 8-9,20 * * *", "2026-12-25T09:45:00Z", "2026-12-25T20:05:00Z"),
+    ] { std.test.assert_eq(line, after(line, from)?, wanted) }
+}
+
+test "a schedule that can't be right says why" {
+    for (line, why) in [
+        ("* * * *", "4 fields"), ("60 * * * *", "minute 60 isn't"), ("* * 31 2 *", "never comes round"), ("* * * foo *", "month `foo`"),
+        ("* 9-5 * * *", "goes backwards"), ("*/0 * * * *", "minute 0 isn't"), ("", "0 fields"), ("1- * * * *", "minute ``"),
+    ] {
+        let read = try Cron.parse(line)
+        assert read is .Err(bad) && bad.why.contains(why)
+    }
+}

@@ -1,0 +1,13 @@
+namespace examples.features
+
+/// Rolls a die
+@derive(discord.Feature)
+@discord.Feature(cooldown: 3)
+struct Roll {
+    /// How many sides
+    @discord.Feature(min: 2, max: 1000) sides: u64 = 6,
+}
+
+fn Roll.run(roll: Roll, ctx: discord.Context) needs { std.sys.Clock, discord.Rest } fails { discord.Error } {
+    ctx.reply("You rolled ${std.sys.Clock.now() / 1000 % roll.sides + 1}.")?
+}

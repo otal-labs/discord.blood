@@ -13,6 +13,10 @@ pub struct Invocation {
 /// The part of the definitions that is known when the bot is compiled.
 pub fn definitions(json: str) -> Vec<discord.CommandDefinition> { std.json.decode(json) ?? [] }
 
+pub fn definitions_of<C: discord.Commands>() -> Vec<discord.CommandDefinition> { C.definitions() }
+
+pub fn read_command<C: discord.Commands>(call: Invocation) -> C fails { discord.CommandError } { C.read(call)? }
+
 pub fn add_choices(mut commands: Vec<discord.CommandDefinition>, command: u64, option: u64, move choices: Vec<discord.ChoiceDefinition>) {
     commands[command].options[option].choices = choices
 }

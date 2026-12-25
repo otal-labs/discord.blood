@@ -15,6 +15,7 @@ pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
     fn stop(keep_sessions: bool) { stop_fleet(fleet, if keep_sessions { STOP_AND_KEEP } else { STOP }) }
 
     fn shape() -> FleetShape { shape_of(fleet, .Some(false)) }
+    fn want(events: EventSet, intents: Intents) { want_more(fleet, events, intents) }
     fn run_shard(index: u64) { shard_loop(fleet, index) }
     fn next_batch(_worker: u64) -> Option<Batch> { next_mail(fleet) }
     fn recycle(move batch: Batch) { return_mail(fleet, move batch) }

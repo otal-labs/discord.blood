@@ -888,3 +888,91 @@ test "discord.run logs which values of an event it couldn't read, and not what t
         assert logged.contains("TYPING_START had values that don't fit, which are left out: timestamp") && !logged.contains("private")
     }
 }
+
+/// Greets
+@derive(discord.Feature)
+priv struct Greet {}
+priv fn Greet.run(greet: Greet, ctx: discord.Context) needs { discord.Rest } fails { discord.Error } { ctx.reply("hello")? }
+
+@derive(discord.Feature)
+@discord.Feature(text: "!ping")
+priv struct Ping {}
+priv fn Ping.run(ping: Ping, message: discord.Message) needs { discord.Rest } fails { discord.Error } { let _ = message.reply("Pong!")? }
+
+@derive(discord.Feature)
+@discord.Feature(job: "0 9 * * *")
+priv struct Morning {}
+priv fn Morning.run(morning: Morning, due: discord.Timestamp) needs { discord.Rest } fails { discord.Error } {
+    let _ = discord.rest.create_message(discord.testing.CHANNEL_ID, discord.MessageCreateRequest { content: .Some("morning $due") })?
+}
+
+@derive(discord.Feature)
+@discord.Feature(job: "0 3 1 1 *")
+priv struct NewYear {}
+priv fn NewYear.run(new_year: NewYear, due: discord.Timestamp) fails { discord.Error } { fail .Invalid { detail: "much too early" } }
+
+@derive(discord.Feature)
+@discord.Feature(kind: .Events)
+priv struct Goodbye {}
+priv fn Goodbye.guild_member_add(goodbye: Goodbye, joined: discord.GuildMemberAdd) needs { Client } fails { discord.Error } { Client.stop(false) }
+
+@deriver(discord.features, attr_owner: discord.Feature, uses: [Greet, Greet.run, Ping, Ping.run, Morning, Morning.run, NewYear, NewYear.run, Goodbye, Goodbye.guild_member_add])
+priv trait Acme {}
+@derive(Acme)
+priv fn features(call: discord.Call) {}
+
+/// The time goes on as it does, but it's 200 ms before nine.
+priv layer AlmostNine(start: u64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1_798_189_199_800_000_000 + (std.sys.Clock.now() - start).to_i64() } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}
+
+priv fn play_features(listener: std.os.Fd) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, discord.RestStub } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    let peer = welcome(listener, .Zstd)?
+    defer peer.leave()
+    let identify = peer.hear()?
+    peer.say(READY_FRAME)?
+    // Nobody wants it. If it were parsed, the log would tell of the wrong value.
+    peer.say("{\"t\":\"TYPING_START\",\"s\":2,\"op\":0,\"d\":{\"guild_id\":\"1\",\"timestamp\":\"no number\"}}")?
+    let .InteractionCreate(greeting) = discord.testing.command("greet") else { return "no command" }
+    peer.say("{\"t\":\"INTERACTION_CREATE\",\"s\":3,\"op\":0,\"d\":${std.json.encode(greeting)}}")?
+    peer.say("{\"t\":\"MESSAGE_CREATE\",\"s\":4,\"op\":0,\"d\":{\"id\":\"5\",\"channel_id\":\"6\",\"guild_id\":\"1\",\"content\":\"!ping\"}}")?
+    let deadline = std.sys.Clock.now() + PEER_TIMEOUT_NS
+    while discord.testing.replies().len() < 3 && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.millis(5)) }
+    peer.say("{\"t\":\"GUILD_MEMBER_ADD\",\"s\":5,\"op\":0,\"d\":{\"guild_id\":\"1\"}}")?
+    let _ = peer.hear()?
+    identify
+}
+
+@timeout(ms: 30000)
+test "a bot of features registers its commands, asks for just its events, runs its jobs and stops" {
+    provide {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        std.sys.Stdio.Capture, discord.LogToStderr, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks, discord.Rest.Stub,
+    } {
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "ws://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let settings = discord.Config { token: "made-up-token", handlers: 2, gateway_url: .Some(url) }
+        scope {
+            let gateway = fork { play_features(listener) ?? "the gateway failed" }
+            let ended: Result<(), discord.Error> = try {
+                provide { AlmostNine(std.sys.Clock.now()) } {
+                    provide { discord.Bot.Live, discord.Settings.Of(move settings), Client.FromSettings } { discord.run_features(Acme_for_features)? }
+                }
+            }
+            let intents = Intents.GUILD_MEMBERS.with(Intents.GUILD_MESSAGES).with(Intents.DIRECT_MESSAGES).with(Intents.MESSAGE_CONTENT)
+            assert gateway.join_ok().contains("\"intents\":${intents.bits}}") && ended.is_ok()
+        }
+        let replies = discord.testing.replies()
+        for wanted in ["hello", "Pong!", "morning 2026-12-25T09:00:00Z"] { assert replies.contains(wanted) }
+        assert replies.len() == 3
+        let put = discord.RestStub.requests().find { request => request.route == "PUT /applications/{application_id}/commands" }
+        assert put is .Some(request) && request.body is .Json(json) && json.contains("\"name\":\"greet\"")
+        assert !std.sys.Stdio.CaptureControl.stderr_text()?.contains("TYPING_START")
+    }
+}

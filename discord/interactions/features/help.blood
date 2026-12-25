@@ -1,0 +1,78 @@
+namespace discord
+
+/// Answers with the commands that whoever asks may use here, going by their permissions and the kind of channel. Only
+/// they see it. It knows the commands of `discord.run_features`.
+///
+/// A server can also change who may use a command. Discord tells a bot only on request, so that isn't counted in.
+pub fn Context.show_help(ctx: Context) needs { Bot, Rest } fails { Error } {
+    let usable = [command.clone() for command in Bot.commands() if interactions.may_use(ctx, command)]
+    ctx.reply("", ephemeral: true, embeds: [RichEmbed { description: .Some(interactions.help_text(usable)) }])?
+}
+
+namespace discord.interactions
+
+pub fn no_commands() -> std.sync.Mutex<Vec<discord.CommandDefinition>> { std.sync.Mutex.new([]) }
+
+pub fn drop_commands(move commands: std.sync.Mutex<Vec<discord.CommandDefinition>>) { let _ = commands.into_inner() }
+
+pub fn commands_of(known: Known) -> Vec<discord.CommandDefinition> {
+    let commands: Vec<discord.CommandDefinition> = []
+    for one in known.features { if one.command is .Some(definition) { if !one.is_off { commands.push(definition.clone()) } } }
+    commands
+}
+
+/// Whether Discord shows the command to whoever used `ctx`, in the place where they did.
+pub fn may_use(ctx: discord.Context, command: discord.CommandDefinition) -> bool {
+    if command.contexts is .Some(contexts) {
+        let here: discord.InteractionContextType = ctx.interaction.context ?? (if ctx.interaction.guild_id.is_some() { .Guild } else { .BotDm })
+        if !contexts.contains(here) { return false }
+    }
+    // Of a direct message only Discord knows whether the user is old enough.
+    if command.nsfw && ctx.interaction.guild_id.is_some() && !has_age_limit(ctx.interaction.channel) { return false }
+    let .Some(wanted) = command.default_member_permissions else { return true }
+    // In a direct message nobody needs a permission.
+    let .Some(member) = ctx.interaction.member else { return true }
+    let has = member.view().permissions ?? discord.Permissions {}
+    if wanted.bits == 0 { has.contains(discord.Permissions.ADMINISTRATOR) } else { missing_permissions(has, wanted).bits == 0 }
+}
+
+priv fn has_age_limit(channel: Option<discord.Boxed<discord.Channel>>) -> bool {
+    let .Some(boxed) = channel else { return false }
+    match boxed.view() { .GuildChannel(one) => one.nsfw == .Some(true), _ => false }
+}
+
+/// What Discord takes as the description of an embed, in characters.
+priv const MAX_HELP: u64 = 4096
+/// Room for the line about the others.
+priv const ROOM: u64 = 40
+
+pub fn help_text(commands: Vec<discord.CommandDefinition>) -> str {
+    let lines: Vec<str> = []
+    for command in commands {
+        match command.type {
+            .User => lines.push("**${command.name}**: in the menu of a user, under Apps"),
+            .Message => lines.push("**${command.name}**: in the menu of a message, under Apps"),
+            .PrimaryEntryPoint => {},
+            _ => add_lines(mut lines, "/${command.name}", command.description, command.options),
+        }
+    }
+    let text = ""
+    let size: u64 = 0
+    for i in 0..lines.len() {
+        size += chars(lines[i]) + 1
+        if size > MAX_HELP - ROOM { text.push("And ${lines.len() - i} more."); break }
+        text.push("${lines[i]}\n")
+    }
+    if text == "" { "There is nothing you can use here." } else { text }
+}
+
+/// A command with subcommands can't be run itself, so those stand in its place.
+priv fn add_lines(mut lines: Vec<str>, name: str, description: str, options: Vec<discord.OptionDefinition>) {
+    let is_split = false
+    for option in options {
+        if option.type != .SubCommand && option.type != .SubCommandGroup { continue }
+        is_split = true
+        add_lines(mut lines, "$name ${option.name}", option.description, option.options)
+    }
+    if !is_split { lines.push("**$name**: $description") }
+}

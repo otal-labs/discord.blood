@@ -7,14 +7,18 @@ pub struct EventSet { priv low: u64, priv high: u64 }
 /// Unknown events too.
 pub fn EventSet.all() -> EventSet { EventSet { low: std.u64.MAX, high: std.u64.MAX } }
 
+pub fn EventSet.none() -> EventSet { EventSet { low: 0, high: 0 } }
+
 pub fn EventSet.of(kinds: [EventKind]) -> EventSet {
-    let set = EventSet { low: 0, high: 0 }
+    let set = EventSet.none()
     for kind in kinds {
         let i = std.arena.Ordinal.index(kind)
         if i < 64 { set.low = set.low | (1u64 << i) } else { set.high = set.high | (1u64 << (i - 64)) }
     }
     set
 }
+
+pub fn EventSet.with(set: EventSet, more: EventSet) -> EventSet { EventSet { low: set.low | more.low, high: set.high | more.high } }
 
 pub fn EventSet.contains(set: EventSet, kind: EventKind) -> bool {
     let i = std.arena.Ordinal.index(kind)

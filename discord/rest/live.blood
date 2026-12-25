@@ -1,6 +1,6 @@
 namespace discord.rest
 
-priv const USER_AGENT: str = "DiscordBot (https://github.com/otal-labs/discord.blood, 0.2.0)"
+priv const USER_AGENT: str = "DiscordBot (https://github.com/otal-labs/discord.blood, 0.3.0)"
 
 /// Marks the bell of a request that sleeps before another try. No ticket's ID is that large.
 priv const RETRY: u64 = 1 << 63

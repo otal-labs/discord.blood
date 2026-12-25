@@ -1,0 +1,22 @@
+// Written by `blood run list.blood`. Don't edit it, run that again.
+namespace examples.features
+
+@deriver(discord.features, attr_owner: discord.Feature, uses: [
+    examples.features.Contact, examples.features.Contact.run,
+    examples.features.ContactForm, examples.features.ContactForm.run,
+    examples.features.Count, examples.features.Count.run,
+    examples.features.Counter, examples.features.Counter.run,
+    examples.features.Help, examples.features.Help.run,
+    examples.features.Morning, examples.features.Morning.run,
+    examples.features.Ping, examples.features.Ping.run,
+    examples.features.Quote, examples.features.Quote.run,
+    examples.features.Roll, examples.features.Roll.run,
+    examples.features.Subscribe, examples.features.Subscribe.added, examples.features.Subscribe.removed,
+    examples.features.Welcome, examples.features.Welcome.guild_member_add,
+])
+trait Features {}
+
+@derive(Features)
+fn bot(call: discord.Call) {}
+
+test "features.blood is up to date. If not: blood run list.blood" { provide { std.sys.Host } { assert discord_list.out_of_date()? == [] } }

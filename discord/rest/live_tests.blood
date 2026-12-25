@@ -123,7 +123,7 @@ test "messages sent at the same time to two channels all arrive, without one 429
             assert sent.all({ ok => ok }) && FakeLog.refused() == 0
             let first = FakeLog.seen()[0].clone()
             assert first.authorization == "Bot secret"
-            assert first.agent == "DiscordBot (https://github.com/otal-labs/discord.blood, 0.2.0)"
+            assert first.agent == "DiscordBot (https://github.com/otal-labs/discord.blood, 0.3.0)"
         }
     }
 }

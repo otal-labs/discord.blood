@@ -6,6 +6,8 @@ Choices behind the first version, why, and how to change each.
 |---|---|---|
 | Endpoints and types are generated from Discord's OpenAPI file | It's the only way to prove that nothing is missing | `tools/gen` |
 | Every ID is one `Snowflake` type, not one type per kind of object | Discord's file doesn't say what an ID belongs to | Name the kinds in the generator |
+| A script in the bot's folder lists its features | A derive in Blood sees only what it's given by name. The list has to be written while the bot doesn't compile, when neither its own code nor the library's runs, but a script does | `examples/features/list.blood`, and nothing at all once Blood can enumerate a program's types |
+| Commands can be an enum or features | An enum is shorter for a small bot. Its derive also makes the subcommands of a feature | Drop `discord.run` in favour of `run_features` |
 | Voice is a package of its own | It needs UDP and encryption that most bots don't | Move the folder into `discord` |
 | Voice plays Opus only | Encoding other audio needs libopus, a C dependency | Add an optional package around libopus |
 | DAVE and MLS are written in Blood instead of binding Discord's C++ library | No C dependency, and tested against the RFC's vectors and a second implementation | Bind `libdave` behind the same functions |

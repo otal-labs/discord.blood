@@ -1,0 +1,8 @@
+namespace examples.features
+
+/// Somebody writes exactly this in a server.
+@derive(discord.Feature)
+@discord.Feature(text: "!ping", contexts: "Guild")
+struct Ping {}
+
+fn Ping.run(ping: Ping, message: discord.Message) needs { discord.Rest } fails { discord.Error } { let _ = message.reply("Pong!")? }
