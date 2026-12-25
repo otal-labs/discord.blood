@@ -93,6 +93,8 @@ test "a member update keeps what it doesn't mention" {
         feed("GUILD_MEMBER_UPDATE", r#"{"guild_id":"1","user":{"id":"100","username":"alice2"},"roles":[],"nick":"Al"}"#)?
         assert Cache.member(GUILD, ALICE) is .Some(m) && m.deaf && m.roles.is_empty() && m.nick == .Some("Al")
         assert Cache.user(ALICE) is .Some(u) && u.username == "alice2"
+        feed("USER_UPDATE", r#"{"id":"100","username":"alice3"}"#)?
+        assert Cache.user(ALICE) is .Some(u) && u.username == "alice3"
         feed("GUILD_UPDATE", r#"{"id":"1","name":"Acme Ltd","owner_id":"101","roles":[{"id":"1"}],"emojis":[]}"#)?
         assert Cache.guild(GUILD) is .Some(g) && g.name == "Acme Ltd" && g.member_count == 3
         assert Cache.members(GUILD).len() == 2 && Cache.roles(GUILD).len() == 1 && Cache.emojis(GUILD).is_empty()
