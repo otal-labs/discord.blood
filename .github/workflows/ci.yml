@@ -34,6 +34,11 @@ jobs:
           ln -s "$(command -v clang-18)" bin/clang
           printf '%s\n' "$RUNNER_TEMP/blood" "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch
+      - name: Generated code is up to date
+        run: |
+          blood run tools/gen
+          git status --porcelain
+          test -z "$(git status --porcelain)"
       - run: blood check
       - run: blood lint
       - run: blood test

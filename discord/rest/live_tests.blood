@@ -24,6 +24,7 @@ priv layer FakeDiscord: http.App, FakeLog needs { std.sys.Clock } {
         b.add(.Post, "/channels/{id}/typing", 5)?
         b.add(.Get, "/gateway", 6)?
         b.add(.Delete, "/channels/{id}", 7)?
+        b.add(.Get, "/voice/regions", 8)?
     }
     fn handle(mut req: http.Request) -> http.Response {
         let now = now_ms()
@@ -67,7 +68,8 @@ priv fn Fake.answer(mut fake: Fake, req: http.Request, now: u64) -> http.Respons
         5 => http.Response.text(502, "<html>"),
         6 => if before == 0 { http.Response.text(429, "{\"retry_after\":0.08,\"global\":true}") }
             else { http.Response.text(200, "{\"url\":\"wss://example.com\"}") },
-        _ => http.Response.text(200, "{\"type\":0,\"id\":\"9\"}"),
+        7 => http.Response.text(200, "{\"type\":0,\"id\":\"9\"}"),
+        _ => http.Response.text(429, "{\"retry_after\":600}"),
     }
 }
 
@@ -134,6 +136,13 @@ test "the client retries what is safe, waits after a 429, and stops when the tok
 
                 let _ = delete_channel(one, reason: .Some("spam & más"))?
                 assert FakeLog.seen().any({ seen => seen.reason == "spam%20%26%20m%C3%A1s" })
+
+                // The task doesn't have to wait the ten minutes this route is closed for.
+                let ended = try {
+                    with_timeout(std.time.millis(100)) { let _ = list_voice_regions() ?? [] }
+                    false
+                } catch { std.tasks.Timeout { .. } => true }
+                assert ended && times_seen("/voice/regions") == 1
 
                 assert (try get_my_user()) == .Err(.Unauthorized)
                 assert (try get_user(one)) == .Err(.Unauthorized)
