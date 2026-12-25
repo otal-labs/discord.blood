@@ -1,0 +1,16 @@
+namespace gen
+
+test "every operation in the spec has a function" {
+    provide { std.sys.Host } {
+        let spec = std.json.Value.parse(std.sys.Fs.read_text("tools/gen/openapi.json")?)?
+        let functions: Set<str> = Set.new()
+        for entry in std.sys.Fs.list("discord/rest/generated")? {
+            for line in std.sys.Fs.read_text("discord/rest/generated/${entry.name}")?.lines() {
+                if line.starts_with("pub fn ") { functions.insert(line[7..line.find("(")?].clone()) }
+            }
+        }
+        let missing = [text(op.2, "operationId") for op in operations(spec) if !functions.contains(text(op.2, "operationId"))]
+        assert missing == []
+        assert functions.len() == 250
+    }
+}

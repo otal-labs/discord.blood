@@ -1,0 +1,60 @@
+namespace discord.rest
+
+/// A file to upload. Its `name` is what a message shows, and what `attachment://` in an embed refers to.
+@derive(std.Eq)
+pub struct File { pub name: str, pub data: Vec<u8>, pub content_type: str = "application/octet-stream" }
+
+/// A part of a form: a text field, or a file under the name Discord expects.
+@derive(std.Eq)
+pub enum Part {
+    Text { name: str, value: str },
+    File { name: str, file: File },
+}
+
+priv const BOUNDARY: str = "discord.blood.boundary"
+
+/// The form as `multipart/form-data`, and its content type.
+pub fn encode_form(parts: [Part]) -> (Vec<u8>, str) {
+    // A boundary that's in none of the parts can't end one early.
+    let boundary: str = BOUNDARY
+    let tries: u64 = 0
+    while is_in_parts(boundary, parts) {
+        boundary = "$BOUNDARY.$tries"
+        tries += 1
+    }
+    let size: u64 = 256
+    for part in parts { size += 256 + part.body().len() }
+    let out = std.bytes.Bytes.with_capacity(size)
+    for part in parts {
+        out.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"")
+        match part {
+            .Text { name, .. } => out.push_str("${quoted(name)}\"\r\n\r\n"),
+            .File { name, file } => out.push_str(
+                "${quoted(name)}\"; filename=\"${quoted(file.name)}\"\r\nContent-Type: ${header_text(file.content_type)}\r\n\r\n",
+            ),
+        }
+        out.push_bytes(part.body())
+        out.push_str("\r\n")
+    }
+    out.push_str("--$boundary--\r\n")
+    (out.into_vec(), "multipart/form-data; boundary=$boundary")
+}
+
+priv fn Part.body(part: Part) -> [u8] from { part } {
+    match part { .Text { value, .. } => value, .File { file, .. } => file.data }
+}
+
+priv fn is_in_parts(boundary: str, parts: [Part]) -> bool {
+    for part in parts {
+        let body = part.body()
+        if std.bytes.find(body, 0, body.len(), boundary) < body.len() { return true }
+    }
+    false
+}
+
+/// Escapes what would end the quoted name, the way browsers do.
+priv fn quoted(name: str) -> str {
+    name.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
+}
+
+priv fn header_text(value: str) -> str { value.replace("\r", "").replace("\n", "") }
