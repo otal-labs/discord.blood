@@ -23,6 +23,8 @@ priv struct Fleet {
 priv struct Shared {
     limit: IdentifyLimit,
     commands: Vec<std.VecDeque<Command>>,
+    /// By shard: the presence that waits for its turn. A newer one takes its place, as nobody would see the old.
+    presences: Vec<Option<Presence>>,
     latency: Vec<Option<u64>>,
     waits: Vec<MembersWait> = [],
     next_nonce: u64 = 0,
@@ -85,6 +87,7 @@ priv fn new_fleet(move config: Config) -> Fleet needs { std.sys.Clock, std.sys.P
     let shared = Shared {
         limit: IdentifyLimit.new(config.limits, now_ms()),
         commands: [std.VecDeque.new<Command>() for _ in 0..shards],
+        presences: Vec.filled(shards, Option<Presence>.None),
         latency: Vec.filled(shards, Option<u64>.None),
     }
     Fleet {
@@ -147,8 +150,8 @@ priv fn queue_command(fleet: Fleet, command: Command) fails { CommandTooLong, No
     let _ = command.encode()?
     let count = fleet.config.shard_count
     let guild = match command {
-        .UpdatePresence(_) => {
-            for index in 0..fleet.shards { push_command(fleet, index, command.clone()) }
+        .UpdatePresence(presence) => {
+            for index in 0..fleet.shards { push_presence(fleet, index, presence.clone()) }
             return
         },
         .RequestSoundboardSounds { guild_ids } => {
@@ -176,8 +179,43 @@ priv fn push_command(fleet: Fleet, index: u64, move command: Command) {
     wake(fleet, index)
 }
 
-priv fn pop_command(fleet: Fleet, index: u64) -> Option<Command> {
-    let command = fleet.shared.with { mut s => s.commands[index].pop_front() }
+priv fn push_presence(fleet: Fleet, index: u64, move presence: Presence) {
+    let is_first = fleet.shared.with { mut s =>
+        let is_first = s.presences[index].is_none()
+        s.presences[index] = .Some(presence)
+        is_first
+    }
+    if is_first { let _ = fleet.queued.fetch_add(1, .Release) }
+    wake(fleet, index)
+}
+
+/// When the shard has a command to send, or `std.u64.MAX` if it has none.
+priv fn next_command_at(fleet: Fleet, index: u64, session: Session) -> u64 {
+    if fleet.queued.load(.Acquire) == 0 { return std.u64.MAX }
+    fleet.shared.with { mut s =>
+        if !s.commands[index].is_empty() {
+            session.command_at()
+        } else if s.presences[index].is_some() {
+            session.presence_at()
+        } else {
+            std.u64.MAX
+        }
+    }
+}
+
+/// Takes the next command that may go out at `now`.
+priv fn pop_command(fleet: Fleet, index: u64, session: Session, now: u64) -> Option<Command> {
+    let command: Option<Command> = fleet.shared.with { mut s =>
+        if session.presence_at() <= now && s.presences[index] is .Some(presence) {
+            let command = Command.UpdatePresence(presence.clone())
+            s.presences[index] = .None
+            .Some(command)
+        } else if session.command_at() <= now {
+            s.commands[index].pop_front()
+        } else {
+            .None
+        }
+    }
     if command.is_some() { let _ = fleet.queued.fetch_sub(1, .Release) }
     command
 }

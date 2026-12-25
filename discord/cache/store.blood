@@ -125,5 +125,6 @@ priv fn find_permissions(g: GuildEntry, user: discord.Snowflake, channel: Option
     let .Some(ruled_by) = g.channels.get_view(if place.is_thread { place.parent_id ?? id } else { id }) else { return .None }
     // Its overwrites are made up.
     if ruled_by.flags.contains(discord.ChannelFlags.CHANNEL_OBFUSCATED) { return .None }
-    .Some(channel_permissions(who, g.roles, ruled_by.overwrites, place.is_thread))
+    let kind = if place.is_thread { Place.Thread } else if place.type is .GuildVoice | .GuildStageVoice { Place.Voice } else { Place.Text }
+    .Some(channel_permissions(who, g.roles, ruled_by.overwrites, kind))
 }

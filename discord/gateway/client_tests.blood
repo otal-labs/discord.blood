@@ -313,3 +313,20 @@ test "a command for a guild of another process's shard is refused, not lost" {
         }
     }
 }
+
+test "a presence that waits gives way to a newer one, and holds up no other command" {
+    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.tasks.PoolTasks } {
+        let fleet = new_fleet(Config { token: "made-up-token", intents: Intents.none(), workers: 1 })
+        defer drop_fleet(move fleet)
+        let s = ready_session(0)
+        for _ in 0..5 { let _ = s.command(.UpdatePresence(Presence {}), 0)? }
+        for status in [Status.Idle, .Dnd] { queue_command(fleet, .UpdatePresence(Presence { status }))? }
+        let ask = Command.RequestChannelInfo { guild_id: discord.Snowflake.new(9) }
+        queue_command(fleet, ask)?
+        assert pop_command(fleet, 0, s, 1) == .Some(ask) && pop_command(fleet, 0, s, 1).is_none()
+        let at = next_command_at(fleet, 0, s)
+        assert at >= 20_000 && at < std.u64.MAX
+        assert pop_command(fleet, 0, s, at) == .Some(.UpdatePresence(Presence { status: .Dnd }))
+        assert next_command_at(fleet, 0, s) == std.u64.MAX
+    }
+}

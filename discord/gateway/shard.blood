@@ -45,12 +45,13 @@ priv fn shard_loop(fleet: Fleet, index: u64) needs { discord.ws.Host, std.Log } 
             },
             .ReserveIdentify => session.identify_at(fleet.shared.with { mut s => s.limit.reserve(shard.id, now) }),
             .Wait { until } => {
-                if fleet.queued.load(.Acquire) > 0 && session.command_at() <= now {
-                    if pop_command(fleet, index) is .Some(command) {
+                let command_at = next_command_at(fleet, index, session)
+                if command_at <= now {
+                    if pop_command(fleet, index, session, now) is .Some(command) {
                         // `Client.send` refused what's too long.
                         if (try session.command(move command, now)) is .Ok(text) { send_text(mut shard, mut session, text) }
-                        continue
                     }
+                    continue
                 }
                 if !hand_over(fleet, mut shard) {
                     // While events wait for their worker nothing is read, the answers to heartbeats included.
@@ -61,9 +62,7 @@ priv fn shard_loop(fleet: Fleet, index: u64) needs { discord.ws.Host, std.Log } 
                 }
                 shard.stall_ns = FIRST_STALL_NS
                 if read(fleet, mut shard, mut session, now) { continue }
-                // A command that has to wait for the send limit is why the shard wakes, too.
-                let sends_at = if fleet.queued.load(.Acquire) > 0 { std.num.max(session.command_at(), now + 1) } else { std.u64.MAX }
-                rest(mut shard, std.num.min(until, sends_at))
+                rest(mut shard, std.num.min(until, command_at))
             },
             .Refused(why) => {
                 log(.Error, shard.id, "stops: $why")

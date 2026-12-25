@@ -14,6 +14,15 @@ priv const NEEDS_SENDING: discord.Permissions = discord.Permissions {
         | discord.Permissions.EMBED_LINKS.bits,
 }
 
+/// What can be left without being able to connect to a voice or stage channel. Someone who is in it already may still
+/// set its status.
+priv const WITHOUT_CONNECTING: discord.Permissions = discord.Permissions {
+    bits: discord.Permissions.VIEW_CHANNEL.bits | discord.Permissions.SET_VOICE_CHANNEL_STATUS.bits,
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Place { Text, Voice, Thread }
+
 /// Whom permissions are worked out for.
 pub struct Subject {
     pub guild_id: discord.Snowflake,
@@ -29,11 +38,11 @@ pub fn guild_permissions(who: Subject, roles: [Role]) -> discord.Permissions {
     if who.timed_out && base != ALL_PERMISSIONS { base.intersect(TIMED_OUT) } else { base }
 }
 
-/// What `who` may do in a channel with these overwrites. For a thread, pass those of its parent and `in_thread`.
+/// What `who` may do in a channel with these overwrites. For a thread, pass those of its parent.
 ///
-/// It also takes away what the rest makes useless: everything if they can't see the channel, and mentions, links and
-/// files if they can't send.
-pub fn channel_permissions(who: Subject, roles: [Role], overwrites: [discord.ChannelPermissionOverwrite], in_thread: bool) -> discord.Permissions {
+/// It also takes away what the rest makes useless: everything if they can't see the channel, almost everything if they
+/// can't connect to a voice channel, and mentions, links and files if they can't send.
+pub fn channel_permissions(who: Subject, roles: [Role], overwrites: [discord.ChannelPermissionOverwrite], place: Place) -> discord.Permissions {
     let may = base_permissions(who, roles)
     if may == ALL_PERMISSIONS { return may }
     // @everyone's role has the guild's ID.
@@ -50,9 +59,10 @@ pub fn channel_permissions(who: Subject, roles: [Role], overwrites: [discord.Cha
     for o in overwrites { if o.type is .Member && o.id == who.user_id { may = may.without(o.deny).union(o.allow) } }
     if who.timed_out { may = may.intersect(TIMED_OUT) }
     if !may.contains(discord.Permissions.VIEW_CHANNEL) { return discord.Permissions {} }
+    if place == .Voice && !may.contains(discord.Permissions.CONNECT) { return may.intersect(WITHOUT_CONNECTING) }
     // Threads have a permission of their own for sending.
-    if in_thread { may = may.without(discord.Permissions.SEND_MESSAGES) }
-    let sends = if in_thread { discord.Permissions.SEND_MESSAGES_IN_THREADS } else { discord.Permissions.SEND_MESSAGES }
+    if place == .Thread { may = may.without(discord.Permissions.SEND_MESSAGES) }
+    let sends = if place == .Thread { discord.Permissions.SEND_MESSAGES_IN_THREADS } else { discord.Permissions.SEND_MESSAGES }
     if may.contains(sends) { may } else { may.without(NEEDS_SENDING) }
 }
 

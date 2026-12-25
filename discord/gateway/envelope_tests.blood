@@ -87,3 +87,23 @@ test "an event's place is its guild, or else its channel, wherever Discord puts 
         assert env.place() == place
     }
 }
+
+test "an event nobody wants allocates nothing between the socket's buffer and the next one" {
+    let s = ready_session(0)
+    let wanted = EventSet.of([.MessageCreate])
+    let frames = discord.ws.Frames.new(MAX_MESSAGE_BYTES)
+    let chunk = std.bytes.Bytes.new()
+    for _ in 0..100 { http.ws_encode_frame_into(mut chunk, true, http.WS_OPCODE_TEXT, b"{\"t\":\"TYPING_START\",\"s\":2,\"op\":0,\"d\":{\"guild_id\":\"9\"}}", .None) }
+    let ignored: u64 = 0
+    // The first round grows the buffer.
+    let before: u64 = 0
+    for round in 0..4 {
+        if round == 1 { before = std.perf.heap_allocs() }
+        frames.push(chunk)
+        while frames.next()? is .Message { at, .. } {
+            if s.receive(frames.view(at), 0) is .Some(env) && !wanted.contains(env.kind) { ignored += 1 }
+        }
+        assert s.step(0) is .Wait { .. }
+    }
+    assert std.perf.heap_allocs() == before && ignored == 400
+}

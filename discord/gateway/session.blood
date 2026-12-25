@@ -88,7 +88,9 @@ pub struct Session {
     /// Connections in a row that ended before the session proved healthy.
     priv failures: u64 = 0,
     priv beat: Beat = Beat {},
-    priv sent: SendWindow = SendWindow {},
+    priv sent: SendWindow = SendWindow.new(SENDS_PER_WINDOW, WINDOW_MS),
+    /// Kept when the connection changes, as Discord counts these by bot.
+    priv presences: SendWindow = SendWindow.new(PRESENCES_PER_WINDOW, PRESENCE_WINDOW_MS),
     priv rng: std.rand.Rng,
 }
 
@@ -163,7 +165,7 @@ pub fn Session.step(mut s: Session, now: u64) -> Step {
 pub fn Session.opened(mut s: Session, now: u64) {
     s.phase = .Greeting { until: now + HELLO_TIMEOUT_MS }
     s.beat = Beat {}
-    s.sent = SendWindow {}
+    s.sent = SendWindow.new(SENDS_PER_WINDOW, WINDOW_MS)
 }
 
 /// The connection couldn't be opened, or is gone. `code` is the one in Discord's close frame, if there was one.
@@ -241,12 +243,19 @@ pub fn Session.command_at(s: Session) -> u64 {
     if s.phase is .Ready { s.sent.free_at(COMMANDS_PER_WINDOW) } else { std.u64.MAX }
 }
 
-/// The text to send for `command`, counted against the send limit. Call it only once `command_at` has come.
+/// The same for a new presence, which has a limit of its own besides.
+pub fn Session.presence_at(s: Session) -> u64 { std.num.max(s.command_at(), s.presences.free_at(PRESENCES_PER_WINDOW)) }
+
+/// The text to send for `command`, counted against the send limit. Call it only once `command_at`, or for a
+/// presence `presence_at`, has come.
 pub fn Session.command(mut s: Session, move command: Command, now: u64) -> str fails { CommandTooLong } {
     let text = command.encode()?
     s.sent.record(now)
     // A session that has to identify again would otherwise go back to the first presence.
-    if command is .UpdatePresence(presence) { s.identity.presence = .Some(presence.clone()) }
+    if command is .UpdatePresence(presence) {
+        s.identity.presence = .Some(presence.clone())
+        s.presences.record(now)
+    }
     text
 }
 
@@ -384,18 +393,26 @@ priv const COMMANDS_PER_WINDOW: u64 = 115
 /// A second more than Discord's, since what leaves evenly may arrive bunched up.
 priv const WINDOW_MS: u64 = 61_000
 
-/// When the last sends of one connection happened.
+priv const PRESENCES_PER_WINDOW: u64 = 5
+priv const PRESENCE_WINDOW_MS: u64 = 21_000
+
+/// When the last sends of one kind happened.
 priv struct SendWindow {
-    at: [u64; 120] = [0; 120],
+    at: Vec<u64>,
     count: u64 = 0,
+    window_ms: u64,
 }
 
+/// Remembers the last `size` sends.
+priv fn SendWindow.new(size: u64, window_ms: u64) -> SendWindow { SendWindow { at: Vec.filled(size, 0u64), window_ms } }
+
 priv fn SendWindow.record(mut w: SendWindow, now: u64) {
-    w.at[w.count % SENDS_PER_WINDOW] = now
+    let i = w.count % w.at.len()
+    w.at[i] = now
     w.count += 1
 }
 
 /// When fewer than `limit` sends lie in the window before it.
 priv fn SendWindow.free_at(w: SendWindow, limit: u64) -> u64 {
-    if w.count < limit { 0 } else { w.at[(w.count - limit) % SENDS_PER_WINDOW] + WINDOW_MS }
+    if w.count < limit { 0 } else { w.at[(w.count - limit) % w.at.len()] + w.window_ms }
 }
