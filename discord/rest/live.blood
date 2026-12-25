@@ -5,6 +5,10 @@ priv const USER_AGENT: str = "DiscordBot (https://github.com/otal-labs/discord.b
 /// How often a request that failed on the way is sent in all.
 priv const MAX_TRIES: u64 = 4
 
+/// How often one request may get a 429. The limiter avoids them, so more than a few mean that waiting doesn't help, and
+/// Discord bans addresses that collect too many.
+priv const MAX_LIMITED: u64 = 5
+
 /// Who the requests are from. It has no `Show`, so that the token can't end up in a log.
 pub enum Auth { Bot(str), Bearer(str), None }
 
@@ -111,22 +115,27 @@ pub fn send(line: std.sync.Mutex<Line>, config: Config, request: Request) -> Res
     let major = Major.of_path(request.path)
     let ticket = join_line(line, request, major)
     let tries: u64 = 1
+    let limited: u64 = 0
     loop {
         wait_turn(line, mut ticket, with_token)?
         let result = try http.Client.execute(call)
         let reply = match result { .Ok(response) => read_limits(response), .Err(_) => Reply {} }
         let now = now_ms()
+        if reply.status == 429 { limited += 1 }
         line.with { mut l =>
             l.limiter.finish(ticket, reply, now)
             if reply.status == 401 && with_token { l.refused = true }
-            if reply.status == 429 { l.limiter.again(mut ticket, now) }
+            if reply.status == 429 && limited < MAX_LIMITED { l.limiter.again(mut ticket, now) }
             l.ring()
         }
         let again = tries < MAX_TRIES && request.method.is_idempotent()
         match move result {
             .Ok(response) => {
                 if response.is_ok() { return Response { status: response.status, body: response.body } }
-                if response.status == 429 { continue }
+                if response.status == 429 {
+                    if limited < MAX_LIMITED { continue }
+                    fail .RateLimited { route: request.route.clone(), retry_after_ms: reply.retry_after_ms }
+                }
                 if response.status == 401 && with_token { fail .Unauthorized }
                 if response.status < 500 || !again {
                     fail .Api(discord.ApiError.from_body(response.status, request.route, response.body))
@@ -185,9 +194,10 @@ priv fn read_limits(response: http.ClientResponse) -> Reply {
         reset_after_ms: milliseconds(headers.get("X-RateLimit-Reset-After") ?? "") ?? 0,
     }
     if response.status != 429 { return reply }
-    // The body has fractions of a second, the header doesn't. A ban at the edge of Discord's network has no JSON, and
-    // it's for everything.
-    let limited: RateLimited = std.json.decode_bytes(response.body) ?? RateLimited { global: true }
+    // The body has fractions of a second, the header doesn't. A ban at the edge of Discord's network has no JSON.
+    let body = try std.json.decode_bytes<RateLimited>(response.body)
+    reply.banned = body.is_err()
+    let limited = body.unwrap_or(RateLimited {})
     let header = milliseconds(headers.get("Retry-After") ?? "") ?? 1000
     reply.global = limited.global || headers.get("X-RateLimit-Scope") == .Some("global")
     reply.retry_after_ms = std.num.max(if limited.retry_after > 0.0 { to_ms(limited.retry_after) } else { header }, 1)

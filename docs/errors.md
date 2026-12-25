@@ -6,6 +6,7 @@ Everything that talks to Discord fails with `discord.Error`:
 |---|---|
 | `Api(error)` | Discord said no. `error.code` is [Discord's code](https://docs.discord.com/developers/topics/opcodes-and-status-codes), `error.fields` says which field is wrong |
 | `Unauthorized` | Discord doesn't accept the token |
+| `RateLimited` | Discord refused the request 5 times with a 429, although it waited each time |
 | `Transport` | No answer came. For a change, it's unknown whether Discord made it |
 | `Decode` | The answer isn't what this version expects |
 | `Invalid` | Discord would refuse this, so it wasn't sent |

@@ -7,6 +7,8 @@ pub enum Error {
     Api(ApiError),
     /// Discord doesn't accept the token. Nothing more is sent with it, because Discord bans addresses that keep trying.
     Unauthorized,
+    /// Discord kept answering 429, although the request waited each time for as long as it was told.
+    RateLimited { route: str, retry_after_ms: u64 },
     /// No answer came, so for a change it's unknown whether Discord made it.
     Transport { detail: str },
     /// The answer isn't what this version expects.

@@ -14,7 +14,10 @@ pub struct Limiter {
     /// When each of the last requests that count towards the global limit went, as a ring.
     priv sent: Vec<u64> = [],
     priv oldest: u64 = 0,
-    priv blocked_until: u64 = 0,
+    /// Set by a 429 for the whole bot.
+    priv bot_blocked_until: u64 = 0,
+    /// Set by a 429 for the address of this machine, which Discord goes by where a request has no token.
+    priv address_blocked_until: u64 = 0,
     /// Numbers of the routes, and of the buckets Discord has named.
     priv routes: Map<str, u64> = Map.new(),
     priv names: Map<str, u64> = Map.new(),
@@ -62,7 +65,7 @@ pub struct Ticket {
     pub id: u64,
     priv route: u64,
     priv major: Major,
-    /// Whether it counts towards the bot's requests per second.
+    /// Whether it counts towards the bot's requests per second. Those that don't have no token.
     priv global: bool,
     priv lane: u64,
 }
@@ -83,8 +86,10 @@ pub struct Reply {
     pub remaining: u64 = 0,
     pub reset_after_ms: u64 = 0,
     pub retry_after_ms: u64 = 0,
-    /// Whether a 429 is for the whole bot.
+    /// Whether a 429 is for more than this route: the whole bot, or everything from this address without a token.
     pub global: bool = false,
+    /// Whether a 429 comes from the edge of Discord's network, which then answers nothing from this address.
+    pub banned: bool = false,
 }
 
 pub fn Limiter.new(global_per_second: u64) -> Limiter requires global_per_second > 0 {
@@ -130,8 +135,9 @@ pub fn Limiter.poll(mut l: Limiter, mut ticket: Ticket, now: u64) -> Turn {
         return .Wait(if l.lanes[at].reset_at != 0 { .Some(l.lanes[at].reset_at) } else { .None })
     }
 
+    let blocked_until = if ticket.global { l.bot_blocked_until } else { l.address_blocked_until }
+    if blocked_until > now { return .Wait(.Some(blocked_until)) }
     if ticket.global {
-        if l.blocked_until > now { return .Wait(.Some(l.blocked_until)) }
         if l.sent.len() < l.global_per_second {
             l.sent.push(now)
         } else {
@@ -159,7 +165,11 @@ pub fn Limiter.finish(mut l: Limiter, ticket: Ticket, reply: Reply, now: u64) {
     l.lanes[ticket.lane].in_flight -= 1
     if l.lanes[ticket.lane].joined is .Some(other) { l.lanes[other].in_flight -= 1 }
 
-    if reply.global { l.blocked_until = std.num.max(l.blocked_until, now + reply.retry_after_ms) }
+    if reply.status == 429 {
+        let until = now + reply.retry_after_ms
+        if reply.banned || reply.global && ticket.global { l.bot_blocked_until = std.num.max(l.bot_blocked_until, until) }
+        if reply.banned || reply.global && !ticket.global { l.address_blocked_until = std.num.max(l.address_blocked_until, until) }
+    }
     if reply.bucket.len() > 0 && reply.limit > 0 {
         l.learn(ticket.route, reply, now)
     } else if reply.status >= 200 && reply.status < 429 && l.limits[l.route_bucket[ticket.route]] == 0 {
@@ -169,7 +179,7 @@ pub fn Limiter.finish(mut l: Limiter, ticket: Ticket, reply: Reply, now: u64) {
 
     let at = l.lane_of(Key { bucket: l.route_bucket[ticket.route], major: ticket.major }, now)
     let limit = l.limits[l.lanes[at].key.bucket]
-    if reply.status == 429 && !reply.global {
+    if reply.status == 429 {
         l.lanes[at].blocked_until = std.num.max(l.lanes[at].blocked_until, now + reply.retry_after_ms)
     }
     if reply.bucket.len() > 0 && reply.limit > 0 {

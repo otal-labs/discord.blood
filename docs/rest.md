@@ -26,7 +26,8 @@ An embed or component refers to it as `attachment://plan.txt`.
 ## Rate limits
 
 Requests wait their turn: for the limit of their route, for the 50 a second a bot may send in all, and after a 429 for as long as Discord
-says. You don't have to do anything, but a request can take a while. Different channels and servers don't wait for each other.
+says. You don't have to do anything, but a request can take a while. Different channels and servers don't wait for each other. A request
+that gets a 429 for the fifth time fails with `RateLimited`.
 
 Limits are counted in one process. Bots in several processes share Discord's limits without knowing of each other, and find out from 429s.
 
