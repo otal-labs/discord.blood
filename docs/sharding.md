@@ -19,7 +19,7 @@ limits are each process's own. Let only one register the commands, and set `regi
 
 ## Threads
 
-Each shard has a thread, and so has each handler (`Config.handlers`, 32 at first). If that's more than the system allows, the bot says so
-when it starts. Handlers that wait for Discord or a database use no processor time, so more of them than processors is fine.
+Each shard has a thread, and so has each handler: `Config.handlers` (32 at first) that run, and `Config.waiting_handlers` (96) more so that
+others can wait for a click. If the shards and running handlers are more than the system allows, the bot says so when it starts. Handlers that wait for Discord or a database use no processor time, so more of them than processors is fine.
 
 If all handlers are busy, events wait: a thousand first, and then the shards stop reading. Heartbeats go on.

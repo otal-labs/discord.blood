@@ -10,8 +10,10 @@ pub struct Config {
     /// More intents than `events` needs, such as `Intents.MESSAGE_CONTENT` to see what other people write.
     pub more_intents: gateway.Intents = gateway.Intents { bits: 0 },
     pub presence: Option<gateway.Presence> = .None,
-    /// How many handlers can run at once. Each has a thread, also while it waits for a click.
+    /// How many handlers can run at once, not counting those that wait for a click or a message.
     pub handlers: u64 = 32,
+    /// How many more can wait. Past it, waiting handlers count as running. Each has a thread.
+    pub waiting_handlers: u64 = 96,
     /// Whether `discord.run` registers the commands when it starts.
     pub register: bool = true,
     /// Registers them for one guild instead of everywhere.

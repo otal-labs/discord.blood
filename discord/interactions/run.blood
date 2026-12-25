@@ -3,16 +3,17 @@ namespace discord
 /// Runs the bot until SIGINT, SIGTERM or `gateway.Client.stop`: registers the commands in `C`, connects its shards
 /// and calls `handler` for everything that happens. When it stops, it lets the running handlers finish.
 ///
-/// Handlers run at the same time, up to `Config.handlers` of them, so a slow one holds up nobody. Two messages of one
+/// Handlers run at the same time, up to `Config.handlers` of them besides those that wait for a click, so a slow one
+/// holds up nobody. Two messages of one
 /// channel may therefore be handled at once. `gateway.run` keeps their order instead.
 pub fn run<C: Commands>(handler: (Update<C>) -> Result<(), Error> from { handler })
     needs { Rest, Settings, interactions.Queue, gateway.Client, gateway.Runner, std.Log, std.sys.Signals, std.tasks.Tasks } fails { Error } {
     let shape = gateway.Runner.shape()
-    let handlers = interactions.prepare<C>(shape.shards + shape.workers)?
+    let threads = interactions.prepare<C>(shape.shards + shape.workers)?
     let signals = interactions.watch_signals()?
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..handlers {
+        for _ in 0..threads {
             running.push_linear(fork { while interactions.Queue.next() is .Some(event) { handle<C>(move event, handler) } })
         }
         let outcome: Result<(), Error> = try interactions.listen()
@@ -31,11 +32,11 @@ pub fn run_with_cache<C: Commands>(handler: (Update<C>) -> Result<(), Error> fro
     needs { Rest, Settings, cache.Cache, interactions.Queue, gateway.Client, gateway.Runner, std.Log, std.sys.Signals, std.tasks.Tasks } fails { Error } {
     // The same as `run`, because `std.sys.Signals` can't go through a closure.
     let shape = gateway.Runner.shape()
-    let handlers = interactions.prepare<C>(shape.shards + shape.workers)?
+    let threads = interactions.prepare<C>(shape.shards + shape.workers)?
     let signals = interactions.watch_signals()?
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..handlers {
+        for _ in 0..threads {
             running.push_linear(fork { while interactions.Queue.next() is .Some(event) { handle<C>(move event, handler) } })
         }
         let outcome: Result<(), Error> = try interactions.listen_with_cache()
@@ -55,11 +56,11 @@ pub fn run_with_cache<C: Commands>(handler: (Update<C>) -> Result<(), Error> fro
 /// Discord sends no gateway events this way, so `wait_for_message` and `wait_for_reaction` never get any.
 pub fn serve<C: Commands>(port: u16, handler: (Update<C>) -> Result<(), Error> from { handler })
     needs { Rest, Settings, interactions.Queue, http.App, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { Error } {
-    let handlers = interactions.prepare<C>(1)?
+    let threads = interactions.prepare<C>(1)?
     let signals = interactions.watch_signals()?
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..handlers {
+        for _ in 0..threads {
             running.push_linear(fork { while interactions.Queue.next() is .Some(event) { handle<C>(move event, handler) } })
         }
         let outcome: Result<(), Error> = try interactions.listen_http(port, Settings.read().public, signals)

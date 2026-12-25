@@ -91,5 +91,6 @@ match clicked {
 `wait_for_modal`, `wait_for_message` and `wait_for_reaction` work the same way. The function at the end decides whether an event is the
 right one. What it accepts doesn't reach the bot's handler.
 
-A waiting handler keeps its thread, one of `Config.handlers` (32 unless you change it). For questions that can stay open for hours, use IDs
-with state instead.
+A handler that waits makes room for another, up to `Config.waiting_handlers` (96 unless you change it). Past that, waiting ones count as
+running, and with `Config.handlers` of them the bot takes nothing new until one is done. A waiting handler is also lost when the bot
+restarts. For questions that can stay open for hours, use IDs with state instead.

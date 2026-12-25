@@ -61,7 +61,7 @@ priv layer NoGateway: discord.gateway.Client {
     fn stop(keep_sessions: bool) {}
 }
 
-priv fn bot_config() -> discord.Config { discord.Config { token: "made-up-token", handlers: 3 } }
+priv fn bot_config(handlers: u64 = 3) -> discord.Config { discord.Config { token: "made-up-token", handlers } }
 
 @timeout(ms: 30000)
 test "a stuck handler blocks no other, not even in the same guild" {
@@ -89,6 +89,19 @@ test "a handler can wait for a click, which then doesn't reach the bot's handler
     }
 }
 
+@timeout(ms: 30000)
+test "a handler that waits leaves its place to another" {
+    let go = std.sync.WaitFlag.new()
+    provide { std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, discord.LogToStderr, NoGateway, discord.Settings.Of(bot_config(1)) } {
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")
+        // Nobody clicks, so the wait ends when the bot stops.
+        provide { Scripted([discord.testing.command("ask"), discord.testing.command("ask"), discord.testing.command("go")], .None, 6) } {
+            discord.run<RunCommand>() { update => try on_run_update(update, go) }?
+        }
+        assert discord.testing.replies() == ["yes or no?", "yes or no?", "go", "too late", "too late"]
+    }
+}
+
 test "a click goes to whoever waits for it, and one they don't want goes on" {
     let desk = open_desk()
     defer close_desk(move desk)
@@ -96,10 +109,11 @@ test "a click goes to whoever waits for it, and one they don't want goes on" {
     defer inbox.release()
     let watch = add_watch(desk, Filter { kind: .Click, channel_id: .Some(discord.testing.CHANNEL_ID) }, inbox.sink())
     enqueue(desk, discord.testing.click("no")?, 0)
+    // It's there at once, because all of the bot's handlers may be waiting themselves.
+    let .Ok(click) = inbox.try_recv() else { fail std.NotFound {} }
     enqueue(desk, discord.testing.message("hi"), 0)
     // The message isn't what the watch is for.
     assert next_unclaimed(desk) is .Some(.MessageCreate(_))
-    let .Ok(click) = inbox.try_recv() else { fail std.NotFound {} }
     assert enqueue_now(desk, move click, watch)
     assert next_unclaimed(desk) is .Some(.InteractionCreate(_))
 }
