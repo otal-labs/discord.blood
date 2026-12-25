@@ -22,7 +22,8 @@ blood check && blood lint && blood test
 | `tools/docs` | `docs` | Copies the code of the README and the guides to where `blood check` sees it |
 | `bench` | | Benchmarks, also of other libraries |
 
-After a change to a guide, run `blood run tools/docs` before `blood check`. CI does the same.
+After a change to a guide, run `blood run tools/docs && blood check`. CI does the same. Delete
+`examples/from_docs_tests.blood` before `blood lint`, which would complain about the guides' unused names.
 
 Never edit a generated file. Change the generator and run it again; CI fails if the two differ.
 

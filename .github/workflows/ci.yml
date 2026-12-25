@@ -39,8 +39,10 @@ jobs:
           blood run tools/gen
           git status --porcelain
           test -z "$(git status --porcelain)"
-      - name: Put the code of the guides where the next steps check it
-        run: blood run tools/docs
       - run: blood check
       - run: blood lint
+      - name: The code of the guides compiles
+        run: |
+          blood run tools/docs
+          blood check
       - run: blood test
