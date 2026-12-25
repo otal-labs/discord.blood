@@ -1,0 +1,111 @@
+namespace discord
+
+/// When a job runs, from the five fields of a cron line in UTC: minute, hour, day of the month, month and day of the
+/// week. A field is `*`, a number, a range `1-5`, a step `*/15` or a list of these. Months and days also have names,
+/// such as `jan` and `mon`, and Sunday is both 0 and 7. If both days are given, either one is enough.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct Cron {
+    /// One bit for each allowed value.
+    priv minutes: u64,
+    priv hours: u64,
+    priv days: u64,
+    priv months: u64,
+    priv weekdays: u64,
+    priv any_day: bool,
+    priv any_weekday: bool,
+}
+
+/// What is wrong with a cron line.
+@derive(std.Eq, std.Show)
+pub struct BadCron { pub why: str }
+
+priv const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+priv const WEEKDAYS: [str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+pub fn Cron.parse(line: str) -> Cron fails { BadCron } {
+    let fields = [field.clone() for field in line.split(" ") if field != ""]
+    if fields.len() != 5 { fail BadCron { why: "`$line` has ${fields.len()} fields, and a schedule has five: minute, hour, day, month and weekday" } }
+    let weekdays = cron_field(fields[4], "weekday", 0, 7, WEEKDAYS)?
+    let cron = Cron {
+        minutes: cron_field(fields[0], "minute", 0, 59, [])?,
+        hours: cron_field(fields[1], "hour", 0, 23, [])?,
+        days: cron_field(fields[2], "day", 1, 31, [])?,
+        months: cron_field(fields[3], "month", 1, 12, MONTHS)?,
+        // 7 is Sunday as well.
+        weekdays: (weekdays | (weekdays >> 7)) & 0x7F,
+        any_day: fields[2].starts_with("*"),
+        any_weekday: fields[4].starts_with("*"),
+    }
+    if cron.next_after(0).is_none() { fail BadCron { why: "`$line` never comes round" } }
+    cron
+}
+
+/// The first time after `unix_s`, in Unix seconds.
+pub fn Cron.next_after(cron: Cron, unix_s: u64) -> Option<u64> {
+    let from = (unix_s / 60).saturating_add(1)
+    let today = from / 1440
+    // The rarest day is the 29th of February, which can be 8 years away.
+    for day in today..today + 8 * 366 + 1 {
+        if !cron.has_day(day) { continue }
+        let first = if day == today { from % 1440 } else { 0 }
+        for hour in first / 60..24 {
+            if cron.hours & (1 << hour) == 0 { continue }
+            let minute = if hour == first / 60 { first % 60 } else { 0 }
+            let left = cron.minutes & (std.u64.MAX << minute)
+            if left != 0 { return .Some((day * 1440 + hour * 60 + left.trailing_zeros()) * 60) }
+        }
+    }
+    .None
+}
+
+/// `day` counts from the first of January 1970, which was a Thursday.
+priv fn Cron.has_day(cron: Cron, day: u64) -> bool {
+    let (month, date) = month_and_date(day)
+    if cron.months & (1 << month) == 0 { return false }
+    let is_date = cron.days & (1 << date) != 0
+    let is_weekday = cron.weekdays & (1 << ((day + 4) % 7)) != 0
+    if cron.any_day || cron.any_weekday { is_date && is_weekday } else { is_date || is_weekday }
+}
+
+/// Counts in years that begin in March, so that a leap day comes last.
+priv fn month_and_date(day: u64) -> (u64, u64) {
+    let z = day + 719_468
+    let of_era = z % 146_097
+    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365
+    let of_year = of_era - (365 * year + year / 4 - year / 100)
+    let from_march = (5 * of_year + 2) / 153
+    (if from_march < 10 { from_march + 3 } else { from_march - 9 }, of_year - (153 * from_march + 2) / 5 + 1)
+}
+
+/// The bits of the values a field allows.
+priv fn cron_field(text: str, what: str, min: u64, max: u64, names: [str]) -> u64 fails { BadCron } {
+    let bits: u64 = 0
+    for part in text.split(",") {
+        let slash = part.find("/") ?? part.len()
+        let range = part[0..slash].clone()
+        let step: u64 = if slash == part.len() { 1 } else { cron_number(part[slash + 1..], what, 1, max, [])? }
+        let dash = range.find("-") ?? range.len()
+        let (first, last): (u64, u64) = if range == "*" { (min, max) } else {
+            let first = cron_number(range[0..dash], what, min, max, names)?
+            // `5/10` goes from 5 to the end, as in other crons.
+            (first, if dash < range.len() { cron_number(range[dash + 1..], what, min, max, names)? } else if step > 1 { max } else { first })
+        }
+        if first > last { fail BadCron { why: "the $what `$part` goes backwards" } }
+        let value = first
+        while value <= last {
+            bits = bits | (1 << value)
+            value += step
+        }
+    }
+    bits
+}
+
+priv fn cron_number(text: str, what: str, min: u64, max: u64, names: [str]) -> u64 fails { BadCron } {
+    let lower = text.lower()
+    // Months count from 1 and weekdays from 0, as their fields do.
+    for i in 0..names.len() { if names[i] == lower { return i + min } }
+    let value: Option<u64> = try std.num.parse_u64(text)
+    let .Some(value) = value else { fail BadCron { why: "the $what `$text` isn't a number" } }
+    if value < min || value > max { fail BadCron { why: "the $what $value isn't from $min to $max" } }
+    value
+}
