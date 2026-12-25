@@ -1,0 +1,73 @@
+namespace discord
+
+/// Runs the bot until SIGINT, SIGTERM or `gateway.Client.stop`: registers the commands in `C`, connects its shards
+/// and calls `handler` for everything that happens. When it stops, it lets the running handlers finish.
+///
+/// Handlers run at the same time, up to `Config.handlers` of them, so a slow one holds up nobody. Two messages of one
+/// channel may therefore be handled at once. `gateway.run` keeps their order instead.
+pub fn run<C: Commands>(handler: (Update<C>) -> Result<(), Error> from { handler })
+    needs { Rest, Settings, interactions.Queue, gateway.Client, gateway.Runner, std.Log, std.sys.Signals, std.tasks.Tasks } fails { Error } {
+    let shape = gateway.Runner.shape()
+    let handlers = interactions.prepare<C>(shape.shards + shape.workers)?
+    let signals = interactions.watch_signals()?
+    let outcome: Result<(), Error> = scope {
+        let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..handlers {
+            running.push_linear(fork { while interactions.Queue.next() is .Some(event) { handle<C>(move event, handler) } })
+        }
+        let outcome: Result<(), Error> = try interactions.listen()
+        interactions.Queue.end()
+        // From here on a second Ctrl-C ends the process, should a handler never finish.
+        signals.close() ?? ()
+        running.drain_with { move task => task.join_ok() }
+        outcome
+    }
+    if outcome is .Err(error) { fail interactions.logged(error.clone()) }
+}
+
+/// Like `run`, and keeps a `cache.Cache` up to date: a handler finds in it at least what its event says. The cache
+/// needs events of its own, such as `GuildCreate`, in `Config.events`.
+pub fn run_with_cache<C: Commands>(handler: (Update<C>) -> Result<(), Error> from { handler })
+    needs { Rest, Settings, cache.Cache, interactions.Queue, gateway.Client, gateway.Runner, std.Log, std.sys.Signals, std.tasks.Tasks } fails { Error } {
+    // The same as `run`, because `std.sys.Signals` can't go through a closure.
+    let shape = gateway.Runner.shape()
+    let handlers = interactions.prepare<C>(shape.shards + shape.workers)?
+    let signals = interactions.watch_signals()?
+    let outcome: Result<(), Error> = scope {
+        let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..handlers {
+            running.push_linear(fork { while interactions.Queue.next() is .Some(event) { handle<C>(move event, handler) } })
+        }
+        let outcome: Result<(), Error> = try interactions.listen_with_cache()
+        interactions.Queue.end()
+        // From here on a second Ctrl-C ends the process, should a handler never finish.
+        signals.close() ?? ()
+        running.drain_with { move task => task.join_ok() }
+        outcome
+    }
+    if outcome is .Err(error) { fail interactions.logged(error.clone()) }
+}
+
+/// Runs a bot that Discord reaches over HTTP, with the same `handler` as `run`. Provide `interactions.Endpoint` for it.
+/// It listens on this machine's own address, unless `Config.public` is set. Discord wants HTTPS, so put a proxy or tunnel in front, and enter its address in the Developer Portal:
+/// `/interactions` as the Interactions Endpoint URL and `/events` as the Webhook Events URL.
+///
+/// Discord sends no gateway events this way, so `wait_for_message` and `wait_for_reaction` never get any.
+pub fn serve<C: Commands>(port: u16, handler: (Update<C>) -> Result<(), Error> from { handler })
+    needs { Rest, Settings, interactions.Queue, http.App, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { Error } {
+    let handlers = interactions.prepare<C>(1)?
+    let signals = interactions.watch_signals()?
+    let outcome: Result<(), Error> = scope {
+        let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..handlers {
+            running.push_linear(fork { while interactions.Queue.next() is .Some(event) { handle<C>(move event, handler) } })
+        }
+        let outcome: Result<(), Error> = try interactions.listen_http(port, Settings.read().public, signals)
+        interactions.Queue.end()
+        // From here on a second Ctrl-C ends the process, should a handler never finish.
+        signals.close() ?? ()
+        running.drain_with { move task => task.join_ok() }
+        outcome
+    }
+    if outcome is .Err(error) { fail interactions.logged(error.clone()) }
+}

@@ -1,0 +1,14 @@
+namespace discord
+
+/// Writes what the library reports to the error output, one line each: lost connections, handlers that failed and
+/// interactions nobody answered. For anything more, provide another layer of `std.Log`.
+pub layer LogToStderr: std.Log needs { std.sys.Stdio } {
+    fn enabled(level: std.log.Level, _target: str) -> bool { is_worth_a_line(level) }
+    fn emit(level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) {
+        if is_worth_a_line(level) { std.sys.Stdio.eprintln("discord: $msg") }
+    }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move span: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = span.into_parts() }
+}
+
+priv fn is_worth_a_line(level: std.log.Level) -> bool { match level { .Trace | .Debug => false, _ => true } }

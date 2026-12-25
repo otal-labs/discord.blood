@@ -156,6 +156,8 @@ priv fn type_of(mut g: Gen, spec: std.json.Value, json: std.json.Value, place: P
             Ty { code: "Permissions", default: "Permissions {}" }
         } else if text(json, "format") == "date-time" {
             Ty { code: "Timestamp", default: "Timestamp {}" }
+        } else if is_secret(place) {
+            Ty { code: "Secret", default: "Secret {}" }
         } else { Ty { code: "str", default: "\"\"" } },
         "integer" => if is_permissions(place.field) {
             Ty { code: "Permissions", default: "Permissions {}" }
@@ -179,6 +181,12 @@ priv fn type_of(mut g: Gen, spec: std.json.Value, json: std.json.Value, place: P
         _ => fail Unsupported { what: "the type $kind in ${place.owner}" },
     }
     Ty { nullable, ..ty }
+}
+
+/// Whoever has one of these can act as its owner. An incoming webhook's URL has its token in it.
+priv fn is_secret(place: Place) -> bool {
+    place.field == "token" || place.field.ends_with("_token") || place.field == "access_tokens"
+        || (place.field == "url" && place.owner.ends_with("IncomingWebhook"))
 }
 
 /// Discord may answer with a `null` element, but a bot has no reason to send one.

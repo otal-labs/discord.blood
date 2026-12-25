@@ -1,0 +1,126 @@
+namespace discord.interactions
+
+@derive(discord.Commands)
+priv enum Small {
+    /// Answers
+    Say {
+        /// What
+        text: str,
+    },
+    /// Takes a while
+    Slow,
+    /// Fails
+    Broken,
+    /// Only for some
+    Ban,
+    /// Not too often
+    Rare,
+}
+
+@derive(discord.CustomId)
+priv enum Press { More { page: u64 } }
+
+priv fn on_update(update: discord.Update<Small>) needs { discord.Rest, discord.Bot } fails { discord.Error } {
+    match update {
+        .Command { ctx, command } => match command {
+            .Say { text } => ctx.reply(text, ephemeral: true)?,
+            .Slow => {
+                ctx.defer()?
+                ctx.reply("done")?
+                ctx.reply("one more")?
+            },
+            .Broken => fail .Api(discord.ApiError { status: 500, message: "a secret detail" }),
+            .Ban => {
+                ctx.need_permissions(discord.Permissions.BAN_MEMBERS)?
+                ctx.reply("banned")?
+            },
+            .Rare => {
+                ctx.cooldown("rare", 5)?
+                ctx.reply("lucky")?
+            },
+        },
+        .Component(ctx) => if ctx.id<Press>() is .Some(.More { page }) { ctx.edit("page ${page + 1}")? },
+        .Modal(ctx) => ctx.reply("hello ${ctx.input_text("name")}")?,
+        _ => {},
+    }
+}
+
+priv fn send(event: discord.Event) needs { discord.Rest, discord.Bot, std.Log } { discord.handle<Small>(event.clone()) { update => try on_update(update) } }
+
+priv fn routes() -> Vec<str> needs { discord.RestStub } { [request.route.clone() for request in discord.RestStub.requests()] }
+
+test "the first answer is a callback, and later ones fill in or follow up" {
+    provide { discord.testing.Offline } {
+        send(discord.testing.command("say", options: [("text", .Text("hi"))]))
+        let sent: discord.InteractionCallbackRequest = discord.RestStub.requests()[0].json()?
+        let .CreateMessage(message) = sent else { fail std.NotFound {} }
+        let .Some(data) = message.data else { fail std.NotFound {} }
+        assert message.type == .ChannelMessageWithSource && data.content == .Some("hi") && data.flags == .Some(discord.MessageFlags.EPHEMERAL)
+
+        send(discord.testing.command("slow"))
+        assert routes() == [
+            "POST /interactions/{interaction_id}/{interaction_token}/callback",
+            "POST /interactions/{interaction_id}/{interaction_token}/callback",
+            "PATCH /webhooks/{webhook_id}/{webhook_token}/messages/@original",
+            "POST /webhooks/{webhook_id}/{webhook_token}",
+        ]
+        assert discord.testing.replies() == ["hi", "done", "one more"]
+    }
+}
+
+test "a click changes its own message, and a modal's inputs come back" {
+    provide { discord.testing.Offline } {
+        send(discord.testing.click(Press.More { page: 1 })?)
+        let sent: discord.InteractionCallbackRequest = discord.RestStub.requests()[0].json()?
+        assert sent is .UpdateMessage(_)
+        send(discord.testing.modal("setup", [("name", "alice")])?)
+        assert discord.testing.replies() == ["page 2", "hello alice"]
+    }
+}
+
+test "a user hears that a handler failed, and only the log hears why" {
+    provide { discord.testing.Offline } {
+        send(discord.testing.command("broken"))
+        assert discord.testing.replies() == ["Something went wrong. Try again later."]
+        let log = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert log.contains("/broken failed") && log.contains("a secret detail") && !log.contains("made-up-token")
+    }
+}
+
+test "a command from an old registration is answered instead of trapping" {
+    provide { discord.testing.Offline } {
+        send(discord.testing.command("gone"))
+        send(discord.testing.command("say", options: [("text", .Integer(1))]))
+        assert discord.testing.replies() == ["This command has changed. Try again in a moment.", "`text` has to be text."]
+    }
+}
+
+test "permissions and cooldowns refuse, and say why" {
+    provide { discord.testing.Offline } {
+        send(discord.testing.command("ban"))
+        send(discord.testing.command("ban", permissions: discord.Permissions.BAN_MEMBERS))
+        send(discord.testing.command("ban", permissions: discord.Permissions.ADMINISTRATOR))
+        send(discord.testing.command("rare"))
+        send(discord.testing.command("rare"))
+        std.sys.Clock.TestControl.advance(std.time.seconds(5))
+        send(discord.testing.command("rare"))
+        assert discord.testing.replies() == [
+            "You need these permissions for that: Ban members.", "banned", "banned", "lucky", "Try again in 5 seconds.", "lucky",
+        ]
+    }
+}
+
+test "the windows for answers count from the interaction's ID" {
+    let ctx = discord.Context.new(discord.Interaction { id: discord.Snowflake.from_unix_ms(1_700_000_000_000) })
+    assert ctx.first_answer_until_ms() == 1_700_000_003_000
+    assert ctx.answers_until_ms() == 1_700_000_900_000
+}
+
+test "layout components take the text along, since Discord allows no content beside them" {
+    let boxed = message("hi", discord.Reply { components: [discord.ui.container([discord.ui.text("there")])] })
+    assert boxed.content.is_none() && boxed.flags == .Some(discord.MessageFlags.IS_COMPONENTS_V2)
+    let .Some(components) = boxed.components else { fail std.NotFound {} }
+    assert components[0] == discord.ui.text("hi") && components.len() == 2
+    let plain = message("hi", discord.Reply { components: [discord.ui.row([discord.ui.button("ok", "OK")?])] })
+    assert plain.content == .Some("hi") && plain.flags.is_none()
+}

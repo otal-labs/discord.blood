@@ -1,0 +1,55 @@
+namespace discord.gateway
+
+/// `Client.Live` for `discord.Settings`. It asks Discord how many shards the bot should have.
+pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.Log, discord.Settings, discord.Rest }
+    fails { discord.Error } {
+    let fleet: Fleet = fleet_or_log()?
+    defer drop_fleet(move fleet)
+
+    fn send(command: Command) fails { CommandTooLong, NoSuchShard } { queue_command(fleet, command)? }
+    fn members(query: MemberQuery) -> Vec<discord.GuildMember> fails { CommandTooLong, NoSuchShard, MembersError } {
+        fetch_members(fleet, query)?
+    }
+    fn latency(shard: u64) -> Option<u64> { shard_latency(fleet, shard) }
+    fn stop(keep_sessions: bool) { fleet.stopping.store(if keep_sessions { STOP_AND_KEEP } else { STOP }, .Release) }
+
+    fn shape() -> FleetShape { FleetShape { shards: fleet.shards, workers: fleet.lanes.len(), on_signal: .Some(false) } }
+    fn run_shard(index: u64) { shard_loop(fleet, index) }
+    fn next_event(worker: u64) -> Option<discord.Event> { take_event(fleet.lanes[worker]) }
+    fn end_events() { for lane in fleet.lanes { lane.close() } }
+    fn is_stopping() -> bool { fleet.stopping.load(.Acquire) != RUNNING }
+    fn finish() -> Vec<SavedSession> fails { RunError } {
+        let refusal = fleet.shared.with { mut s => s.refusal }
+        if refusal is .Some(why) { fail RunError.Refused(why) }
+        []
+    }
+}
+
+/// A failure before `run` would otherwise end the program without a word about why.
+priv fn fleet_or_log() -> Fleet needs { std.sys.Clock, std.tasks.Tasks, std.Log, discord.Settings, discord.Rest } fails { discord.Error } {
+    fleet_from_settings() catch { error => fail discord.interactions.logged(error) }
+}
+
+priv fn fleet_from_settings() -> Fleet needs { std.sys.Clock, std.tasks.Tasks, discord.Settings, discord.Rest } fails { discord.Error } {
+    let settings = discord.Settings.read()
+    discord.interactions.check_token(settings)?
+    let events: Vec<EventKind> = [.InteractionCreate]
+    for kind in settings.events { events.push(kind) }
+    let config = Config {
+        token: settings.token.clone(),
+        intents: settings.intents(),
+        events: EventSet.of(events),
+        presence: settings.presence.clone(),
+        first_shard: settings.first_shard,
+        end_shard: settings.end_shard,
+    }
+    if settings.gateway_url is .Some(url) {
+        config.url = url.clone()
+        config.allow_insecure = true
+    } else {
+        config = config.with_info(discord.rest.get_bot_gateway()?)
+    }
+    if settings.shard_count is .Some(count) { config.shard_count = std.num.max(count, 1) }
+    new_fleet(move config)
+}

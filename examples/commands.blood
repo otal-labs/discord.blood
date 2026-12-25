@@ -1,0 +1,94 @@
+/// Slash commands with every kind of option, subcommands, a menu command and autocomplete.
+namespace examples.commands
+
+@derive(discord.Commands)
+enum Command {
+    /// Rolls dice
+    Roll {
+        /// How many sides each has
+        @discord.Commands(min: 2, max: 1000) sides: u64 = 6,
+        /// How many to roll
+        @discord.Commands(min: 1, max: 20) count: u64 = 1,
+    },
+    /// Shows when somebody joined Discord
+    Since {
+        /// Whose account
+        who: discord.User,
+    },
+    /// Paints a square
+    Paint {
+        /// In which color
+        color: Color,
+        /// How large
+        size: Option<f64>,
+    },
+    /// Texts to use again
+    @discord.Commands(contexts: "Guild")
+    Tag(Tag),
+    @discord.Commands(kind: .Message, name: "Count words")
+    CountWords { message: discord.Message },
+}
+
+@derive(discord.Choice)
+enum Color { Red, Green, @discord.Choice(name: "Blurple, of course") Blurple }
+
+@derive(discord.Commands)
+enum Tag {
+    /// Shows a tag
+    Show {
+        /// Its name
+        @discord.Commands(autocomplete: true) name: str,
+    },
+    /// Lists all tags
+    List,
+}
+
+const TAGS: [(str, str); 3] = [("rules", "Be kind."), ("roles", "Ask a moderator."), ("faq", "https://example.com/faq")]
+
+fn on_update(update: discord.Update<Command>) needs { discord.Rest, std.sys.Random } fails { discord.Error } {
+    match update {
+        .Command { ctx, command } => on_command(ctx, command)?,
+        .Typing { ctx, typing } => ctx.suggest([discord.ChoiceDefinition { name: tag.0.clone(), value: .Text(tag.0.clone()) }
+            for tag in TAGS if tag.0.starts_with(typing.text)])?,
+        _ => {},
+    }
+}
+
+fn on_command(ctx: discord.Context, command: Command) needs { discord.Rest, std.sys.Random } fails { discord.Error } {
+    match command {
+        .Roll { sides, count } => {
+            let rolls = [random_below(sides) + 1 for _ in 0..count]
+            let total: u64 = 0
+            for roll in rolls { total += roll }
+            ctx.reply("${std.text.join(["$roll" for roll in rolls], " + ")} = $total")?
+        },
+        // Discord shows <t:...:D> as a date in the reader's language and time zone.
+        .Since { who } => ctx.reply("${who.username} joined <t:${who.id.created_at_ms() / 1000}:D>.", ephemeral: true)?,
+        .Paint { color, size } => {
+            let square = match color { .Red => "🟥", .Green => "🟩", .Blurple => "🟦" }
+            let width = std.num.clamp((size ?? 1.0).to_u64(), 1, 10)
+            let row = std.text.join([square.clone() for _ in 0..width], "")
+            ctx.reply(std.text.join([row.clone() for _ in 0..width], "\n"))?
+        },
+        .Tag(.List) => ctx.reply(std.text.join([tag.0.clone() for tag in TAGS], ", "))?,
+        .Tag(.Show { name }) => {
+            for tag in TAGS { if tag.0 == name { return ctx.reply(tag.1)? } }
+            fail .Refused { why: "There is no tag `$name`." }
+        },
+        .CountWords { message } => {
+            let words = [word.clone() for word in message.content.split(" ") if word != ""]
+            ctx.reply("${words.len()} words", ephemeral: true)?
+        },
+    }
+}
+
+fn random_below(limit: u64) -> u64 needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(8) ?? [0u8; 8].to_vec()
+    std.bytes.load_u64_le(bytes, 0) % limit
+}
+
+pub fn main() needs { std.sys.Env } fails { discord.Error } {
+    provide { http.Client.Host, discord.Settings.Of(discord.Config.from_env()), discord.Live } {
+        discord.run<Command>() { update => try on_update(update) }?
+    }
+}

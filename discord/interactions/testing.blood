@@ -1,0 +1,104 @@
+/// For the tests of a bot, without a token or a network. Make an event, pass it to `discord.handle`, and look at what
+/// the bot sent. Provide `discord.testing.Offline` around it.
+///
+/// ```blood
+/// test "ping answers" {
+///     provide { discord.testing.Offline } {
+///         discord.handle<Command>(discord.testing.command("ping")) { update => try on_update(update) }
+///         assert discord.testing.replies() == ["Pong!"]
+///     }
+/// }
+/// ```
+namespace discord.testing
+
+/// `Rest.Stub` answers every request with `{}`, unless `discord.RestStub.reply` says otherwise.
+pub bundle Offline = { discord.Rest.Stub, discord.Bot.Live, discord.LogToStderr, std.sys.Clock.Test, std.sys.Stdio.Capture }
+
+/// Who runs commands and clicks in these events, and where.
+pub const USER_ID: discord.Snowflake = discord.Snowflake { value: 80351110224678912 }
+pub const GUILD_ID: discord.Snowflake = discord.Snowflake { value: 290926798626357999 }
+pub const CHANNEL_ID: discord.Snowflake = discord.Snowflake { value: 290926798999357250 }
+
+pub struct CommandOptions {
+    /// Each option's name and value. A user, role, channel or file is its ID as text, and belongs into `resolved` too.
+    pub options: Vec<(str, discord.InputValue)> = [],
+    pub resolved: discord.ResolvedData = discord.ResolvedData {},
+    /// What the user may do.
+    pub permissions: discord.Permissions = discord.Permissions {},
+}
+
+/// Somebody runs a command. A subcommand is written as "tag get".
+pub fn command(name: str, options: CommandOptions = CommandOptions {}) -> discord.Event {
+    let filled = [discord.CommandDataOption { name: one.0.clone(), type: type_of(one.1), value: .Some(one.1.clone()) } for one in options.options]
+    let words = name.split(" ")
+    while words.len() > 1 {
+        let inner = words.pop() ?? ""
+        let is_group = filled.any { option => option.type == .SubCommand }
+        filled = [discord.CommandDataOption { name: inner, type: if is_group { .SubCommandGroup } else { .SubCommand }, options: filled }]
+    }
+    let data = discord.CommandData { name: words[0].clone(), type: .Chat, options: filled, resolved: options.resolved.clone() }
+    interaction(.ApplicationCommand, .Command(data), options.permissions)
+}
+
+/// Somebody clicks a button, or picks `values` in a select menu.
+pub fn click<I: discord.CustomId>(id: I, values: Vec<str> = []) -> discord.Event fails { discord.Error } {
+    let data = discord.ComponentData {
+        custom_id: I.to_custom_id(id)?,
+        component_type: if values.is_empty() { .Button } else { .StringSelect },
+        values: values.clone(),
+    }
+    interaction(.MessageComponent, .Component(data), discord.Permissions {})
+}
+
+/// Somebody submits a modal with the text of each input.
+pub fn modal<I: discord.CustomId>(id: I, inputs: Vec<(str, str)>) -> discord.Event fails { discord.Error } {
+    let components = [discord.SubmittedComponent {
+        type: .Label,
+        component: .Some(discord.SubmittedInput { type: .TextInput, custom_id: one.0.clone(), value: .Some(.Text(one.1.clone())) }),
+    } for one in inputs]
+    interaction(.ModalSubmit, .Modal(discord.ModalData { custom_id: I.to_custom_id(id)?, components }), discord.Permissions {})
+}
+
+/// Somebody writes a message in the guild.
+pub fn message(content: str) -> discord.Event {
+    let author = discord.User { id: USER_ID, username: "alice" }
+    .MessageCreate(discord.MessageEvent {
+        message: discord.Message { id: discord.Snowflake.new(1100000000000000000), channel_id: CHANNEL_ID, author, content: content.clone() },
+        guild_id: .Some(GUILD_ID),
+    })
+}
+
+/// The texts the bot has sent so far: answers, edits and messages in channels.
+pub fn replies() -> Vec<str> needs { discord.RestStub } {
+    [text_of(request) for request in discord.RestStub.requests() if text_of(request) != ""]
+}
+
+@derive(std.Json)
+priv struct Sent { content: str = "", data: SentData = SentData {} }
+
+@derive(std.Json)
+priv struct SentData { content: str = "" }
+
+priv fn text_of(request: discord.rest.Request) -> str {
+    let sent: Sent = request.json() ?? Sent {}
+    if sent.data.content != "" { sent.data.content } else { sent.content }
+}
+
+priv fn type_of(value: discord.InputValue) -> discord.ApplicationCommandOptionType {
+    match value { .Text(_) => .String, .Integer(_) => .Integer, .Number(_) => .Number, .Bool(_) => .Boolean }
+}
+
+priv fn interaction(kind: discord.InteractionTypes, move data: discord.InteractionData, permissions: discord.Permissions) -> discord.Event {
+    let user = discord.User { id: USER_ID, username: "alice" }
+    .InteractionCreate(discord.Interaction {
+        id: discord.Snowflake.new(1100000000000000001),
+        application_id: discord.Snowflake.new(1100000000000000002),
+        type: kind,
+        data: .Some(data),
+        guild_id: .Some(GUILD_ID),
+        channel_id: .Some(CHANNEL_ID),
+        member: .Some(discord.Boxed.new(discord.PrivateGuildMember { user, permissions: .Some(permissions) })),
+        token: discord.Secret.new("made-up-token"),
+        app_permissions: discord.Permissions.ADMINISTRATOR,
+    })
+}

@@ -1,0 +1,16 @@
+namespace discord
+
+/// The data of the webhook event `APPLICATION_AUTHORIZED`: somebody added the app. A handler gets it as
+/// `Event.Unknown { name, data }`, because the gateway has no such event: `data.decode<discord.ApplicationAuthorized>()?`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ApplicationAuthorized {
+    pub integration_type: Option<ApplicationIntegrationType> = .None,
+    pub user: User = User {},
+    pub scopes: Vec<str> = [],
+    /// Where it was added, if it was to a server.
+    pub guild: Option<Guild> = .None,
+}
+
+/// The data of the webhook event `APPLICATION_DEAUTHORIZED`: somebody removed the app.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ApplicationDeauthorized { pub user: User = User {} }

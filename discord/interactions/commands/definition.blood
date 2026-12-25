@@ -1,0 +1,48 @@
+namespace discord
+
+/// One command as Discord's API has it. `@derive(discord.Commands)` writes these.
+@derive(std.Json, std.Eq, std.Show)
+pub struct CommandDefinition {
+    pub type: ApplicationCommandType = .Chat,
+    pub name: str = "",
+    @std.Json(omit_empty: true) pub name_localizations: Option<Map<str, str>> = .None,
+    /// Empty for a command in the menu of a user or message.
+    pub description: str = "",
+    @std.Json(omit_empty: true) pub description_localizations: Option<Map<str, str>> = .None,
+    @std.Json(omit_empty: true) pub options: Vec<OptionDefinition> = [],
+    /// Who sees the command before a guild's admins change that. `.None` is everybody.
+    @std.Json(omit_empty: true) pub default_member_permissions: Option<Permissions> = .None,
+    /// `.None` leaves it to the application's settings.
+    @std.Json(omit_empty: true) pub contexts: Option<Vec<InteractionContextType>> = .None,
+    @std.Json(omit_empty: true) pub integration_types: Option<Vec<ApplicationIntegrationType>> = .None,
+    pub nsfw: bool = false,
+    /// Who answers an entry point command.
+    @std.Json(omit_empty: true) pub handler: Option<ApplicationCommandHandler> = .None,
+}
+
+/// An option of a command, or a subcommand or group with more `options` in it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct OptionDefinition {
+    pub type: ApplicationCommandOptionType = .String,
+    pub name: str = "",
+    @std.Json(omit_empty: true) pub name_localizations: Option<Map<str, str>> = .None,
+    pub description: str = "",
+    @std.Json(omit_empty: true) pub description_localizations: Option<Map<str, str>> = .None,
+    pub required: bool = false,
+    @std.Json(omit_empty: true) pub choices: Vec<ChoiceDefinition> = [],
+    @std.Json(omit_empty: true) pub options: Vec<OptionDefinition> = [],
+    @std.Json(omit_empty: true) pub channel_types: Vec<ChannelTypes> = [],
+    @std.Json(omit_empty: true) pub min_value: Option<InputValue> = .None,
+    @std.Json(omit_empty: true) pub max_value: Option<InputValue> = .None,
+    @std.Json(omit_empty: true) pub min_length: Option<u64> = .None,
+    @std.Json(omit_empty: true) pub max_length: Option<u64> = .None,
+    pub autocomplete: bool = false,
+}
+
+/// One of the values a user can pick for an option.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ChoiceDefinition {
+    pub name: str = "",
+    @std.Json(omit_empty: true) pub name_localizations: Option<Map<str, str>> = .None,
+    pub value: InputValue = .Text(""),
+}

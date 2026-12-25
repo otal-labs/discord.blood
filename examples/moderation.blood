@@ -1,0 +1,76 @@
+/// Moderation commands that check permissions, and a word filter that reads messages.
+namespace examples.moderation
+
+@derive(discord.Commands)
+enum Command {
+    /// Bans a member
+    @discord.Commands(permissions: "BAN_MEMBERS", contexts: "Guild")
+    Ban {
+        /// Who
+        who: discord.PrivateGuildMember,
+        /// For the audit log
+        @discord.Commands(max_length: 400) reason: str = "No reason given",
+    },
+    /// Keeps a member from writing and speaking for a while
+    @discord.Commands(permissions: "MODERATE_MEMBERS", contexts: "Guild")
+    Timeout {
+        /// Who
+        who: discord.PrivateGuildMember,
+        /// How long
+        @discord.Commands(min: 1, max: 40320) minutes: u64 = 10,
+    },
+    /// Shows this server's rules
+    @discord.Commands(contexts: "Guild")
+    Rules,
+}
+
+fn on_update(update: discord.Update<Command>) needs { discord.Rest, discord.Bot, std.sys.Clock } fails { discord.Error } {
+    match update {
+        .Command { ctx, command } => on_command(ctx, command)?,
+        .Event(.MessageCreate(event)) => filter_message(event)?,
+        _ => {},
+    }
+}
+
+fn on_command(ctx: discord.Context, command: Command) needs { discord.Rest, discord.Bot, std.sys.Clock } fails { discord.Error } {
+    let guild = ctx.need_guild()?
+    match command {
+        .Ban { who, reason } => {
+            // Discord hides the command from others, but a server's admins can change who sees it.
+            ctx.need_permissions(discord.Permissions.BAN_MEMBERS)?
+            ctx.need_bot_permissions(discord.Permissions.BAN_MEMBERS)?
+            discord.rest.ban_user_from_guild(guild, who.user.id, .{}, reason: .Some("${ctx.user().username}: $reason"))?
+            ctx.reply("Banned ${who.user.username}.", ephemeral: true)?
+        },
+        .Timeout { who, minutes } => {
+            ctx.need_permissions(discord.Permissions.MODERATE_MEMBERS)?
+            ctx.need_bot_permissions(discord.Permissions.MODERATE_MEMBERS)?
+            let until = discord.Timestamp { unix_ns: std.sys.Clock.wall().ns + (minutes * 60_000_000_000).to_i64() }
+            let change = discord.UpdateGuildMemberRequest { communication_disabled_until: .Some(.Value(until)) }
+            let _ = discord.rest.update_guild_member(guild, who.user.id, change)?
+            ctx.reply("${who.user.username} can write again in $minutes minutes.", ephemeral: true)?
+        },
+        .Rules => {
+            ctx.cooldown("rules", 30)?
+            ctx.reply("Be kind.")?
+        },
+    }
+}
+
+fn filter_message(event: discord.MessageEvent) needs { discord.Rest } fails { discord.Error } {
+    let message: view discord.Message = event.message
+    if message.author.bot ?? false || !message.content.contains("badword") { return }
+    discord.rest.delete_message(message.channel_id, message.id)?
+}
+
+pub fn main() needs { std.sys.Env } fails { discord.Error } {
+    let config = discord.Config {
+        events: [.MessageCreate],
+        // It has to be switched on in the Developer Portal as well.
+        more_intents: discord.gateway.Intents.MESSAGE_CONTENT,
+        ..discord.Config.from_env()
+    }
+    provide { http.Client.Host, discord.Settings.Of(move config), discord.Live } {
+        discord.run<Command>() { update => try on_update(update) }?
+    }
+}

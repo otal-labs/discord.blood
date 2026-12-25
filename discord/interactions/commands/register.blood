@@ -1,0 +1,13 @@
+namespace discord
+
+pub struct RegisterOptions {
+    /// Registers the commands for one guild instead of everywhere. That's handy while a bot is being written.
+    pub guild_id: Option<Snowflake> = .None,
+}
+
+/// Makes the commands Discord shows the ones in `C`, and removes all others. If they already are, it changes nothing,
+/// so it can run at every start. Returns whether it changed something.
+pub fn register_commands<C: Commands>(application_id: Snowflake, options: RegisterOptions = RegisterOptions {}) -> bool
+    needs { Rest } fails { Error } {
+    interactions.replace_commands(application_id, options.guild_id, C.definitions())?
+}

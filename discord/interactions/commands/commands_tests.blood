@@ -1,0 +1,133 @@
+namespace discord.interactions
+
+@derive(discord.Choice, std.Copy, std.Eq, std.Show)
+priv enum Reason { Spam, @discord.Choice(name: "Something else") Other }
+
+@derive(discord.Commands, std.Eq, std.Show)
+priv enum TagCommand {
+    /// Shows a tag
+    Get {
+        /// Which one
+        @discord.Commands(autocomplete: true) name: str,
+    },
+    /// Changes tags
+    Edit(TagEdit),
+}
+
+@derive(discord.Commands, std.Eq, std.Show)
+priv enum TagEdit {
+    /// Adds a tag
+    Add {
+        /// Its name
+        @discord.Commands(max_length: 32) name: str,
+    },
+}
+
+@derive(discord.Commands, std.Eq, std.Show)
+priv enum TestCommand {
+    /// Rolls a die
+    Roll {
+        /// How many sides
+        @discord.Commands(min: 2, max: 100) sides: u64 = 6,
+    },
+    /// Bans somebody
+    @discord.Commands(permissions: "BAN_MEMBERS", contexts: "Guild", names: "de=bannen")
+    BanMember {
+        /// Who
+        who: discord.PrivateGuildMember,
+        /// Why
+        reason: Option<Reason>,
+        /// A chance
+        odds: f64 = 0.5,
+    },
+    /// Keeps texts
+    Tag(TagCommand),
+    @discord.Commands(kind: .Message)
+    ReportMessage { message: discord.Message },
+    /// Starts the game
+    @discord.Commands(kind: .EntryPoint, launch: true)
+    Play,
+}
+
+priv fn read(data: str) -> Result<TestCommand, discord.CommandError> {
+    let interaction: discord.Interaction = std.json.decode("{\"type\":2,\"data\":$data}") ?? discord.Interaction {}
+    try interaction.command<TestCommand>()
+}
+
+test "definitions are what Discord's API expects" {
+    let all = discord.Commands.definitions<TestCommand>()
+    assert std.json.encode(all[0]) == r#"{"type":1,"name":"roll","description":"Rolls a die","options":[{"type":4,"name":"sides","description":"How many sides","required":false,"min_value":2,"max_value":100,"autocomplete":false}],"nsfw":false}"#
+    let ban = std.json.encode(all[1])
+    assert ban.contains(r#""name":"ban_member","name_localizations":{"de":"bannen"},"description":"Bans somebody""#)
+    assert ban.contains(r#""default_member_permissions":"4","contexts":[0]"#)
+    assert ban.contains(r#"{"type":6,"name":"who","description":"Who","required":true"#)
+    assert ban.contains(r#""choices":[{"name":"Spam","value":"spam"},{"name":"Something else","value":"other"}]"#)
+    assert std.json.encode(all[2]) == r#"{"type":1,"name":"tag","description":"Keeps texts","options":[{"type":1,"name":"get","description":"Shows a tag","required":false,"options":[{"type":3,"name":"name","description":"Which one","required":true,"autocomplete":true}],"autocomplete":false},{"type":2,"name":"edit","description":"Changes tags","required":false,"options":[{"type":1,"name":"add","description":"Adds a tag","required":false,"options":[{"type":3,"name":"name","description":"Its name","required":true,"max_length":32,"autocomplete":false}],"autocomplete":false}],"autocomplete":false}],"nsfw":false}"#
+    assert std.json.encode(all[3]) == r#"{"type":3,"name":"Report message","description":"","nsfw":false}"#
+    assert std.json.encode(all[4]) == r#"{"type":4,"name":"play","description":"Starts the game","nsfw":false,"handler":2}"#
+}
+
+test "options arrive typed, and a missing one gets its default" {
+    assert read(r#"{"name":"roll"}"#) == .Ok(.Roll { sides: 6 })
+    assert read(r#"{"name":"roll","options":[{"name":"sides","type":4,"value":20}]}"#) == .Ok(.Roll { sides: 20 })
+    let .Ok(.BanMember { who, reason, odds }) = read(r#"{"name":"ban_member","options":[{"name":"who","type":6,"value":"5"},{"name":"reason","type":3,"value":"other"},{"name":"odds","type":10,"value":1}],"resolved":{"users":{"5":{"id":"5","username":"bob"}},"members":{"5":{"nick":"Bobby","permissions":"8"}}}}"#) else { fail std.NotFound {} }
+    assert who.user.username == "bob" && who.nick == .Some("Bobby")
+    assert reason == .Some(.Other) && odds == 1.0
+}
+
+test "subcommands, groups and menus find their variant" {
+    assert read(r#"{"name":"tag","options":[{"name":"get","type":1,"options":[{"name":"name","type":3,"value":"rules"}]}]}"#) == .Ok(.Tag(.Get { name: "rules" }))
+    assert read(r#"{"name":"tag","options":[{"name":"edit","type":2,"options":[{"name":"add","type":1,"options":[{"name":"name","type":3,"value":"x"}]}]}]}"#) == .Ok(.Tag(.Edit(.Add { name: "x" })))
+    let .Ok(.ReportMessage { message }) = read(r#"{"name":"Report message","type":3,"target_id":"7","resolved":{"messages":{"7":{"id":"7","content":"hi"}}}}"#) else { fail std.NotFound {} }
+    assert message.content == "hi"
+}
+
+test "an interaction that doesn't fit is an error" {
+    assert read(r#"{"name":"gone"}"#) == .Err(.UnknownCommand { name: "gone" })
+    assert read(r#"{"name":"tag"}"#) == .Err(.MissingOption { option: "tag" })
+    assert read(r#"{"name":"ban_member"}"#) == .Err(.MissingOption { option: "who" })
+    for bad in [r#"-1"#, r#""6""#, "1.5", "true"] {
+        assert read("{\"name\":\"roll\",\"options\":[{\"name\":\"sides\",\"type\":4,\"value\":$bad}]}")
+            == .Err(.WrongOption { option: "sides", expected: "a whole number from 0" })
+    }
+    // Somebody who has left has no member.
+    assert read(r#"{"name":"ban_member","options":[{"name":"who","type":6,"value":"5"}],"resolved":{"users":{"5":{"id":"5"}}}}"#)
+        == .Err(.WrongOption { option: "who", expected: "a member of this server" })
+}
+
+/// What Discord answers for the test's commands: IDs, versions, `null`s and the settings it fills in.
+priv fn live_json() -> str {
+    let sent = std.json.encode(discord.Commands.definitions<TestCommand>())
+    sent.replace("\"nsfw\":false", "\"nsfw\":false,\"id\":\"1\",\"version\":\"2\",\"dm_permission\":true,\"integration_types\":[0],\"name_localized\":null")
+        .replace("\"required\":false,", "").replace("\"autocomplete\":false", "\"description_localizations\":null")
+}
+
+test "commands are registered only when they differ from what is live" {
+    provide { discord.Rest.Stub } {
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, live_json())
+        assert !discord.register_commands<TestCommand>(discord.Snowflake.new(1))?
+        assert discord.RestStub.requests().len() == 1
+
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, live_json().replace("How many sides", "Sides"))
+        assert discord.register_commands<TestCommand>(discord.Snowflake.new(1))?
+        let sent = discord.RestStub.requests()
+        assert sent.len() == 3 && sent[2].route == "PUT /applications/{application_id}/commands"
+        assert sent[2].json<Vec<discord.CommandDefinition>>()? == discord.Commands.definitions<TestCommand>()
+    }
+}
+
+test "the entry point that Discord made is kept" {
+    provide { discord.Rest.Stub } {
+        discord.RestStub.reply("GET /applications/{application_id}/guilds/{guild_id}/commands", 200, r#"[{"type":4,"name":"launch","description":"Launch","handler":2}]"#)
+        assert discord.register_commands<TagCommand>(discord.Snowflake.new(1), guild_id: .Some(discord.Snowflake.new(9)))?
+        let sent: Vec<discord.CommandDefinition> = discord.RestStub.requests()[1].json()?
+        assert [command.name.clone() for command in sent] == ["get", "edit", "launch"]
+    }
+}
+
+test "a permission's name in an attribute is its constant" {
+    assert permission_named("BYPASS_SLOWMODE") == .Some(discord.Permissions.BYPASS_SLOWMODE)
+    assert permission_named("SEND_VOICE_MESSAGES") == .Some(discord.Permissions.SEND_VOICE_MESSAGES)
+    assert permission_named("MANAGE_EVENTS") == .Some(discord.Permissions.MANAGE_EVENTS)
+    assert permission_words(discord.Permissions.BAN_MEMBERS.union(discord.Permissions.MANAGE_ROLES)) == "Ban members, Manage roles"
+}

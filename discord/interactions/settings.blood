@@ -1,0 +1,62 @@
+namespace discord
+
+/// What a bot is made of. The defaults suit one that only has commands.
+pub struct Config {
+    /// The bot's token, without "Bot ". `Config.from_env` reads it from the environment.
+    pub token: str,
+    /// The events the handler wants besides interactions. They also choose the intents, and Discord doesn't even send
+    /// what isn't here.
+    pub events: Vec<gateway.EventKind> = [],
+    /// More intents than `events` needs, such as `Intents.MESSAGE_CONTENT` to see what other people write.
+    pub more_intents: gateway.Intents = gateway.Intents { bits: 0 },
+    pub presence: Option<gateway.Presence> = .None,
+    /// How many handlers can run at once. Each has a thread, also while it waits for a click.
+    pub handlers: u64 = 32,
+    /// Whether `discord.run` registers the commands when it starts.
+    pub register: bool = true,
+    /// Registers them for one guild instead of everywhere.
+    pub register_in: Option<Snowflake> = .None,
+    /// How many shards the bot has in all. `.None` asks Discord.
+    pub shard_count: Option<u64> = .None,
+    /// This process runs the shards from `first_shard` up to, but not including, `end_shard`.
+    pub first_shard: u64 = 0,
+    pub end_shard: Option<u64> = .None,
+    /// Whether `discord.serve` listens on all of the machine's addresses.
+    pub public: bool = false,
+    /// Another server than Discord's, for tests. The token then travels in the clear.
+    pub api_url: Option<str> = .None,
+    pub gateway_url: Option<str> = .None,
+}
+
+/// A `Config` with the token from the environment variable DISCORD_TOKEN. For more, write
+/// `discord.Config { events: [.MessageCreate], ..discord.Config.from_env() }`.
+pub fn Config.from_env() -> Config needs { std.sys.Env } { Config { token: (std.sys.Env.var("DISCORD_TOKEN") ?? "").trim() } }
+
+/// The intents that `events` needs, and `more_intents`.
+pub fn Config.intents(config: Config) -> gateway.Intents {
+    let intents = config.more_intents
+    for kind in config.events { intents = intents.with(kind.intents()) }
+    intents
+}
+
+/// Where the layers of `discord.Live` read the bot's `Config`.
+pub shareable service Settings { fn read() -> Config }
+
+pub layer Settings.Of(move config: Config): Settings {
+    fn read() -> Config { config.clone() }
+}
+
+/// `Rest.Live` with the token of `Settings`.
+pub layer Rest.FromSettings: Rest needs { http.Client, std.sys.Clock, Settings } {
+    let config: rest.Config = interactions.rest_config()
+    let line: std.sync.Mutex<rest.Line> = rest.open_line(config)
+    defer rest.close_line(move line)
+
+    fn execute(request: rest.Request) -> rest.Response fails { Error } { rest.send(line, config, request)? }
+}
+
+/// Everything `discord.run` needs. Provide it together with `http.Client.Host` and `Settings.Of(...)`.
+pub bundle Live = { LogToStderr, Rest.FromSettings, gateway.Client.FromSettings, Bot.Live }
+
+/// Everything `discord.serve` needs besides its `interactions.Endpoint`.
+pub bundle LiveHttp = { LogToStderr, Rest.FromSettings, Bot.Live }

@@ -33,7 +33,7 @@ pub struct BotAddGuildMemberRequest {
     @std.Json(omit_empty: true) pub roles: Option<Vec<Snowflake>> = .None,
     @std.Json(omit_empty: true) pub mute: Option<bool> = .None,
     @std.Json(omit_empty: true) pub deaf: Option<bool> = .None,
-    pub access_token: str,
+    pub access_token: Secret,
     @std.Json(omit_empty: true) pub flags: Option<GuildMemberFlags> = .None,
 }
 

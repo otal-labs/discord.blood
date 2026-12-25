@@ -1,0 +1,53 @@
+namespace discord.interactions
+
+/// A key pair for these tests only.
+priv const SEED: [u8; 32] = [7; 32]
+
+priv fn headers(at_seconds: u64, body: str) -> str {
+    let signature = std.crypto.ed25519_sign(SEED, std.bytes.of_str("$at_seconds$body"))
+    "X-Signature-Ed25519: ${std.enc.hex_str(signature)}\r\nX-Signature-Timestamp: $at_seconds\r\n"
+}
+
+test "only a fresh request with Discord's signature is taken" {
+    let key = std.crypto.ed25519_public(SEED)
+    provide { discord.Bot.Live, std.sys.Clock.Test } {
+        provide { discord.interactions.Endpoint(std.enc.hex_str(key)) } {
+            std.sys.Clock.TestControl.advance(std.time.seconds(1000))
+            let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+            let ping = "{\"type\":1}"
+            let pong = http.call(.Post, "/interactions", headers(now, ping), ping)
+            assert pong.status == 200 && std.bytes.to_str(pong.body.as_bytes())? == "{\"type\":1}"
+
+            assert http.call(.Post, "/interactions", "", ping).status == 401
+            assert http.call(.Post, "/interactions", headers(now, ping), "{\"type\":2}").status == 401
+            assert http.call(.Post, "/interactions", headers(now - 301, ping), ping).status == 401
+            assert http.call(.Post, "/interactions", headers(now, "x"), "x").status == 400
+            assert http.call(.Get, "/interactions").status == 405
+        }
+    }
+}
+
+test "a command and a webhook event reach the handlers as from the gateway" {
+    let key = std.crypto.ed25519_public(SEED)
+    provide { discord.Bot.Live, std.sys.Clock.Test } {
+        provide { discord.interactions.Endpoint(std.enc.hex_str(key)) } {
+            let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+            let command = r#"{"type":2,"id":"1","token":"made-up-token","data":{"name":"ping","type":1}}"#
+            assert http.call(.Post, "/interactions", headers(now, command), command).status == 202
+            assert Queue.next() is .Some(.InteractionCreate(_))
+
+            let bought = r#"{"version":1,"type":1,"event":{"type":"ENTITLEMENT_CREATE","timestamp":"2024-10-18T14:42:53.064834","data":{"id":"5"}}}"#
+            assert http.call(.Post, "/events", headers(now, bought), bought).status == 204
+            let .Some(.EntitlementCreate(entitlement)) = Queue.next() else { fail std.NotFound {} }
+            assert entitlement.id.value == 5
+
+            let added = r#"{"type":1,"event":{"type":"APPLICATION_AUTHORIZED","data":{"integration_type":1,"scopes":["bot"],"user":{"username":"alice"}}}}"#
+            assert http.call(.Post, "/events", headers(now, added), added).status == 204
+            let .Some(.Unknown { name, data }) = Queue.next() else { fail std.NotFound {} }
+            assert name == "APPLICATION_AUTHORIZED" && data.decode<discord.ApplicationAuthorized>()?.user.username == "alice"
+
+            let ping = "{\"type\":0}"
+            assert http.call(.Post, "/events", headers(now, ping), ping).status == 204
+        }
+    }
+}

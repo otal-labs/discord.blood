@@ -1,0 +1,56 @@
+/// What the bot says when a handler can't.
+namespace discord.interactions
+
+/// Answers a command that isn't one of the bot's.
+pub fn answer_misfit(ctx: discord.Context, error: discord.CommandError) needs { discord.Rest, std.Log } {
+    std.Log.error("${describe(ctx.interaction)} doesn't fit this bot: $error")
+    say(ctx, match error {
+        .WrongOption { option, expected } => "`$option` has to be $expected.",
+        _ => "This command has changed. Try again in a moment.",
+    })
+}
+
+pub fn describe(interaction: discord.Interaction) -> str {
+    match interaction.data {
+        .Some(.Command(data)) => "/${data.name}",
+        .Some(.Component(data)) => "the component `${data.custom_id}`",
+        .Some(.Modal(data)) => "the modal `${data.custom_id}`",
+        _ => "an interaction",
+    }
+}
+
+pub fn answer_failure(ctx: discord.Context, error: discord.Error) needs { discord.Rest, std.Log } {
+    match error {
+        .Refused { why } => return say(ctx, why),
+        .Cancelled => return,
+        _ => std.Log.error("${describe(ctx.interaction)} failed: $error"),
+    }
+    say(ctx, "Something went wrong. Try again later.")
+}
+
+/// Tells only the user, as far as Discord still allows it.
+priv fn say(ctx: discord.Context, text: str) needs { discord.Rest, std.Log } {
+    let sent: Result<(), discord.Error> = if ctx.interaction.type == .ApplicationCommandAutocomplete { try ctx.suggest([]) } else { try ctx.reply(text, ephemeral: true) }
+    if sent is .Err(error) { std.Log.error("couldn't tell the user of ${describe(ctx.interaction)}: $error") }
+}
+
+pub fn rest_config() -> discord.rest.Config needs { discord.Settings } {
+    let settings = discord.Settings.read()
+    let config = discord.rest.Config { auth: .Bot(settings.token.clone()) }
+    if settings.api_url is .Some(url) { config.api = url.clone() }
+    config
+}
+
+pub fn check_token(settings: discord.Config) fails { discord.Error } {
+    if settings.token == "" { fail .CannotRun { detail: "there is no token. Put the bot's into the environment variable DISCORD_TOKEN" } }
+}
+
+/// Logs why the bot stops, because Blood shows only an error's type when `main` fails with it.
+pub fn logged(move error: discord.Error) -> discord.Error needs { std.Log } {
+    std.Log.error(match error {
+        .Unauthorized => "Discord doesn't accept the token",
+        .CannotRun { detail } => detail.clone(),
+        _ => "the bot stops: $error",
+    })
+    error
+}

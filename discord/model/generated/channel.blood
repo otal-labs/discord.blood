@@ -254,7 +254,7 @@ pub struct CreateOrUpdateThreadTagRequest {
 @derive(std.Json, std.Eq, std.Show)
 pub struct CreatePrivateChannelRequest {
     @std.Json(omit_empty: true) pub recipient_id: Option<Snowflake> = .None,
-    @std.Json(omit_empty: true) pub access_tokens: Option<Vec<str>> = .None,
+    @std.Json(omit_empty: true) pub access_tokens: Option<Vec<Secret>> = .None,
     @std.Json(omit_empty: true) pub nicks: Option<Map<str, str>> = .None,
 }
 
