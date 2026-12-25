@@ -1,28 +1,54 @@
 namespace discord.gateway
 
-priv fn sample(size: u64) -> str {
-    let text = "{\"t\":\"MESSAGE_CREATE\",\"s\":42,\"op\":0,\"d\":{\"content\":\""
-    while text.len() < size { text.push("hello world ") }
-    text.push("\"}}")
-    text
+/// The benchmark payloads of `bench/fixtures.mjs`, rebuilt here because a `bench_*` function can't read files.
+priv const MESSAGE: str = r#"{"t":"MESSAGE_CREATE","s":4,"op":0,"d":{"type":0,"tts":false,"timestamp":"2025-06-01T12:34:56.789000+00:00","pinned":false,"nonce":"1100000000000005000","mentions":[{"id":"1100000000000001002","username":"user2","global_name":"User 2","discriminator":"0","avatar":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2","avatar_decoration_data":null,"collectibles":null,"public_flags":0,"primary_guild":null,"clan":null,"bot":false,"member":{"roles":["1100000000000000102","1100000000000000109"],"nick":null,"avatar":null,"banner":null,"joined_at":"2024-03-01T12:00:00.000000+00:00","premium_since":null,"pending":false,"mute":false,"deaf":false,"flags":0,"communication_disabled_until":null}}],"mention_roles":[],"mention_everyone":false,"member":{"roles":["1100000000000000101","1100000000000000108"],"nick":null,"avatar":null,"banner":null,"joined_at":"2024-03-01T12:00:00.000000+00:00","premium_since":null,"pending":false,"mute":false,"deaf":false,"flags":0,"communication_disabled_until":null},"id":"1100000000000006000","flags":0,"embeds":[],"edited_timestamp":null,"content":"Has anyone tried the new build? It starts \"twice\" as fast here ✨","components":[],"channel_type":0,"channel_id":"1100000000000000002","author":{"id":"1100000000000001001","username":"user1","global_name":"User 1","discriminator":"0","avatar":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1","avatar_decoration_data":null,"collectibles":null,"public_flags":0,"primary_guild":null,"clan":null,"bot":false},"attachments":[],"guild_id":"1100000000000000001"}}"#
+priv const GUILD_FIELDS: str = r#"{"id":"1100000000000000001","name":"Acme","icon":null,"splash":null,"discovery_splash":null,"banner":null,"description":null,"owner_id":"1100000000000001001","region":"deprecated","afk_channel_id":null,"afk_timeout":300,"system_channel_id":"1100000000000000002","system_channel_flags":0,"widget_enabled":false,"widget_channel_id":null,"verification_level":1,"default_message_notifications":1,"explicit_content_filter":2,"mfa_level":0,"nsfw_level":0,"nsfw":false,"premium_tier":0,"premium_subscription_count":0,"premium_progress_bar_enabled":false,"preferred_locale":"en-US","rules_channel_id":null,"public_updates_channel_id":null,"safety_alerts_channel_id":null,"application_id":null,"max_members":25000000,"max_video_channel_users":25,"max_stage_video_channel_users":50,"vanity_url_code":null,"hub_type":null,"features":[],"incidents_data":null,"latest_onboarding_question_id":null,"emojis":[],"stickers":[],"soundboard_sounds":[],"joined_at":"2024-01-01T00:00:00.000000+00:00","large":true,"lazy":true,"unavailable":false,"member_count":901,"voice_states":[],"presences":[],"threads":[],"stage_instances":[],"guild_scheduled_events":[],"embedded_activities":[]"#
+priv const MEMBER: str = r#"{"roles":["1100000000000000103","1100000000000000110"],"nick":"Nick 3","avatar":null,"banner":null,"joined_at":"2024-03-01T12:00:00.000000+00:00","premium_since":null,"pending":false,"mute":false,"deaf":false,"flags":0,"communication_disabled_until":null,"user":{"id":"1100000000000001003","username":"user3","global_name":"User 3","discriminator":"0","avatar":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3","avatar_decoration_data":null,"collectibles":null,"public_flags":0,"primary_guild":null,"clan":null,"bot":false}}"#
+priv const CHANNEL: str = r#"{"id":"1100000000000000203","type":0,"name":"channel-3","position":3,"flags":0,"parent_id":null,"topic":"What this channel is for","last_message_id":"1100000000000900003","rate_limit_per_user":0,"nsfw":false,"permission_overwrites":[{"id":"1100000000000000001","type":0,"allow":"0","deny":"2048"}]}"#
+priv const ROLE: str = r#"{"id":"1100000000000000103","name":"Role 3","description":null,"permissions":"1071698660929","position":3,"color":3000,"colors":{"primary_color":3000,"secondary_color":null,"tertiary_color":null},"hoist":false,"managed":false,"mentionable":false,"icon":null,"unicode_emoji":null,"flags":0}"#
+
+priv fn list(name: str, item: str, count: u64) -> str {
+    let items = [item.clone() for _ in 0..count]
+    ",\"$name\":[${std.text.join(items, ",")}]"
 }
 
-pub fn bench_envelope_scan_small(mut b: std.perf.Bencher) -> u64 {
-    let text = sample(1000)
-    let acc: u64 = 0
-    while b.step() {
-        let env = Envelope.parse(text) catch { _ => return 0 }
-        acc = acc.wrapping_add((env.seq ?? 0).black_box())
-    }
-    acc
+/// About 500 KB.
+priv fn guild_message() -> str {
+    "{\"t\":\"GUILD_CREATE\",\"s\":2,\"op\":0,\"d\":${GUILD_FIELDS}${list("members", MEMBER, 901)}${list("channels", CHANNEL, 100)}${list("roles", ROLE, 50)}}}"
 }
 
-pub fn bench_envelope_scan_large(mut b: std.perf.Bencher) -> u64 {
-    let text = sample(500_000)
-    let acc: u64 = 0
+priv fn scan(mut b: std.perf.Bencher, text: str) -> u64 {
+    let seen: u64 = 0
     while b.step() {
-        let env = Envelope.parse(text) catch { _ => return 0 }
-        acc = acc.wrapping_add((env.seq ?? 0).black_box())
+        if (try Envelope.parse(text)) is .Ok(env) { seen = seen.wrapping_add((env.seq ?? 0).black_box()) }
     }
-    acc
+    seen
+}
+
+priv fn decode(mut b: std.perf.Bencher, text: str) -> u64 {
+    let known: u64 = 0
+    while b.step() {
+        let event = try { discord.Event.decode(Envelope.parse(text)?)? }
+        if event is .Ok(event) && !(event is .Unknown { .. }) { known += 1 }
+    }
+    known.black_box()
+}
+
+pub fn bench_envelope_message_create(mut b: std.perf.Bencher) -> u64 { scan(mut b, MESSAGE) }
+pub fn bench_envelope_guild_create(mut b: std.perf.Bencher) -> u64 { scan(mut b, guild_message()) }
+pub fn bench_decode_message_create(mut b: std.perf.Bencher) -> u64 { decode(mut b, MESSAGE) }
+pub fn bench_decode_guild_create(mut b: std.perf.Bencher) -> u64 { decode(mut b, guild_message()) }
+
+/// What the session adds to each event: take it in, then ask what's next.
+pub fn bench_session_event(mut b: std.perf.Bencher) -> u64 {
+    let identity = Identity { token: "made-up-token", intents: Intents.none() }
+    let s = Session.new(move identity, "wss://gateway.example.com", "v=10", .None, 1)
+    let _ = s.step(0)
+    s.opened(0)
+    let _ = s.receive("{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}", 0)
+    let waits: u64 = 0
+    while b.step() {
+        if s.receive(MESSAGE, 0).is_some() && s.step(0) is .ReserveIdentify { waits += 1 }
+    }
+    waits.black_box()
 }
