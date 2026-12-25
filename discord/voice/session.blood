@@ -134,6 +134,9 @@ priv const SETUP_MS: u64 = 15_000
 /// How long a call has to work before its earlier failures are forgotten. A server that crashes over
 /// and over lets clients resume in between.
 priv const STABLE_MS: u64 = 30_000
+/// How long after the start of a call an empty one may only look so: who else is there comes a moment
+/// after the call itself.
+priv const ARRIVAL_MS: u64 = 2_000
 priv const KEEPALIVE_MS: u64 = 5_000
 
 /// One voice connection without its sockets: messages, packets and the time go in, `Action`s come
@@ -160,6 +163,8 @@ priv struct Session {
     transport: Option<Transport> = .None,
     keepalive_at: u64 = std.u64.MAX,
     keepalives: u64 = 0,
+    /// Until when others may still turn out to be there.
+    empty_from: u64 = 0,
     speakers: Vec<Speaker> = [],
     outbox: Outbox = Outbox {},
     is_speaking: bool = false,
@@ -353,6 +358,7 @@ priv fn receive_description(mut session: Session, move description: SessionDescr
     std.mem.volatile_zero(mut key)
     description.secret_key.zeroize()
     session.keepalive_at = now
+    session.empty_from = now + ARRIVAL_MS
     settle(mut session.outbox, .Protocol)
     out.push(.Emit(.Connected))
     start_dave(mut session.dave, description.dave_protocol_version, mut session.outbox, mut out)?
@@ -411,8 +417,8 @@ priv fn can_send(session: Session) -> bool {
     session.transport is .Some(_) && can_seal(session.dave) && (session.link is .Up || session.is_introduced)
 }
 
-/// Whether there is anybody to hear it.
-priv fn is_alone(session: Session) -> bool { session.dave.users.len() == 1 }
+/// Whether nobody is there to hear it.
+priv fn is_alone(session: Session, now: u64) -> bool { session.dave.users.len() == 1 && now >= session.empty_from }
 
 /// Appends the packet for one Opus frame. `scratch` is only there to be reused.
 priv fn seal_audio(mut session: Session, opus: [u8], samples: u32, mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes) -> bool

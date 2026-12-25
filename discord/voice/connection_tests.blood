@@ -116,3 +116,29 @@ test "a server that stops reading holds nothing up and counts as one failure" {
         assert waiting && attempts == 1 && wait == 1_000
     }
 }
+
+test "playback waits for the others to show up and for their keys, but not for an empty call" {
+    provide { std.sys.Host, http.LiteralLookup } {
+        let call = local_call(1)?
+        link_up(mut call.session)
+        call.session.mode = .Aes256Gcm
+        receive_text(mut call.session, description(1), 1_000, mut call.actions)
+        call.actions.clear()
+        call.play_stream()
+        for _ in 0..10 { call.feed_packet([0x78, 1]) }
+        let left: Vec<u64> = []
+        call.session.keepalive_at = std.u64.MAX
+        let wake = next_wake(call, 1_500)
+        // Nobody is known to be there yet. Two seconds later there is nobody, and it plays on unheard.
+        for now in [1_000u64, 2_999, 3_000] {
+            play(mut call, now)
+            left.push(call.player.queue.len())
+        }
+        // Somebody comes, but without keys nothing can be sent to them.
+        let _ = told(mut call.session, r#"{"op":11,"d":{"user_ids":["2001"]}}"#, 3_010)
+        play(mut call, 3_100)
+        left.push(call.player.queue.len())
+        call.leave()
+        assert left == [10, 10, 9, 9] && wake == 3_000
+    }
+}

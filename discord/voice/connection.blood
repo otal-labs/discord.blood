@@ -194,7 +194,8 @@ priv fn next_wake(call: Connection, now: u64) -> u64 {
         .None => if call.session.link is .Down { at = std.num.min(at, call.reconnect_at) },
     }
     if call.discovery is .Some(discovery) { at = std.num.min(at, discovery.retry_at) }
-    if !is_on_hold(call) { at = std.num.min(at, due_at(call.player)) }
+    if !is_on_hold(call, now) { at = std.num.min(at, due_at(call.player)) }
+    else if now < call.session.empty_from { at = std.num.min(at, call.session.empty_from) }
     at
 }
 
@@ -452,7 +453,7 @@ priv fn read_datagrams(mut call: Connection, now: u64) needs { Host } {
 
 /// Whether playback holds because somebody listens but nothing can be sent yet, mostly for want of
 /// keys. With nobody there it goes on unheard, as time does.
-priv fn is_on_hold(call: Connection) -> bool { !can_send(call.session) && !is_alone(call.session) }
+priv fn is_on_hold(call: Connection, now: u64) -> bool { !can_send(call.session) && !is_alone(call.session, now) }
 
 /// Sends the frames that are due.
 priv fn play(mut call: Connection, now: u64) needs { Host } {
@@ -462,7 +463,7 @@ priv fn play(mut call: Connection, now: u64) needs { Host } {
         call.asked_for_audio = true
         call.events.push_back(.NeedAudio)
     }
-    if is_on_hold(call) { return }
+    if is_on_hold(call, now) { return }
     while due_at(call.player) <= now {
         match next_frame(mut call.player, now, mut call.frame) {
             .Frame { samples } => {
