@@ -75,11 +75,25 @@ pub fn Connection.next_event(mut call: Connection, deadline_ms: u64) -> Option<E
     }
 }
 
-/// Plays an Ogg Opus file, in place of whatever was playing. `Finished` says when it is over, also
-/// when the file can't be read further. Other formats need converting first, as in
+/// The file holds something else than Opus in Ogg. It needs converting first, as in
 /// `ffmpeg -i in.mp3 -c:a libopus out.opus`: this package doesn't encode audio.
-pub fn Connection.play_file(mut call: Connection, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+@derive(std.Copy, std.Eq, std.Show)
+pub struct NotOggOpus {}
+
+/// Plays an Ogg Opus file, in place of whatever was playing. `Finished` says when it is over, also
+/// when the file can't be read further. If this fails, what was playing goes on.
+pub fn Connection.play_file(mut call: Connection, path: str) needs { std.sys.Fs } fails { std.sys.IoError, NotOggOpus } {
     let fd = std.sys.Fs.open(path, .Read)?
+    let head = std.bytes.Bytes.new()
+    let read = try std.sys.Fs.read_at(fd, 0, FILE_CHUNK, mut head)
+    if read is .Err(error) {
+        std.sys.Fs.close_quiet(move fd)
+        fail error
+    }
+    if !is_ogg_opus(head) {
+        std.sys.Fs.close_quiet(move fd)
+        fail NotOggOpus {}
+    }
     call.play_stream()
     replace_file(mut call, .Some(OpenFile { fd, at: 0 }))
 }
@@ -93,7 +107,7 @@ pub fn Connection.play_stream(mut call: Connection) needs { std.sys.Fs } {
     start_playing(mut call.player)
 }
 
-/// Adds the next bytes of an Ogg Opus stream, cut anywhere.
+/// Adds the next bytes of an Ogg Opus stream, cut anywhere. What is something else is dropped.
 pub fn Connection.feed(mut call: Connection, ogg: [u8]) {
     let packets: Vec<Vec<u8>> = []
     call.ogg.push(ogg, mut packets)

@@ -8,7 +8,7 @@ fn play(move server: discord.voice.Server) needs { discord.voice.Host } fails { 
     let call = discord.voice.join(move server)?
     loop {
         match call.next_event(std.sys.Clock.now() / 1_000_000 + 1_000) {
-            .Some(.Connected) => call.play_file("song.opus") catch { std.sys.IoError { .. } => call.stop() },
+            .Some(.Connected) => call.play_file("song.opus") catch { std.sys.IoError { .. } | discord.voice.NotOggOpus {} => break },
             // Somebody else's sound comes as .Audio { user, opus }.
             .Some(.Finished) | .Some(.Closed(_)) => break,
             _ => (),
