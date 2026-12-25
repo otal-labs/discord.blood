@@ -31,8 +31,8 @@ test "entering a voice channel gathers the bot's own session and the final serve
         let .Some(server) = discord.enter_voice(discord.testing.GUILD_ID, discord.testing.CHANNEL_ID)? else { fail std.NotFound {} }
         assert server.session_id.expose() == "mine" && server.token.expose() == "new" && server.endpoint == "voice.example.com"
         assert !"$server".contains("new")
-        // What isn't about this channel or the bot goes to its handler, the last one handed back in front.
-        for session in ["old", "bobs"] {
+        // What isn't about this channel or the bot goes to its handler, in the order it came.
+        for session in ["bobs", "old"] {
             let .Some(.VoiceStateUpdate(other)) = Queue.next() else { fail std.NotFound {} }
             assert other.session_id == session
         }

@@ -18,15 +18,19 @@ pub struct Board<F: Discard, E: Discard> {
     /// Handlers that have begun, waiting ones too.
     busy: u64 = 0,
     last_id: u64 = 0,
+    /// How many events have come so far.
+    count: u64 = 0,
     is_over: bool = false,
     /// Who sleeps and has something to do now. The caller wakes them and clears this.
     pub wake: Vec<u64> = [],
 }
 
-priv struct Watch<F: Discard, E: Discard> { id: u64, filter: F, inbox: std.VecDeque<E> }
+/// `taken` is the number of the last event it got.
+priv struct Watch<F: Discard, E: Discard> { id: u64, filter: F, inbox: std.VecDeque<Queued<E>>, taken: u64 = 0 }
 
-/// `after` is the last watch that didn't want the event. The ones before it have seen it too.
-priv struct Queued<E: Discard> { event: E, after: u64 }
+/// `number` says when the event came. `after` is the last watch that didn't want it. The ones before that have seen it
+/// too.
+priv struct Queued<E: Discard> { event: E, number: u64, after: u64 }
 
 /// What a thread does next.
 pub enum Turn<E: Discard> {
@@ -39,21 +43,37 @@ pub enum Turn<E: Discard> {
 
 /// Takes a new event. False if the bot is that far behind or has stopped: nobody gets the event then.
 pub fn Board.push<F: Wants<E>, E>(mut b: Board<F, E>, move event: E) -> bool {
-    let .Some(left) = b.offer(move event, 0) else { return true }
+    b.count += 1
+    let .Some(left) = b.offer(Queued { event, number: b.count, after: 0 }) else { return true }
     if b.is_over || b.queue.len() >= b.room { return false }
-    b.queue.push_back(Queued { event: left, after: 0 })
+    b.queue.push_back(move left)
     b.wake_one()
     true
 }
 
-/// Takes back an event that a watch got and doesn't want. It had its place in the queue already, so there is always
-/// room for it, in front. False only if the bot has stopped.
+/// Takes back the last event that a watch got, which it doesn't want. There is always room for it, and it goes before
+/// all that came later, or a member could leave a channel before joining it. False only if the bot has stopped.
 pub fn Board.hand_back<F: Wants<E>, E>(mut b: Board<F, E>, watch: u64, move event: E) -> bool {
-    let .Some(left) = b.offer(move event, watch) else { return true }
+    let number = for w in b.watches { if w.id == watch { break w.taken } } else { 0 }
+    b.give_back(Queued { event, number, after: watch })
+}
+
+priv fn Board.give_back<F: Wants<E>, E>(mut b: Board<F, E>, move queued: Queued<E>) -> bool {
+    let .Some(left) = b.offer(move queued) else { return true }
     if b.is_over { return false }
-    b.queue.push_front(Queued { event: left, after: watch })
+    put_in_order(mut b.queue, move left)
     b.wake_one()
     true
+}
+
+/// Few can be older than one that comes back, so it looks from the front.
+priv fn put_in_order<E>(mut queue: std.VecDeque<Queued<E>>, move queued: Queued<E>) {
+    let older: Vec<Queued<E>> = []
+    while queue.front() is .Some(first) && first.number < queued.number {
+        if queue.pop_front() is .Some(first) { older.push(move first) }
+    }
+    queue.push_front(move queued)
+    while (try older.pop()) is .Ok(last) { queue.push_front(move last) }
 }
 
 /// The next event for a handler. Call `done` when it has finished.
@@ -85,14 +105,14 @@ pub fn Board.leave<F, E>(mut b: Board<F, E>, id: u64) {
 /// A handler begins to wait. Events that wait in the queue and fit are for it, and another handler gets its place.
 pub fn Board.watch<F: Wants<E>, E>(mut b: Board<F, E>, move filter: F) -> u64 {
     b.last_id += 1
-    let watch = Watch { id: b.last_id, filter, inbox: std.VecDeque.new<E>() }
+    let watch = Watch { id: b.last_id, filter, inbox: std.VecDeque.new<Queued<E>>() }
     // Moving events is dear when many wait, and most often none of them fits.
     let n = b.queue.len()
     let fits_any = for i in 0..n { if b.queue.get(i) is .Some(q) { if watch.filter.wants(q.event) { break true } } } else { false }
     if fits_any {
         for _ in 0..n {
             let .Some(queued) = b.queue.pop_front() else { break }
-            if watch.filter.wants(queued.event) { watch.inbox.push_back(queued.event) } else { b.queue.push_back(move queued) }
+            if watch.filter.wants(queued.event) { watch.inbox.push_back(move queued) } else { b.queue.push_back(move queued) }
         }
     }
     b.watches.push(move watch)
@@ -103,7 +123,10 @@ pub fn Board.watch<F: Wants<E>, E>(mut b: Board<F, E>, move filter: F) -> u64 {
 /// The next event for a watch. It isn't lost if nobody asks: `unwatch` gives it to somebody else.
 pub fn Board.poll<F, E>(mut b: Board<F, E>, watch: u64) -> Turn<E> {
     let .Some(i) = b.watches.find_index({ w => w.id == watch }) else { return .Over }
-    if b.watches[i].inbox.pop_front() is .Some(event) { return .Event(event) }
+    if b.watches[i].inbox.pop_front() is .Some(next) {
+        b.watches[i].taken = next.number
+        return .Event(next.event)
+    }
     if b.is_over { .Over } else { .Sleep(watch) }
 }
 
@@ -113,8 +136,10 @@ pub fn Board.unwatch<F: Wants<E>, E>(mut b: Board<F, E>, watch: u64) -> u64 {
     let .Some(i) = b.watches.find_index({ w => w.id == watch }) else { return 0 }
     let .Ok(old) = (try b.watches.remove(i)) else { return 0 }
     let lost: u64 = 0
-    // The last one first, because each goes to the front.
-    while old.inbox.pop_back() is .Some(event) { if !b.hand_back(watch, move event) { lost += 1 } }
+    // The last one first, so that each goes to the front.
+    while old.inbox.pop_back() is .Some(next) {
+        if !b.give_back(Queued { event: next.event, number: next.number, after: watch }) { lost += 1 }
+    }
     lost
 }
 
@@ -129,10 +154,10 @@ pub fn Board.end<F, E>(mut b: Board<F, E>) -> u64 {
     lost
 }
 
-/// Gives the event to the oldest watch after `after` that wants it, or returns it.
-priv fn Board.offer<F: Wants<E>, E>(mut b: Board<F, E>, move event: E, after: u64) -> Option<E> {
-    let .Some(i) = b.watches.find_index({ w => w.id > after && w.filter.wants(event) }) else { return .Some(event) }
-    b.watches[i].inbox.push_back(move event)
+/// Gives the event to the oldest watch that wants it and hasn't seen it, or returns it.
+priv fn Board.offer<F: Wants<E>, E>(mut b: Board<F, E>, move queued: Queued<E>) -> Option<Queued<E>> {
+    let .Some(i) = b.watches.find_index({ w => w.id > queued.after && w.filter.wants(queued.event) }) else { return .Some(queued) }
+    if queued.after == 0 { b.watches[i].inbox.push_back(move queued) } else { put_in_order(mut b.watches[i].inbox, move queued) }
     b.wake.push(b.watches[i].id)
     .None
 }
