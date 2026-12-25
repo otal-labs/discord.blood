@@ -1,0 +1,28 @@
+namespace discord.gateway
+
+priv fn sample(size: u64) -> str {
+    let text = "{\"t\":\"MESSAGE_CREATE\",\"s\":42,\"op\":0,\"d\":{\"content\":\""
+    while text.len() < size { text.push("hello world ") }
+    text.push("\"}}")
+    text
+}
+
+pub fn bench_envelope_scan_small(mut b: std.perf.Bencher) -> u64 {
+    let text = sample(1000)
+    let acc: u64 = 0
+    while b.step() {
+        let env = Envelope.parse(text) catch { _ => return 0 }
+        acc = acc.wrapping_add((env.seq ?? 0).black_box())
+    }
+    acc
+}
+
+pub fn bench_envelope_scan_large(mut b: std.perf.Bencher) -> u64 {
+    let text = sample(500_000)
+    let acc: u64 = 0
+    while b.step() {
+        let env = Envelope.parse(text) catch { _ => return 0 }
+        acc = acc.wrapping_add((env.seq ?? 0).black_box())
+    }
+    acc
+}

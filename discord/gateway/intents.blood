@@ -1,0 +1,51 @@
+namespace discord.gateway
+
+/// Which groups of events Discord sends, as the bit set that Identify carries.
+@derive(std.Copy, std.Eq, std.Hash)
+pub struct Intents { pub bits: u64 }
+
+pub const Intents.GUILDS: Intents = Intents { bits: 1 << 0 }
+pub const Intents.GUILD_MEMBERS: Intents = Intents { bits: 1 << 1 }
+pub const Intents.GUILD_MODERATION: Intents = Intents { bits: 1 << 2 }
+pub const Intents.GUILD_EXPRESSIONS: Intents = Intents { bits: 1 << 3 }
+pub const Intents.GUILD_INTEGRATIONS: Intents = Intents { bits: 1 << 4 }
+pub const Intents.GUILD_WEBHOOKS: Intents = Intents { bits: 1 << 5 }
+pub const Intents.GUILD_INVITES: Intents = Intents { bits: 1 << 6 }
+pub const Intents.GUILD_VOICE_STATES: Intents = Intents { bits: 1 << 7 }
+pub const Intents.GUILD_PRESENCES: Intents = Intents { bits: 1 << 8 }
+pub const Intents.GUILD_MESSAGES: Intents = Intents { bits: 1 << 9 }
+pub const Intents.GUILD_MESSAGE_REACTIONS: Intents = Intents { bits: 1 << 10 }
+pub const Intents.GUILD_MESSAGE_TYPING: Intents = Intents { bits: 1 << 11 }
+pub const Intents.DIRECT_MESSAGES: Intents = Intents { bits: 1 << 12 }
+pub const Intents.DIRECT_MESSAGE_REACTIONS: Intents = Intents { bits: 1 << 13 }
+pub const Intents.DIRECT_MESSAGE_TYPING: Intents = Intents { bits: 1 << 14 }
+pub const Intents.MESSAGE_CONTENT: Intents = Intents { bits: 1 << 15 }
+pub const Intents.GUILD_SCHEDULED_EVENTS: Intents = Intents { bits: 1 << 16 }
+pub const Intents.AUTO_MODERATION_CONFIGURATION: Intents = Intents { bits: 1 << 20 }
+pub const Intents.AUTO_MODERATION_EXECUTION: Intents = Intents { bits: 1 << 21 }
+pub const Intents.GUILD_MESSAGE_POLLS: Intents = Intents { bits: 1 << 24 }
+pub const Intents.DIRECT_MESSAGE_POLLS: Intents = Intents { bits: 1 << 25 }
+
+/// These must be switched on in the Developer Portal first, or Discord closes the connection with 4014.
+pub const Intents.PRIVILEGED: Intents = Intents { bits: (1 << 1) | (1 << 8) | (1 << 15) }
+
+pub fn Intents.none() -> Intents { Intents { bits: 0 } }
+
+/// Every intent that needs no approval.
+pub fn Intents.unprivileged() -> Intents { Intents.all().without(Intents.PRIVILEGED) }
+
+pub fn Intents.all() -> Intents { Intents { bits: 0x331ffff } }
+
+pub fn Intents.with(set: Intents, more: Intents) -> Intents { Intents { bits: set.bits | more.bits } }
+
+pub fn Intents.without(set: Intents, less: Intents) -> Intents { Intents { bits: set.bits & ~less.bits } }
+
+pub fn Intents.contains(set: Intents, all_of: Intents) -> bool { set.bits & all_of.bits == all_of.bits }
+
+pub fn Intents.is_empty(set: Intents) -> bool { set.bits == 0 }
+
+/// Whether a bot that asked for `set` receives `kind`.
+pub fn Intents.receives(set: Intents, kind: EventKind) -> bool {
+    let any_of = kind.intents()
+    any_of.is_empty() || set.bits & any_of.bits != 0
+}
