@@ -137,10 +137,24 @@ test "commands are registered only when they differ from what is live" {
 
 test "the entry point that Discord made is kept" {
     provide { discord.Rest.Stub } {
-        discord.RestStub.reply("GET /applications/{application_id}/guilds/{guild_id}/commands", 200, r#"[{"type":4,"name":"launch","description":"Launch","handler":2}]"#)
-        assert discord.register_commands<TagCommand>(discord.Snowflake.new(1), guild_id: .Some(discord.Snowflake.new(9)))?
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, r#"[{"type":4,"name":"launch","description":"Launch","handler":2}]"#)
+        assert discord.register_commands<TagCommand>(discord.Snowflake.new(1))?
         let sent: Vec<discord.CommandDefinition> = discord.RestStub.requests()[1].json()?
         assert [command.name.clone() for command in sent] == ["get", "edit", "launch"]
+    }
+}
+
+test "one guild gets only what Discord takes there, and only once" {
+    let (application, guild) = (discord.Snowflake.new(1), discord.Snowflake.new(9))
+    let route = "/applications/{application_id}/guilds/{guild_id}/commands"
+    provide { discord.Rest.Stub } {
+        discord.RestStub.reply("GET $route", 200, "[]")
+        assert discord.register_commands<TestCommand>(application, guild_id: .Some(guild))?
+        let sent: Vec<discord.CommandDefinition> = discord.RestStub.requests()[1].json()?
+        assert sent.all({ command => command.type != .PrimaryEntryPoint && command.contexts.is_none() }) && sent.len() == 4
+        // Discord answers with what it took.
+        discord.RestStub.reply("GET $route", 200, std.json.encode(sent))
+        assert !discord.register_commands<TestCommand>(application, guild_id: .Some(guild))?
     }
 }
 
