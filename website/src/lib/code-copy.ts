@@ -1,10 +1,10 @@
 import { copyWithFeedback, markOverflow } from './copy-text';
 
-// The docs' code blocks, as src/lib/rehype-code-copy.ts builds them: a copy button each, and a faded edge while a long
-// line runs past the box.
+// The docs' code blocks, as src/lib/rehype-code-copy.ts builds them: a copy button each. They and tables get a faded edge
+// while they run past their box.
 const blocks = document.querySelectorAll<HTMLElement>('.code-block');
 
-markOverflow([...blocks].flatMap((block) => block.querySelector<HTMLElement>('pre') ?? []));
+markOverflow(document.querySelectorAll<HTMLElement>(':is(.code-block, .demo-code) pre, .prose table'));
 
 for (const block of blocks) {
 	const button = block.querySelector<HTMLButtonElement>('[data-copy-code]');

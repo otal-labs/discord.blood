@@ -92,7 +92,7 @@ export function pageSources(base: string): PageSource[] {
 		{ id: 'docs', title: 'Documentation', description: 'Guides for every part of the library, and a reference of everything in it.', body: '' },
 		...[...guides, ...others].map((page) => ({ ...page, body: withLinks(withoutTitle(page.body), page.file, base) })),
 		...reference(root).pages,
-	];
+	].map((page) => ({ ...page, description: page.description.replace(/(?<=\w)'(?=\w)/g, '’') }));
 }
 
 // The parts of the README the home page shows.

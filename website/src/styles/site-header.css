@@ -2,7 +2,9 @@
    restyles. */
 
 :root {
-	--site-header-height: 56px;
+	--site-header-height: 64px;
+	/* The docs' layout, so the name stands over the sidebar; the home page sets its own (home.css). */
+	--site-header-width: 1304px;
 }
 
 .site-header {
@@ -20,6 +22,8 @@
 
 .site-header-inner {
 	height: 100%;
+	max-width: var(--site-header-width);
+	margin-inline: auto;
 	display: flex;
 	align-items: center;
 	gap: 4px;
@@ -49,17 +53,17 @@
 	padding-inline: 4px;
 	margin-right: auto;
 	border-radius: var(--shape-md);
-	font-size: 17px;
+	font-size: 18px;
 	font-weight: 600;
 	letter-spacing: -0.03em;
 }
 
-/* Header nav: muted rows, the current one in ink with a brand edge along the header's foot. */
+/* Header nav beside the name, the current link in ink with a brand edge along the header's foot. */
 .site-nav {
 	display: none;
 	align-self: stretch;
 	align-items: stretch;
-	margin-right: 8px;
+	margin-right: auto;
 }
 
 .site-nav a {
@@ -296,7 +300,12 @@
 @media (min-width: 768px) {
 	.site-header-inner {
 		gap: 8px;
-		padding-inline: 20px 24px;
+		padding-inline: 20px 8px;
+	}
+
+	/* From here the links stand beside the name and push the actions right. */
+	.site-wordmark {
+		margin-right: 32px;
 	}
 
 	.site-nav,

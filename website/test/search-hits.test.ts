@@ -57,6 +57,6 @@ test('the guide of that name comes first, then the exact name in the reference, 
 	];
 	const groups = groupByPage(results, 'reply', (url) => names[url] ?? '');
 
-	expect(groups.map((group) => group.page.url)).toEqual(['/docs/replying/', '/docs/reference/a/', '/docs/errors/', '/docs/reference/b/']);
+	expect(groups.map((group) => group.page.url)).toEqual(['/docs/replying/', '/docs/reference/a/', '/docs/reference/b/', '/docs/errors/']);
 	expect(groups[1].hits[0].url).toBe('/docs/reference/a/#2');
 });

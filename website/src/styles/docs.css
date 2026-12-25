@@ -123,6 +123,18 @@ body {
 	background: var(--brand);
 }
 
+/* The library draws a second mark inside a folder, on its rule. */
+:is(#nd-sidebar, #nd-sidebar-mobile) a[data-active='true']::before {
+	display: none;
+}
+
+:is(#nd-sidebar, #nd-sidebar-mobile) button[data-state] {
+	min-height: 32px;
+	padding-block: 4px;
+	border-radius: var(--shape-md);
+	font-size: 14px;
+}
+
 /* The phone drawer is the shared sheet (site-header.css); its scrim is the search dialog's. */
 #nd-sidebar-mobile {
 	inset-inline-end: 8px;
@@ -164,7 +176,7 @@ div:has(+ #nd-sidebar-mobile) {
 	overflow: visible !important;
 }
 
-#nd-sidebar-mobile a[data-active] {
+#nd-sidebar-mobile :is(a[data-active], button[data-state]) {
 	min-height: 44px;
 }
 
@@ -320,8 +332,8 @@ div:has(+ #nd-sidebar-mobile) {
 	}
 }
 
-/* Without an edit link between them, the next page's card would touch the text. */
-#nd-page > .prose + .grid {
+/* The cards to the previous and next page stand off what is above them. */
+#nd-page > :is(.prose, a) + .grid {
 	margin-top: 32px;
 }
 
@@ -395,6 +407,17 @@ div:has(+ #nd-sidebar-mobile) {
 	height: 14px;
 }
 
+/* Drawn 28px tall, 44px to hit. */
+.docs-copy-page {
+	position: relative;
+}
+
+.docs-copy-page::after {
+	content: '';
+	position: absolute;
+	inset: -8px 0;
+}
+
 @media (hover: hover) and (pointer: fine) {
 	:is([data-copy-page], .docs-copy-page):hover {
 		background: var(--accent) !important;
@@ -444,6 +467,11 @@ div:has(+ #nd-sidebar-mobile) {
 	letter-spacing: -0.022em;
 	line-height: 1.25;
 	text-wrap: balance;
+}
+
+/* A function's name or path is longer than a phone's line. */
+.prose :is(h2, h3, p, li) {
+	overflow-wrap: anywhere;
 }
 
 .prose h2:not(.not-prose *) {
@@ -699,6 +727,11 @@ div:has(+ #nd-sidebar-mobile) {
 	background: none;
 	font-size: 14px;
 	font-variant-numeric: tabular-nums;
+}
+
+/* A table cut at the edge fades there while there is more to see, as code does. */
+.prose table[data-overflow]:not([data-at-end]) {
+	mask-image: linear-gradient(to left, transparent, black 48px);
 }
 
 .prose thead tr {

@@ -1,5 +1,9 @@
 /* The home page and the 404. The rest, code and tables included, is the docs' (docs.css). */
 
+:root {
+	--site-header-width: 1200px;
+}
+
 .wrap {
 	width: 100%;
 	max-width: 1200px;
@@ -86,27 +90,28 @@
 }
 
 .demo-code {
-	overflow-x: auto;
-	padding: 20px;
+	color-scheme: dark;
 	background: var(--console);
-	font-size: 13px;
-	line-height: 1.7;
-}
-
-.demo-code:focus-visible {
-	outline-offset: -2px;
-	outline-color: var(--console-ink);
 }
 
 .demo-code pre {
-	width: max-content;
+	overflow-x: auto;
+	padding: 18px 20px;
 	background: none !important;
+	font-family: var(--font-mono-stack);
+	font-size: 13px;
 	font-variant-ligatures: none;
+	line-height: 1.7;
+	scrollbar-width: none;
 }
 
-/* Code in the docs starts 16px in; here the panel's own padding does it. */
-.demo-code pre .line {
-	padding: 0;
+.demo-code pre[data-overflow]:not([data-at-end]) {
+	mask-image: linear-gradient(to left, transparent, var(--console) 40px);
+}
+
+.demo-code pre:focus-visible {
+	outline-offset: -2px;
+	outline-color: var(--console-ink);
 }
 
 .demo-chat {
@@ -187,8 +192,8 @@
 @keyframes pair {
 	2%,
 	22% {
-		background: color-mix(in oklab, var(--brand) 30%, transparent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 30%, transparent);
+		background: color-mix(in oklab, var(--brand) 18%, transparent);
+		box-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 18%, transparent);
 	}
 
 	0%,
@@ -324,6 +329,10 @@
 @media (min-width: 768px) {
 	.wrap {
 		padding-inline: 32px;
+	}
+
+	.site-header-inner {
+		padding-inline: 28px 18px;
 	}
 
 	.lists {

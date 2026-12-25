@@ -63,8 +63,8 @@ function nameScore(name: string, query: string) {
 const isReference = (url: string) => url.includes('/reference/');
 
 // Results as pages with at most max hits each, one per section and the best names first. Table rows are left out, since a
-// row out of its table reads as noise, and a page left with no hit stays only if its title matched. First comes the guide
-// of that name, then the exact name in the reference, then guides before the reference.
+// row out of its table reads as noise, and a page left with no hit stays only if its title matched. First comes the page
+// of that name, then what is named so inside one, then guides before the reference.
 export function groupByPage(items: SortedResult[], query: string, nameOf: (url: string) => string = () => '', max = 3): PageHits[] {
 	const groups: PageHits[] = [];
 	for (const item of items) {
@@ -78,8 +78,11 @@ export function groupByPage(items: SortedResult[], query: string, nameOf: (url: 
 	const rank = ({ page, hits }: PageHits) => {
 		const title = String(page.content);
 		const guide = isReference(page.url) ? 0 : 1;
-		if (guide && nameScore(title, query) >= 2) return 5;
-		if (hits.some((hit) => score(hit) === 3)) return 4;
+		if (guide && nameScore(title, query) >= 2) return 7;
+		// A page of the reference is named `Channels, types`.
+		if (nameScore(title.split(',')[0], query) === 3) return 6;
+		const best = Math.max(0, ...hits.map(score));
+		if (best >= 2) return best + 2 + guide / 2;
 		return (titled.test(title) ? 2 : 0) + guide;
 	};
 	return groups

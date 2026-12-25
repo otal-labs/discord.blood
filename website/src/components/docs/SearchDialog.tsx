@@ -112,7 +112,7 @@ export function SearchDialog(props: SharedProps) {
 						const page = pageOf.get(item.id);
 						// A hit in a page's intro has no anchor, so its page is its heading and is named once.
 						const section = item.url.includes('#');
-						const heading = item.type === 'text' ? (section && headings[item.url]) || page || text : text;
+						const heading = item.type === 'text' ? (section && headings[item.url]) || page || text : headings[item.url] || text;
 						const line = (item.type === 'text' && excerpt(text, search)) || (item.type === 'page' && descriptions[item.url]);
 						return (
 							<SearchDialogListItem item={item} onClick={onClick}>

@@ -22,8 +22,8 @@ interface Props {
 
 const noTitle = () => null;
 
-// A long function name breaks after an underscore or a dot, not inside a word.
-const breakable = (name: ReactNode) => (typeof name === 'string' ? name.split(/(?<=[_.])/).flatMap((part, index) => (index ? [<wbr key={index} />, part] : [part])) : name);
+// A long name breaks between its words, not inside one.
+const breakable = (name: ReactNode) => (typeof name === 'string' ? name.split(/(?<=[_.])|(?<=[a-z\d])(?=[A-Z])/).flatMap((part, index) => (index ? [<wbr key={index} />, part] : [part])) : name);
 
 export function DocsApp({ pathname, index, toc, heading, editUrl, home, children }: Props) {
 	const tree = useMemo(() => docsTree(index, pathname), [index, pathname]);
