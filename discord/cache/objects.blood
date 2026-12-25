@@ -1,0 +1,163 @@
+namespace discord.cache
+
+/// The fields the cache keeps of a guild.
+@derive(std.Eq, std.Show)
+pub struct Guild {
+    pub id: discord.Snowflake,
+    pub name: str,
+    pub icon: Option<str>,
+    pub owner_id: discord.Snowflake,
+    pub features: Vec<discord.GuildFeatures>,
+    pub preferred_locale: discord.AvailableLocalesEnum,
+    pub member_count: i64,
+    /// False during an outage. The rest is then what was true before it.
+    pub available: bool = true,
+}
+
+/// The fields the cache keeps of a channel or an active thread.
+@derive(std.Eq, std.Show)
+pub struct Channel {
+    pub id: discord.Snowflake,
+    pub type: discord.ChannelTypes,
+    pub name: str,
+    /// The category, or a thread's channel.
+    pub parent_id: Option<discord.Snowflake> = .None,
+    pub position: i64 = 0,
+    pub nsfw: bool = false,
+    /// Who started a thread.
+    pub owner_id: Option<discord.Snowflake> = .None,
+    /// `ChannelFlags.CHANNEL_OBFUSCATED` means that the bot can't see the channel and most of this is made up.
+    pub flags: discord.ChannelFlags,
+    pub overwrites: Vec<discord.ChannelPermissionOverwrite> = [],
+    pub is_thread: bool = false,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Role {
+    pub id: discord.Snowflake,
+    pub name: str = "",
+    pub permissions: discord.Permissions = discord.Permissions {},
+    pub position: i64 = 0,
+    pub color: i64 = 0,
+    pub hoist: bool = false,
+    pub managed: bool = false,
+    pub mentionable: bool = false,
+}
+
+/// The fields the cache keeps of a member. Their name is in `Cache.user`.
+@derive(std.Eq, std.Show)
+pub struct Member {
+    pub user_id: discord.Snowflake,
+    pub nick: Option<str> = .None,
+    pub avatar: Option<str> = .None,
+    pub roles: Vec<discord.Snowflake> = [],
+    pub joined_at: Option<discord.Timestamp> = .None,
+    pub premium_since: Option<discord.Timestamp> = .None,
+    pub timed_out_until: Option<discord.Timestamp> = .None,
+    pub pending: bool = false,
+    pub deaf: bool = false,
+    pub mute: bool = false,
+}
+
+@derive(std.Eq, std.Show)
+pub struct User {
+    pub id: discord.Snowflake,
+    pub username: str,
+    pub global_name: Option<str>,
+    pub avatar: Option<str>,
+    pub bot: bool,
+}
+
+/// Who is in which voice channel.
+@derive(std.Eq, std.Show)
+pub struct VoiceState {
+    pub user_id: discord.Snowflake,
+    pub channel_id: discord.Snowflake,
+    pub session_id: str,
+    pub deaf: bool,
+    pub mute: bool,
+    pub self_deaf: bool,
+    pub self_mute: bool,
+    pub self_stream: bool,
+    pub self_video: bool,
+    pub suppress: bool,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Emoji {
+    pub id: discord.Snowflake,
+    pub name: str,
+    pub animated: bool,
+    pub available: bool,
+    pub roles: Vec<discord.Snowflake>,
+}
+
+priv fn guild_of(g: discord.Guild, member_count: i64) -> Guild {
+    Guild {
+        id: g.id,
+        name: g.name.clone(),
+        icon: g.icon.clone(),
+        owner_id: g.owner_id,
+        features: g.features.clone(),
+        preferred_locale: g.preferred_locale.clone(),
+        member_count,
+    }
+}
+
+/// `.None` for channels outside of guilds.
+priv fn channel_of(channel: discord.Channel) -> Option<Channel> {
+    match channel {
+        .GuildChannel(c) => .Some(Channel {
+            id: c.id,
+            type: c.type,
+            name: c.name.clone(),
+            parent_id: c.parent_id,
+            position: c.position,
+            nsfw: c.nsfw ?? false,
+            flags: c.flags,
+            overwrites: c.permission_overwrites.clone() ?? [],
+        }),
+        .Thread(t) => .Some(thread_of(t)),
+        .PrivateChannel(_) | .PrivateGroupChannel(_) | .Unknown(_) => .None,
+    }
+}
+
+priv fn thread_of(t: discord.Thread) -> Channel {
+    Channel { id: t.id, type: t.type, name: t.name.clone(), parent_id: t.parent_id, owner_id: .Some(t.owner_id), flags: t.flags, is_thread: true }
+}
+
+priv fn role_of(r: discord.GuildRole) -> Role {
+    Role {
+        id: r.id,
+        name: r.name.clone(),
+        permissions: r.permissions,
+        position: r.position,
+        color: r.color,
+        hoist: r.hoist,
+        managed: r.managed,
+        mentionable: r.mentionable,
+    }
+}
+
+priv fn member_of(m: discord.GuildMember) -> Member {
+    Member {
+        user_id: m.user.id,
+        nick: m.nick.clone(),
+        avatar: m.avatar.clone(),
+        roles: m.roles.clone(),
+        joined_at: .Some(m.joined_at),
+        premium_since: m.premium_since,
+        timed_out_until: m.communication_disabled_until,
+        pending: m.pending,
+        deaf: m.deaf,
+        mute: m.mute,
+    }
+}
+
+priv fn user_of(u: discord.User) -> User {
+    User { id: u.id, username: u.username.clone(), global_name: u.global_name.clone(), avatar: u.avatar.clone(), bot: u.bot ?? false }
+}
+
+priv fn emoji_of(e: discord.Emoji) -> Emoji {
+    Emoji { id: e.id, name: e.name.clone(), animated: e.animated, available: e.available, roles: e.roles.clone() }
+}

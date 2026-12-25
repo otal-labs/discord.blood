@@ -1,0 +1,401 @@
+namespace discord.gateway
+
+/// Who connects, and what it wants to hear.
+pub struct Identity {
+    /// The bot's token, without "Bot ".
+    pub token: str,
+    pub intents: Intents,
+    pub shard: u64 = 0,
+    pub shard_count: u64 = 1,
+    pub presence: Option<Presence> = .None,
+    /// From 50 to 250: guilds with more members leave the offline ones out of `GuildCreate`.
+    pub large_threshold: u64 = 50,
+}
+
+/// Enough to continue a session on a new connection, even from another process, within a few minutes.
+@derive(std.Eq, std.Show, std.Json)
+pub struct SavedSession {
+    pub shard: u64,
+    pub id: str,
+    pub resume_url: str,
+    pub seq: u64,
+}
+
+/// Why Discord won't let this bot connect. Trying again would give the same answer.
+@derive(std.Copy, std.Eq)
+pub enum Refusal { BadToken, InvalidShard, ShardingRequired, InvalidApiVersion, InvalidIntents, DisallowedIntents }
+
+impl std.Show for Refusal {
+    fn show(x: Self, mut out: str) {
+        out.push(match x {
+            .BadToken => "Discord refused the token (4004)",
+            .InvalidShard => "Discord refused the shard number or count (4010)",
+            .ShardingRequired => "the bot is in too many guilds for this few shards (4011)",
+            .InvalidApiVersion => "Discord no longer serves this gateway version (4012)",
+            .InvalidIntents => "the intents hold a bit Discord doesn't know (4013)",
+            .DisallowedIntents => "a privileged intent isn't switched on in the Developer Portal (4014)",
+        })
+    }
+}
+
+/// What the connection has to do next.
+pub enum Step {
+    /// Open a WebSocket to this URL, then call `opened` or `closed`.
+    Connect { url: str },
+    /// Send this text. It may hold the token.
+    Send { text: str },
+    /// Send a close frame with this code and drop the connection.
+    Close { code: u16 },
+    /// Ask the identify limit when this shard may identify, and pass the answer to `identify_at`.
+    ReserveIdentify,
+    /// Nothing until a message arrives or the clock reads `until`.
+    Wait { until: u64 },
+    /// `stop` was called and the connection is closed.
+    Stopped,
+    Refused(Refusal),
+}
+
+@derive(std.Copy, std.Eq)
+priv enum Phase {
+    Waiting { until: u64 },
+    Connecting,
+    /// Connected, no Hello yet.
+    Greeting { until: u64 },
+    /// Hello came, and there is no session to resume.
+    Unidentified,
+    IdentifyAt { at: u64 },
+    ResumeNow,
+    /// Identify or Resume is sent, and its answer isn't here.
+    Authenticating,
+    Ready,
+    Closing { code: u16, retry_at: Option<u64> },
+    Stopped,
+    Refused(Refusal),
+}
+
+/// One shard's side of gateway version 10, without any I/O: feed it what happens and the time, and do what `step`
+/// says until it says `Wait`. Times are milliseconds of any clock that never goes back.
+pub struct Session {
+    priv identity: Identity,
+    priv url: str,
+    priv query: str,
+    priv phase: Phase,
+    priv saved: Option<SavedSession>,
+    /// The last event's number. `saved.seq` is only up to date in what `Session.saved` returns.
+    priv seq: u64,
+    /// Set when the resume URL couldn't be reached, so that the next try goes through the main one.
+    priv avoid_resume_url: bool = false,
+    /// Connections in a row that ended before the session proved healthy.
+    priv failures: u64 = 0,
+    priv beat: Beat = Beat {},
+    priv sent: SendWindow = SendWindow {},
+    priv rng: std.rand.Rng,
+}
+
+@derive(std.Copy)
+priv struct Beat {
+    interval: u64 = 0,
+    due: u64 = std.u64.MAX,
+    sent_at: u64 = 0,
+    unanswered: bool = false,
+    /// Discord asked for one ahead of time.
+    asked: bool = false,
+    latency: Option<u64> = .None,
+}
+
+priv const HELLO_TIMEOUT_MS: u64 = 20_000
+priv const MAX_BACKOFF_MS: u64 = 60_000
+/// Any code but 1000 and 1001 keeps the session alive for a resume.
+priv const CLOSE_KEEP: u16 = 4000
+priv const CLOSE_FORGET: u16 = 1000
+
+/// `url` is the one from Get Gateway Bot. `query` goes after it, such as `v=10&encoding=json`. `seed` spreads the
+/// waits of shards that start together, so it should be random. It connects at `start_at`.
+pub fn Session.new(move identity: Identity, url: str, query: str, saved: Option<SavedSession>, seed: u64, start_at: u64) -> Session {
+    Session {
+        identity,
+        url: url.clone(),
+        query: query.clone(),
+        phase: .Waiting { until: start_at },
+        saved: saved.clone(),
+        seq: if saved is .Some(old) { old.seq } else { 0 },
+        rng: std.rand.seeded(seed),
+    }
+}
+
+/// The next thing to do. Call it again after doing it, and after every other call that changes the session.
+pub fn Session.step(mut s: Session, now: u64) -> Step {
+    match s.phase {
+        .Waiting { until } => {
+            if now < until { return .Wait { until } }
+            s.phase = .Connecting
+            .Connect { url: s.next_url() }
+        },
+        .Connecting => .Wait { until: std.u64.MAX },
+        .Greeting { until } => {
+            if now < until { return .Wait { until } }
+            s.reconnect(now)
+            s.step(now)
+        },
+        .Unidentified => if s.beat_step(now) is .Some(step) { step } else { .ReserveIdentify },
+        .IdentifyAt { at } => {
+            if now >= at {
+                s.phase = .Authenticating
+                return s.send_step(s.identify_text(), now)
+            }
+            s.beat_step(now) ?? .Wait { until: std.num.min(at, s.beat.due) }
+        },
+        .ResumeNow => {
+            s.phase = .Authenticating
+            s.send_step(s.resume_text(), now)
+        },
+        .Authenticating | .Ready => s.beat_step(now) ?? .Wait { until: s.beat.due },
+        .Closing { code, retry_at } => {
+            s.phase = if retry_at is .Some(until) { .Waiting { until } } else { .Stopped }
+            .Close { code }
+        },
+        .Stopped => .Stopped,
+        .Refused(why) => .Refused(why),
+    }
+}
+
+/// The WebSocket is open.
+pub fn Session.opened(mut s: Session, now: u64) {
+    s.phase = .Greeting { until: now + HELLO_TIMEOUT_MS }
+    s.beat = Beat {}
+    s.sent = SendWindow {}
+}
+
+/// The connection couldn't be opened, or is gone. `code` is the one in Discord's close frame, if there was one.
+pub fn Session.closed(mut s: Session, code: Option<u16>, now: u64) {
+    if s.phase is .Stopped | .Refused(_) { return }
+    if s.phase is .Closing { retry_at, .. } {
+        s.phase = if retry_at is .Some(until) { .Waiting { until } } else { .Stopped }
+        return
+    }
+    if s.phase is .Connecting { s.avoid_resume_url = !s.avoid_resume_url }
+    match code ?? 0 {
+        4004 => s.phase = .Refused(.BadToken),
+        4010 => s.phase = .Refused(.InvalidShard),
+        4011 => s.phase = .Refused(.ShardingRequired),
+        4012 => s.phase = .Refused(.InvalidApiVersion),
+        4013 => s.phase = .Refused(.InvalidIntents),
+        4014 => s.phase = .Refused(.DisallowedIntents),
+        4003 | 4007 | 4009 => {
+            s.saved = .None
+            s.phase = .Waiting { until: now + s.backoff() }
+        },
+        _ => s.phase = .Waiting { until: now + s.backoff() },
+    }
+}
+
+/// Takes one whole message in. Returns it when it's an event for the bot.
+pub fn Session.receive(mut s: Session, text: [u8], now: u64) -> Option<Envelope> {
+    // After a close the rest of the old connection's messages come again in the resume.
+    if s.phase is .Waiting { .. } | .Connecting | .Closing { .. } | .Stopped | .Refused(_) { return .None }
+    let env = Envelope.parse(text) catch {
+        std.json.Bad { .. } => {
+            s.unreadable(now)
+            return .None
+        },
+    }
+    match env.op {
+        0 => {
+            if env.kind == .Ready && !s.ready(env) {
+                s.unreadable(now)
+                return .None
+            }
+            if env.kind == .Resumed { s.phase = .Ready }
+            if env.seq is .Some(seq) { s.seq = seq }
+            return .Some(env)
+        },
+        1 => {
+            s.beat.asked = true
+            s.beat.due = now
+        },
+        7 => s.reconnect(now),
+        9 => {
+            if !(env.decode<bool>() ?? false) { s.saved = .None }
+            let wait = s.rng.range_u64(1000, 5001)
+            s.phase = .Closing { code: CLOSE_KEEP, retry_at: .Some(now + wait) }
+        },
+        10 => if s.phase is .Greeting { .. } { s.greeted(env, now) },
+        11 => {
+            if s.beat.unanswered { s.beat.latency = .Some(now - s.beat.sent_at) }
+            s.beat.unanswered = false
+            if s.phase is .Ready { s.failures = 0 }
+        },
+        _ => (),
+    }
+    .None
+}
+
+/// Answers `Step.ReserveIdentify`.
+pub fn Session.identify_at(mut s: Session, at: u64) {
+    if s.phase is .Unidentified { s.phase = .IdentifyAt { at } }
+}
+
+/// When a command may go out: now or earlier if it can, later if the send limit is reached, and `std.u64.MAX` while
+/// the shard isn't ready.
+pub fn Session.command_at(s: Session) -> u64 {
+    if s.phase is .Ready { s.sent.free_at(COMMANDS_PER_WINDOW) } else { std.u64.MAX }
+}
+
+/// The text to send for `command`, counted against the send limit. Call it only once `command_at` has come.
+pub fn Session.command(mut s: Session, move command: Command, now: u64) -> str fails { CommandTooLong } {
+    let text = command.encode()?
+    s.sent.record(now)
+    // A session that has to identify again would otherwise go back to the first presence.
+    if command is .UpdatePresence(presence) { s.identity.presence = .Some(presence.clone()) }
+    text
+}
+
+/// Says that the bot hasn't been reading, so that a heartbeat without an answer means nothing.
+pub fn Session.not_reading(mut s: Session) { s.beat.unanswered = false }
+
+/// Closes for good. With `resumable`, Discord keeps the session for a few minutes and `saved` continues it.
+pub fn Session.stop(mut s: Session, resumable: bool) {
+    if !resumable { s.saved = .None }
+    s.phase = match s.phase {
+        .Waiting { .. } | .Connecting | .Stopped => .Stopped,
+        .Refused(why) => .Refused(why),
+        _ => .Closing { code: if resumable { CLOSE_KEEP } else { CLOSE_FORGET }, retry_at: .None },
+    }
+}
+
+/// What `Session.new` needs to continue this session.
+pub fn Session.saved(s: Session) -> Option<SavedSession> {
+    let .Some(saved) = s.saved.clone() else { return .None }
+    .Some(SavedSession { seq: s.seq, ..saved })
+}
+
+pub fn Session.is_ready(s: Session) -> bool { s.phase is .Ready }
+
+/// How long the last answered heartbeat took, in milliseconds.
+pub fn Session.latency(s: Session) -> Option<u64> { s.beat.latency }
+
+priv fn Session.next_url(s: Session) -> str {
+    let base = if s.saved is .Some(saved) && !s.avoid_resume_url { saved.resume_url } else { s.url }
+    let end = if base.ends_with("/") { base.len() - 1 } else { base.len() }
+    "${base[..end]}/?${s.query}"
+}
+
+@derive(std.Copy, std.Json)
+priv struct Hello { heartbeat_interval: u64 }
+
+priv fn Session.greeted(mut s: Session, env: Envelope, now: u64) {
+    let hello: Hello = env.decode() catch { std.json.Bad { .. } => return s.unreadable(now) }
+    // Discord sends 41250. The limits only keep a nonsensical one from hurting.
+    let interval = std.num.clamp(hello.heartbeat_interval, 100, 3_600_000)
+    s.beat = Beat { interval, due: now + s.rng.below(interval) }
+    s.phase = if s.saved is .Some(_) { .ResumeNow } else { .Unidentified }
+}
+
+@derive(std.Json)
+priv struct ReadyFrame { session_id: str, resume_gateway_url: str }
+
+priv fn Session.ready(mut s: Session, env: Envelope) -> bool {
+    let ready: ReadyFrame = env.decode() catch { std.json.Bad { .. } => return false }
+    s.saved = .Some(SavedSession {
+        shard: s.identity.shard,
+        id: ready.session_id,
+        resume_url: ready.resume_gateway_url,
+        seq: env.seq ?? 0,
+    })
+    s.avoid_resume_url = false
+    s.phase = .Ready
+    true
+}
+
+/// A message that isn't valid comes from a broken stream, which a new connection repairs. If it keeps coming back,
+/// it's in the replay, so the session has to go.
+priv fn Session.unreadable(mut s: Session, now: u64) {
+    if s.failures >= 3 { s.saved = .None }
+    s.reconnect(now)
+}
+
+priv fn Session.reconnect(mut s: Session, now: u64) {
+    s.phase = .Closing { code: CLOSE_KEEP, retry_at: .Some(now + s.backoff()) }
+}
+
+/// The first loss of a healthy connection is routine, so it waits for nothing. After that the wait doubles, and its
+/// random half keeps shards from coming back all at once.
+priv fn Session.backoff(mut s: Session) -> u64 {
+    s.failures += 1
+    if s.failures == 1 { return 0 }
+    let longest = std.num.min(1000u64 << std.num.min(s.failures - 2, 6), MAX_BACKOFF_MS)
+    longest / 2 + s.rng.below(longest / 2 + 1)
+}
+
+priv fn Session.beat_step(mut s: Session, now: u64) -> Option<Step> {
+    if now < s.beat.due { return .None }
+    if s.beat.unanswered && !s.beat.asked {
+        // The connection is dead, even if the socket hasn't noticed.
+        s.reconnect(now)
+        return .Some(s.step(now))
+    }
+    s.beat = Beat { due: now + s.beat.interval, sent_at: now, unanswered: true, asked: false, ..s.beat }
+    let seq = if s.saved.is_some() { "${s.seq}" } else { "null" }
+    .Some(s.send_step("{\"op\":1,\"d\":$seq}", now))
+}
+
+priv fn Session.send_step(mut s: Session, move text: str, now: u64) -> Step {
+    s.sent.record(now)
+    .Send { text }
+}
+
+@derive(std.Json)
+priv struct IdentifyFrame {
+    token: str,
+    properties: Properties,
+    large_threshold: u64,
+    shard: Vec<u64>,
+    @std.Json(omit_empty: true) presence: Option<Presence>,
+    intents: u64,
+}
+
+@derive(std.Json)
+priv struct Properties { os: str, browser: str = "discord.blood", device: str = "discord.blood" }
+
+priv fn Session.identify_text(s: Session) -> str {
+    let id = s.identity
+    payload(2, IdentifyFrame {
+        token: id.token.clone(),
+        properties: Properties { os: if std.os.linux() { "linux" } else { "other" } },
+        large_threshold: id.large_threshold,
+        shard: [id.shard, id.shard_count],
+        presence: id.presence.clone(),
+        intents: id.intents.bits,
+    })
+}
+
+@derive(std.Json)
+priv struct ResumeFrame { token: str, session_id: str, seq: u64 }
+
+priv fn Session.resume_text(s: Session) -> str {
+    let session_id = if s.saved is .Some(saved) { saved.id.clone() } else { "" }
+    payload(6, ResumeFrame { token: s.identity.token.clone(), session_id, seq: s.seq })
+}
+
+/// Discord closes a connection that sends more than this in 60 seconds.
+priv const SENDS_PER_WINDOW: u64 = 120
+/// Leaves room for heartbeats, which can't wait.
+priv const COMMANDS_PER_WINDOW: u64 = 115
+/// A second more than Discord's, since what leaves evenly may arrive bunched up.
+priv const WINDOW_MS: u64 = 61_000
+
+/// When the last sends of one connection happened.
+priv struct SendWindow {
+    at: [u64; 120] = [0; 120],
+    count: u64 = 0,
+}
+
+priv fn SendWindow.record(mut w: SendWindow, now: u64) {
+    w.at[w.count % SENDS_PER_WINDOW] = now
+    w.count += 1
+}
+
+/// When fewer than `limit` sends lie in the window before it.
+priv fn SendWindow.free_at(w: SendWindow, limit: u64) -> u64 {
+    if w.count < limit { 0 } else { w.at[(w.count - limit) % SENDS_PER_WINDOW] + WINDOW_MS }
+}

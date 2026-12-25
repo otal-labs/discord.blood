@@ -1,0 +1,226 @@
+namespace discord.gateway
+
+/// How long a shard may sleep before it looks for commands and for `Client.stop`.
+// shortcut: a poll, 10 wakes a second for each idle shard. Wake it when `http.WsConn` can wait for a second source.
+priv const LOOK_EVERY_MS: u64 = 100
+/// The first wait for a worker with a full queue. It doubles from there: a busy worker makes room at once, and a stuck
+/// one may take minutes.
+priv const FIRST_STALL_NS: u64 = 100_000
+priv const LONGEST_STALL_NS: u64 = 10_000_000
+priv const CONNECT_TIMEOUT_MS: u64 = 10_000
+priv const SEND_TIMEOUT_MS: u64 = 10_000
+priv const CLOSE_TIMEOUT_MS: u64 = 1_000
+
+priv struct Live { conn: http.WsConn, inflater: Inflater }
+
+/// Runs one shard until it's stopped or refused.
+priv fn shard_loop(fleet: Fleet, index: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.Log } {
+    let config = fleet.config
+    let shard = config.first_shard + index
+    let saved = config.sessions.find { s => s.shard == shard }
+    // Continuing a session doesn't count as starting one.
+    let delay = if saved.is_some() { 0u64 } else { fleet.shared.with { mut s => s.limit.start_delay(index) } }
+    let session = Session.new(
+        Identity {
+            token: config.token.clone(),
+            intents: config.intents,
+            shard,
+            shard_count: config.shard_count,
+            presence: config.presence.clone(),
+            large_threshold: config.large_threshold,
+        },
+        config.url,
+        if config.compression == .Zstd { "v=10&encoding=json&compress=zstd-stream" } else { "v=10&encoding=json" },
+        saved,
+        random_seed(),
+        now_ms() + delay,
+    )
+    let live: Option<Live> = .None
+    let stalled: Option<Pending> = .None
+    let stall_ns = FIRST_STALL_NS
+    loop {
+        let now = now_ms()
+        let stopping = fleet.stopping.load(.Acquire)
+        if stopping != RUNNING { session.stop(stopping == STOP_AND_KEEP) }
+        // While an event waits for its worker nothing is read, the answers to heartbeats included.
+        if stalled.is_some() { session.not_reading() }
+        match session.step(now) {
+            .Connect { url } => {
+                put(mut live, connect(config, shard, url))
+                if live.is_some() { session.opened(now_ms()) } else { session.closed(.None, now_ms()) }
+            },
+            .Send { text } => send_text(mut session, mut live, text),
+            .Close { code } => if std.mem.take(mut live) is .Some(old) { hang_up(move old, code) },
+            .ReserveIdentify => session.identify_at(fleet.shared.with { mut s => s.limit.reserve(shard, now) }),
+            .Wait { until } => {
+                if fleet.queued.load(.Acquire) > 0 && session.command_at() <= now {
+                    if pop_command(fleet, index) is .Some(command) {
+                        // `Client.send` refused what's too long.
+                        if (try session.command(move command, now)) is .Ok(text) { send_text(mut session, mut live, text) }
+                    }
+                    continue
+                }
+                let wake = std.num.min(until, now + LOOK_EVERY_MS)
+                if std.mem.take(mut stalled) is .Some(event) {
+                    std.sys.Clock.sleep(std.time.nanos(stall_ns))
+                    stalled = offer(fleet, move event)
+                    stall_ns = if stalled.is_some() { std.num.min(stall_ns * 2, LONGEST_STALL_NS) } else { FIRST_STALL_NS }
+                } else if live is .Some(_) {
+                    stalled = read(fleet, index, mut session, mut live, wake)
+                } else {
+                    std.sys.Clock.sleep(std.time.millis(std.num.max(wake - now, 1).to_i64()))
+                }
+            },
+            .Refused(why) => {
+                log(.Error, shard, "stops: $why")
+                fleet.shared.with { mut s => s.refusal = .Some(why) }
+                // The others would run on as a bot with holes in it.
+                fleet.stopping.store(STOP, .Release)
+                break
+            },
+            .Stopped => {
+                if session.saved() is .Some(saved) { fleet.shared.with { mut s => s.ended.push(saved.clone()) } }
+                break
+            },
+        }
+    }
+    match move live {
+        .Some(old) => abort(move old),
+        .None => (),
+    }
+}
+
+/// Waits for one message, until `wake` at most, and takes it in. Returns an event whose worker has no room for it.
+priv fn read(fleet: Fleet, index: u64, mut session: Session, mut live: Option<Live>, wake: u64) -> Option<Pending>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } {
+    let shard = fleet.config.first_shard + index
+    let .Some(open) = std.mem.take(mut live) else { return .None }
+    let got = try open.conn.next_event(wake * 1_000_000)
+    let text: Vec<u8> = match move got {
+        .Ok(.Some(.Message(.Text(text)))) => std.bytes.of_str(text),
+        .Ok(.Some(.Message(.Binary(packed)))) => {
+            match (try open.inflater.unpack(packed)) {
+                .Ok(text) => text,
+                .Err(_) => {
+                    log(.Warn, shard, "got a message it can't unpack")
+                    return lose(mut session, move open, .None)
+                },
+            }
+        },
+        .Ok(.Some(.Closed(.Clean(.Status { code, reason })))) => {
+            log(.Info, shard, "was disconnected by Discord: $code $reason")
+            return lose(mut session, move open, .Some(code))
+        },
+        .Ok(.None) | .Ok(.Some(.Closed(_))) => {
+            log(.Info, shard, "lost its connection")
+            return lose(mut session, move open, .None)
+        },
+        .Ok(.Some(_)) | .Err(.Transport(.Timeout)) => {
+            put(mut live, .Some(move open))
+            return .None
+        },
+        .Err(e) => {
+            log(.Warn, shard, "lost its connection: $e")
+            return lose(mut session, move open, .None)
+        },
+    }
+    put(mut live, .Some(move open))
+    let before = session.latency()
+    let env = session.receive(text, now_ms())
+    if session.latency() != before { fleet.shared.with { mut s => s.latency[index] = session.latency() } }
+    let .Some(env) = env else { return .None }
+    if fleet.waiting.load(.Acquire) > 0 { answer_members(fleet, env, text) }
+    if !fleet.config.events.contains(env.kind) { return .None }
+    let lane = lane_of(fleet, index, env)
+    offer(fleet, Pending { text, lane })
+}
+
+/// `live` is empty whenever this is called, but only a look can tell.
+priv fn put(mut live: Option<Live>, move next: Option<Live>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let before = std.mem.replace(mut live, move next)
+    match move before {
+        .Some(old) => abort(move old),
+        .None => (),
+    }
+}
+
+priv fn lose(mut session: Session, move open: Live, code: Option<u16>) -> Option<Pending>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    abort(move open)
+    session.closed(code, now_ms())
+    .None
+}
+
+/// Hands an event to its worker, or gives it back if the worker is that far behind.
+priv fn offer(fleet: Fleet, move event: Pending) -> Option<Pending> {
+    match fleet.lanes[event.lane].try_send(move event) {
+        .Ok(_) => .None,
+        .Err(.Full { item }) => .Some(item),
+        // Only closed when `run` is over.
+        .Err(.Closed { .. }) => .None,
+    }
+}
+
+/// Events of one guild share a worker, which keeps them in order. Outside of guilds a channel does the same.
+priv fn lane_of(fleet: Fleet, index: u64, env: Envelope) -> u64 {
+    if fleet.lanes.len() == 1 { return 0 }
+    let id = env.place() ?? index
+    // The low bits of an ID are a counter that's mostly 0.
+    (id ^ (id >> 22)) % fleet.lanes.len()
+}
+
+priv fn take_event(lane: std.sync.Channel<Pending>) -> Option<discord.Event> {
+    loop {
+        let .Ok(event) = (try lane.recv()) else { return .None }
+        // One that isn't even JSON has nothing to show.
+        if (try { discord.Event.decode(Envelope.parse(event.text)?)? }) is .Ok(event) { return .Some(event) }
+    }
+}
+
+priv fn connect(config: Config, shard: u64, url: str) -> Option<Live>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.Log } {
+    let dial = http.WsDialConfig {
+        allow_insecure: config.allow_insecure,
+        allow_private_ips: config.allow_insecure,
+        connect_timeout_ms: CONNECT_TIMEOUT_MS,
+        client: http.WsClientConfig { max_frame_bytes: MAX_MESSAGE_BYTES, max_message_bytes: MAX_MESSAGE_BYTES },
+    }
+    match (try http.WsConn.connect(url, [], .None, dial)) {
+        .Ok(conn) => .Some(Live { conn, inflater: Inflater.new() }),
+        .Err(e) => {
+            log(.Warn, shard, "couldn't connect: $e")
+            .None
+        },
+    }
+}
+
+/// Goes nowhere unless the bot provides a `std.Log`.
+priv fn log(level: std.log.Level, shard: u64, what: str) needs { std.Log } {
+    if std.Log.enabled(level, "discord.gateway") { std.Log.emit(level, "discord.gateway", .None, "shard $shard $what", []) }
+}
+
+priv fn send_text(mut session: Session, mut live: Option<Live>, text: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let .Some(open) = std.mem.take(mut live) else { return }
+    if (try open.conn.send_text(text, (now_ms() + SEND_TIMEOUT_MS) * 1_000_000)).is_ok() {
+        put(mut live, .Some(move open))
+    } else {
+        let _ = lose(mut session, move open, .None)
+    }
+}
+
+priv fn abort(move open: Live) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Live { conn, inflater: _ } = move open
+    conn.abort()
+}
+
+priv fn hang_up(move open: Live, code: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let Live { conn, inflater: _ } = move open
+    conn.close(.Status { code, reason: "" }, CLOSE_TIMEOUT_MS)
+}
+
+priv fn random_seed() -> u64 needs { std.sys.Random, std.sys.Clock } {
+    let bytes = std.sys.Random.bytes(8) ?? []
+    if bytes.len() == 8 { std.bytes.load_u64_le(bytes, 0) } else { std.sys.Clock.now() }
+}

@@ -1,0 +1,138 @@
+namespace discord.cache
+
+priv fn feed(name: str, data: str) needs { Cache } fails { std.json.Bad } {
+    Cache.update(discord.Event.decode(discord.gateway.Envelope.parse("{\"t\":\"$name\",\"s\":1,\"op\":0,\"d\":$data}")?)?)
+}
+
+priv const ACME: str = r#"{"id":"1","name":"Acme","owner_id":"100","member_count":3,"roles":[{"id":"1","name":"@everyone","permissions":"1024"},{"id":"10","name":"Red","permissions":"2048"}],"emojis":[{"id":"30","name":"wave"}],"channels":[{"id":"5","type":0,"name":"general","guild_id":"1","permission_overwrites":[]},{"id":"6","type":2,"name":"Lounge","guild_id":"1"}],"threads":[{"id":"7","type":11,"name":"plans","guild_id":"1","parent_id":"5"}],"members":[{"user":{"id":"100","username":"alice"},"roles":["10"],"deaf":true},{"user":{"id":"101","username":"bob"},"roles":[]}],"voice_states":[{"user_id":"101","channel_id":"6","session_id":"x"}]}"#
+priv const LOUNGE: discord.Snowflake = discord.Snowflake { value: 6 }
+priv const BOB: discord.Snowflake = discord.Snowflake { value: 101 }
+priv const GENERAL: discord.Snowflake = discord.Snowflake { value: 5 }
+priv const PLANS: discord.Snowflake = discord.Snowflake { value: 7 }
+
+test "an outage keeps the guild, and leaving it drops everything that was only there" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        feed("GUILD_CREATE", ACME)?
+        feed("GUILD_CREATE", r#"{"id":"2","name":"Other","members":[{"user":{"id":"101","username":"bob"},"roles":[]}]}"#)?
+        feed("GUILD_DELETE", r#"{"id":"1","unavailable":true}"#)?
+        assert Cache.guild(GUILD) is .Some(g) && !g.available && g.name == "Acme"
+        assert Cache.member(GUILD, ALICE).is_some()
+        feed("GUILD_CREATE", ACME)?
+        assert Cache.guild(GUILD) is .Some(g) && g.available
+
+        feed("GUILD_DELETE", r#"{"id":"1"}"#)?
+        assert Cache.guild(GUILD).is_none() && Cache.channels(GUILD).is_empty()
+        // Bob is still in the other guild.
+        assert Cache.user(ALICE).is_none() && Cache.user(BOB).is_some()
+        feed("GUILD_MEMBER_REMOVE", r#"{"guild_id":"2","user":{"id":"101"}}"#)?
+        assert Cache.user(BOB).is_none()
+    }
+}
+
+test "a guild that comes back after an outage forgets what changed meanwhile" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        feed("GUILD_CREATE", ACME)?
+        feed("GUILD_CREATE", r#"{"id":"1","name":"Acme 2","roles":[{"id":"1"}],"members":[{"user":{"id":"100","username":"alice"},"roles":[]}]}"#)?
+        assert Cache.member(GUILD, BOB).is_none() && Cache.user(BOB).is_none() && Cache.voice_states(GUILD).is_empty()
+        assert Cache.roles(GUILD).len() == 1 && Cache.channels(GUILD).is_empty()
+        // Alice was counted once, not twice.
+        feed("GUILD_MEMBER_REMOVE", r#"{"guild_id":"1","user":{"id":"100"}}"#)?
+        assert Cache.user(ALICE).is_none()
+    }
+}
+
+test "a new session drops the guilds the bot left while it was away, but only this shard's" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        // With 2 shards, guild 1 is on shard 0 and 4194304 on shard 1.
+        feed("GUILD_CREATE", ACME)?
+        feed("GUILD_CREATE", r#"{"id":"4194304","name":"Other"}"#)?
+        feed("READY", r#"{"shard":[1,2],"guilds":[]}"#)?
+        assert Cache.guild_ids() == [GUILD]
+        feed("READY", r#"{"shard":[0,2],"guilds":[{"id":"1","unavailable":true}]}"#)?
+        assert Cache.guild_ids() == [GUILD]
+        feed("READY", r#"{"shard":[0,2],"guilds":[]}"#)?
+        assert Cache.guild_ids().is_empty()
+    }
+}
+
+test "a member update keeps what it doesn't mention" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        feed("GUILD_CREATE", ACME)?
+        feed("GUILD_MEMBER_UPDATE", r#"{"guild_id":"1","user":{"id":"100","username":"alice2"},"roles":[],"nick":"Al"}"#)?
+        assert Cache.member(GUILD, ALICE) is .Some(m) && m.deaf && m.roles.is_empty() && m.nick == .Some("Al")
+        assert Cache.user(ALICE) is .Some(u) && u.username == "alice2"
+        feed("GUILD_UPDATE", r#"{"id":"1","name":"Acme Ltd","owner_id":"101","roles":[{"id":"1"}],"emojis":[]}"#)?
+        assert Cache.guild(GUILD) is .Some(g) && g.name == "Acme Ltd" && g.member_count == 3
+        assert Cache.members(GUILD).len() == 2 && Cache.roles(GUILD).len() == 1 && Cache.emojis(GUILD).is_empty()
+    }
+}
+
+test "member chunks add to the members, and one sent twice changes nothing" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        feed("GUILD_CREATE", ACME)?
+        for _ in 0..2 {
+            feed("GUILD_MEMBERS_CHUNK", r#"{"guild_id":"1","chunk_index":0,"chunk_count":1,"members":[{"user":{"id":"101","username":"bob"},"nick":"B","roles":[]},{"user":{"id":"102","username":"carol"},"roles":[]}]}"#)?
+        }
+        assert Cache.members(GUILD).len() == 3 && Cache.member(GUILD, BOB) is .Some(m) && m.nick == .Some("B")
+        feed("GUILD_MEMBER_REMOVE", r#"{"guild_id":"1","user":{"id":"101"}}"#)?
+        assert Cache.user(BOB).is_none() && Cache.voice_state(GUILD, BOB).is_none()
+        // A chunk for a guild that's gone must not leave users behind.
+        feed("GUILD_MEMBERS_CHUNK", r#"{"guild_id":"9","members":[{"user":{"id":"103"},"roles":[]}]}"#)?
+        assert Cache.user(discord.Snowflake.new(103)).is_none()
+    }
+}
+
+test "voice states follow members in and out of channels" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        feed("GUILD_CREATE", ACME)?
+        assert Cache.voice_state(GUILD, BOB) is .Some(v) && v.channel_id == LOUNGE
+        feed("VOICE_STATE_UPDATE", r#"{"guild_id":"1","user_id":"100","channel_id":"6","session_id":"y","member":{"user":{"id":"100"},"roles":["10"]}}"#)?
+        assert Cache.voice_states(GUILD).len() == 2
+        feed("VOICE_STATE_UPDATE", r#"{"guild_id":"1","user_id":"101","channel_id":null,"session_id":"x"}"#)?
+        assert Cache.voice_state(GUILD, BOB).is_none()
+    }
+}
+
+test "threads leave with their channel, when archived, and when a sync doesn't name them" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        feed("GUILD_CREATE", ACME)?
+        assert Cache.channel(GUILD, PLANS) is .Some(t) && t.is_thread
+        feed("THREAD_LIST_SYNC", r#"{"guild_id":"1","channel_ids":["6"],"threads":[]}"#)?
+        assert Cache.channel(GUILD, PLANS).is_some()
+        feed("THREAD_LIST_SYNC", r#"{"guild_id":"1","channel_ids":["5"],"threads":[{"id":"8","type":11,"guild_id":"1","parent_id":"5"}]}"#)?
+        assert Cache.channel(GUILD, PLANS).is_none() && Cache.channel(GUILD, discord.Snowflake.new(8)).is_some()
+        feed("THREAD_UPDATE", r#"{"id":"8","type":11,"guild_id":"1","parent_id":"5","thread_metadata":{"archived":true}}"#)?
+        assert Cache.channels(GUILD).len() == 2
+        feed("THREAD_CREATE", r#"{"id":"9","type":11,"guild_id":"1","parent_id":"5"}"#)?
+        feed("CHANNEL_DELETE", r#"{"id":"5","type":0,"guild_id":"1"}"#)?
+        assert Cache.channels(GUILD).len() == 1
+    }
+}
+
+test "permissions come from the cached roles, overwrites, parent channel and timeout" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config {}) } {
+        feed("GUILD_CREATE", ACME.replace("\"owner_id\":\"100\"", "\"owner_id\":\"999\""))?
+        assert Cache.permissions(GUILD, ALICE, .None) == .Some(VIEW.union(SEND))
+        feed("CHANNEL_UPDATE", r#"{"id":"5","type":0,"name":"general","guild_id":"1","permission_overwrites":[{"id":"1","type":0,"allow":"0","deny":"1024"}]}"#)?
+        // Neither the channel nor its thread can be seen.
+        assert Cache.permissions(GUILD, ALICE, .Some(GENERAL)) == .Some(NONE) && Cache.permissions(GUILD, ALICE, .Some(PLANS)) == .Some(NONE)
+        feed("GUILD_MEMBER_UPDATE", r#"{"guild_id":"1","user":{"id":"100"},"roles":["10"],"communication_disabled_until":"2200-01-01T00:00:00+00:00"}"#)?
+        assert Cache.permissions(GUILD, ALICE, .None) == .Some(VIEW)
+        // The bot can't see this one, so its overwrites say nothing.
+        feed("CHANNEL_UPDATE", r#"{"id":"5","type":0,"name":"___hidden___","guild_id":"1","flags":131072,"permission_overwrites":[{"id":"1","type":0,"allow":"0","deny":"1024"}]}"#)?
+        assert Cache.permissions(GUILD, ALICE, .Some(GENERAL)).is_none()
+        assert Cache.permissions(GUILD, discord.Snowflake.new(5000), .None).is_none()
+    }
+}
+
+test "a kind that's switched off is never stored" {
+    provide { std.sys.Clock.Test, Cache.Memory(Config { channels: false, roles: false, members: false, voice_states: false, emojis: false }) } {
+        feed("GUILD_CREATE", ACME)?
+        feed("GUILD_ROLE_CREATE", r#"{"guild_id":"1","role":{"id":"12"}}"#)?
+        feed("GUILD_MEMBER_ADD", r#"{"guild_id":"1","user":{"id":"102"},"roles":[]}"#)?
+        feed("CHANNEL_CREATE", r#"{"id":"9","type":0,"guild_id":"1"}"#)?
+        assert Cache.guild(GUILD) is .Some(g) && g.member_count == 4
+        assert Cache.channels(GUILD).is_empty() && Cache.roles(GUILD).is_empty() && Cache.members(GUILD).is_empty()
+        assert Cache.voice_states(GUILD).is_empty() && Cache.emojis(GUILD).is_empty() && Cache.user(ALICE).is_none()
+    }
+}
