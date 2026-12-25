@@ -1,3 +1,8 @@
+---
+title: Coming from another library
+description: discord.js and Discord.Net side by side with discord.blood.
+---
+
 # Coming from another library
 
 | | discord.js | Discord.Net | discord.blood |

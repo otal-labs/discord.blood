@@ -1,3 +1,8 @@
+---
+title: Events and intents
+description: Messages, members and everything else the gateway sends.
+---
+
 # Events and intents
 
 List the events you want in `Config.events`:

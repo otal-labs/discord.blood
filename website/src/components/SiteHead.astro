@@ -1,0 +1,45 @@
+---
+// What every page's <head> shares: title, description and share tags, the bundled faces and their preloads, and the theme class set before first paint.
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
+import '@fontsource-variable/bricolage-grotesque';
+import interWoff2 from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url';
+import monoWoff2 from '@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url';
+import displayWoff2 from '@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2?url';
+// The hashed name gives a new card image a URL no unfurler has cached.
+import previewImageUrl from '../assets/social-preview.png?url';
+import { href } from '../lib/site';
+import { socialMeta } from '../lib/social-meta';
+
+interface Props {
+	title: string;
+	description: string;
+	type: 'website' | 'article';
+}
+
+const { title, description, type } = Astro.props;
+const url = new URL(Astro.url.pathname, Astro.site);
+// The error page answers for every wrong address, so it has none of its own.
+const isError = Astro.routePattern === '/404';
+---
+
+<title>{title}</title>
+<meta name="description" content={description} />
+<link rel="icon" type="image/svg+xml" href={href('favicon.svg')} />
+{isError ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={url} />}
+{socialMeta({ title, description, url, type, image: previewImageUrl }).map((tag) => <meta {...tag} />)}
+<link rel="preload" as="font" type="font/woff2" href={interWoff2} crossorigin />
+<link rel="preload" as="font" type="font/woff2" href={monoWoff2} crossorigin />
+<link rel="preload" as="font" type="font/woff2" href={displayWoff2} crossorigin />
+<meta name="theme-color" content="#0b0807" media="(prefers-color-scheme: dark)" />
+<meta name="theme-color" content="#f1eeed" media="(prefers-color-scheme: light)" />
+<script is:inline>
+	(() => {
+		const stored = localStorage.getItem('theme');
+		const dark = stored === 'dark' || (stored !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+		document.documentElement.classList.add(dark ? 'dark' : 'light');
+	})();
+</script>
+<script>
+	import '../lib/site-chrome';
+</script>

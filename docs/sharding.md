@@ -1,3 +1,8 @@
+---
+title: Sharding
+description: Large bots, in one process or several.
+---
+
 # Sharding
 
 Discord splits large bots over several connections, the shards. Each gets the events of some of the servers. `discord.run` asks Discord how

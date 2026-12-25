@@ -1,3 +1,8 @@
+---
+title: Interactions over HTTP
+description: A bot without a gateway connection, and webhook events.
+---
+
 # Interactions over HTTP
 
 A bot that only has commands and components needs no gateway connection. Discord can send each interaction to your server.

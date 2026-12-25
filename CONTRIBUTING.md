@@ -22,6 +22,7 @@ blood check && blood lint && blood test
 | `tools/docs` | `docs` | Copies the code of the README and the guides to where `blood check` sees it |
 | `tools/drift` | `drift` | Compares the field and enum tables of Discord's documentation with our types |
 | `bench` | | Benchmarks, also of other libraries |
+| `website` | | The documentation site, made from `docs`, the README and the source. Its README says how to run it |
 
 After a change to a guide, run `blood run tools/docs && blood check`. CI does the same. Delete
 `examples/from_docs_tests.blood` before `blood lint`, which would complain about the guides' unused names.

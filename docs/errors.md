@@ -1,3 +1,8 @@
+---
+title: Errors
+description: What can go wrong, what users see, and what goes to the log.
+---
+
 # Errors
 
 Everything that talks to Discord fails with `discord.Error`:

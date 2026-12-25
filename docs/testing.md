@@ -1,3 +1,8 @@
+---
+title: Testing
+description: Tests of a bot without a token or a network.
+---
+
 # Testing
 
 A bot's handler can be tested without a token or a network. Make an event with `discord.testing`, pass it to `discord.handle`, and look at

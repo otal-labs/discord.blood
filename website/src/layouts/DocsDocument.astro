@@ -1,0 +1,26 @@
+---
+import '../styles/docs.css';
+import SiteHead from '../components/SiteHead.astro';
+
+interface Props {
+	title: string;
+	description: string;
+}
+
+const { title, description } = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<SiteHead title={title} description={description} type="article" />
+	</head>
+	<body class="flex min-h-screen flex-col">
+		<slot />
+		<script>
+			import '../lib/code-copy';
+		</script>
+	</body>
+</html>
