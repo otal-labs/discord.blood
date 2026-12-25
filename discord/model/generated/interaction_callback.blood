@@ -26,10 +26,10 @@ impl std.Json for AutocompleteData {
     fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "AutocompleteData", found: .Missing } }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct CreateMessageInteractionCallback {
-    pub type: InteractionCallbackTypes = .ChannelMessageWithSource,
-    pub message: Message = Message {},
+    @std.Json(default: true) pub type: InteractionCallbackTypes,
+    @std.Json(default: true) pub message: Message,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -60,10 +60,10 @@ pub struct IncomingWebhookUpdateForInteractionCallbackRequestPartial {
     @std.Json(omit_empty: true) pub flags: Option<Nullable<MessageFlags>> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct InteractionCallback {
-    pub interaction: InteractionResponse = InteractionResponse {},
-    pub resource: Option<Boxed<InteractionCallbackResource>> = .None,
+    pub resource: Option<Boxed<InteractionCallbackResource>>,
+    @std.Json(default: true) pub interaction: InteractionResponse,
 }
 
 @derive(std.Eq, std.Show)
@@ -110,6 +110,10 @@ impl std.Json for InteractionCallbackRequest {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
+impl std.Default for InteractionCallbackRequest {
+    fn default() -> Self { .Unknown(RawJson {}) }
+}
+
 @derive(std.Eq, std.Show)
 pub enum InteractionCallbackResource {
     CreateMessage(CreateMessageInteractionCallback),
@@ -140,6 +144,10 @@ impl std.Json for InteractionCallbackResource {
         }
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
+}
+
+impl std.Default for InteractionCallbackResource {
+    fn default() -> Self { .Unknown(RawJson {}) }
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -201,6 +209,10 @@ impl std.Json for InteractionCallbackTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for InteractionCallbackTypes {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
 pub enum InteractionContextType {
     /// This command can be used within a Guild.
@@ -245,6 +257,10 @@ impl std.Json for InteractionContextType {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for InteractionContextType {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Eq, std.Show)
 pub enum InteractionMetadata {
     ApplicationCommand(ApplicationCommandInteractionMetadata),
@@ -277,16 +293,20 @@ impl std.Json for InteractionMetadata {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for InteractionMetadata {
+    fn default() -> Self { .Unknown(RawJson {}) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct InteractionResponse {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: InteractionTypes = .Unknown(-1),
-    pub activity_instance_id: Option<str> = .None,
-    pub response_message_id: Option<Snowflake> = .None,
-    pub response_message_loading: Option<bool> = .None,
-    pub response_message_ephemeral: Option<bool> = .None,
-    pub channel_id: Option<Snowflake> = .None,
-    pub guild_id: Option<Snowflake> = .None,
+    @std.Json(default: true) pub type: InteractionTypes,
+    pub response_message_loading: Option<bool>,
+    pub response_message_id: Option<Snowflake>,
+    pub response_message_ephemeral: Option<bool>,
+    @std.Json(default: true) pub id: Snowflake,
+    pub channel_id: Option<Snowflake>,
+    pub activity_instance_id: Option<str>,
+    pub guild_id: Option<Snowflake>,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -345,10 +365,14 @@ impl std.Json for InteractionTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for InteractionTypes {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct LaunchActivityInteractionCallback {
-    pub type: InteractionCallbackTypes = .LaunchActivity,
-    pub activity_instance: ActivityInstanceCallback = ActivityInstanceCallback {},
+    @std.Json(default: true) pub type: InteractionCallbackTypes,
+    @std.Json(default: true) pub activity_instance: ActivityInstanceCallback,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -356,23 +380,23 @@ pub struct LaunchActivityInteractionCallbackRequest {
     pub type: InteractionCallbackTypes = .LaunchActivity,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct MessageComponentInteractionMetadata {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: InteractionTypes = .MessageComponent,
-    pub user: Option<User> = .None,
-    pub authorizing_integration_owners: Map<str, Snowflake> = Map.new(),
-    pub original_response_message_id: Option<Snowflake> = .None,
-    pub interacted_message_id: Snowflake = Snowflake { value: 0 },
+    pub user: Option<User>,
+    @std.Json(default: true) pub type: InteractionTypes,
+    pub original_response_message_id: Option<Snowflake>,
+    @std.Json(default: true) pub interacted_message_id: Snowflake,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub authorizing_integration_owners: Map<str, Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct MessageInteraction {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: InteractionTypes = .Unknown(-1),
+    pub user: Option<User>,
+    @std.Json(default: true) pub type: InteractionTypes,
+    pub name_localized: Option<str>,
     pub name: str = "",
-    pub user: Option<User> = .None,
-    pub name_localized: Option<str> = .None,
+    @std.Json(default: true) pub id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -388,14 +412,14 @@ pub struct ModalInteractionCallbackRequestData {
     pub components: Vec<ModalComponent>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ModalSubmitInteractionMetadata {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: InteractionTypes = .ModalSubmit,
-    pub user: Option<User> = .None,
-    pub authorizing_integration_owners: Map<str, Snowflake> = Map.new(),
-    pub original_response_message_id: Option<Snowflake> = .None,
-    pub triggering_interaction_metadata: TriggeringInteractionMetadata = .Unknown(RawJson {}),
+    pub user: Option<User>,
+    @std.Json(default: true) pub type: InteractionTypes,
+    @std.Json(default: true) pub triggering_interaction_metadata: TriggeringInteractionMetadata,
+    pub original_response_message_id: Option<Snowflake>,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub authorizing_integration_owners: Map<str, Snowflake>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -403,12 +427,12 @@ pub struct PongInteractionCallbackRequest {
     pub type: InteractionCallbackTypes = .Pong,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ResolvedObjects {
-    pub users: Option<Map<str, User>> = .None,
-    pub members: Option<Map<str, BasicGuildMember>> = .None,
-    pub channels: Option<Map<str, Channel>> = .None,
-    pub roles: Option<Map<str, GuildRole>> = .None,
+    pub users: Option<Map<str, User>>,
+    pub roles: Option<Map<str, GuildRole>>,
+    pub members: Option<Map<str, BasicGuildMember>>,
+    pub channels: Option<Map<str, Channel>>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -417,10 +441,10 @@ pub struct SocialLayerSKUPurchaseEligibilityInteractionCallbackRequest {
     pub data: SocialLayerSKUPurchaseEligibilityCallbackData,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct UpdateMessageInteractionCallback {
-    pub type: InteractionCallbackTypes = .UpdateMessage,
-    pub message: Message = Message {},
+    @std.Json(default: true) pub type: InteractionCallbackTypes,
+    @std.Json(default: true) pub message: Message,
 }
 
 @derive(std.Json, std.Eq, std.Show)

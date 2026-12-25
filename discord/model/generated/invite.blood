@@ -32,60 +32,60 @@ pub struct CreateGuildInviteRequest {
     @std.Json(omit_empty: true) pub target_user_ids: Option<Vec<Snowflake>> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct FriendInvite {
-    pub type: InviteTypes = .Friend,
+    pub uses: Option<i64>,
+    @std.Json(default: true) pub type: InviteTypes,
+    pub max_uses: Option<i64>,
+    pub max_age: Option<i64>,
+    pub is_contact: Option<bool>,
+    pub inviter: Option<User>,
+    pub friends_count: Option<i64>,
+    pub flags: Option<InviteFlags>,
+    pub expires_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
     pub code: str = "",
-    pub inviter: Option<User> = .None,
-    pub max_age: Option<i64> = .None,
-    pub created_at: Option<Timestamp> = .None,
-    pub expires_at: Option<Timestamp> = .None,
-    pub friends_count: Option<i64> = .None,
-    pub channel: Option<InviteChannel> = .None,
-    pub is_contact: Option<bool> = .None,
-    pub uses: Option<i64> = .None,
-    pub max_uses: Option<i64> = .None,
-    pub flags: Option<InviteFlags> = .None,
+    pub channel: Option<InviteChannel>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GroupDMInvite {
-    pub type: InviteTypes = .GroupDm,
+    @std.Json(default: true) pub type: InviteTypes,
+    pub max_age: Option<i64>,
+    pub inviter: Option<User>,
+    pub expires_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
     pub code: str = "",
-    pub inviter: Option<User> = .None,
-    pub max_age: Option<i64> = .None,
-    pub created_at: Option<Timestamp> = .None,
-    pub expires_at: Option<Timestamp> = .None,
-    pub channel: InviteChannel = InviteChannel {},
-    pub approximate_member_count: Option<i64> = .None,
+    @std.Json(default: true) pub channel: InviteChannel,
+    pub approximate_member_count: Option<i64>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildInvite {
-    pub type: InviteTypes = .Guild,
+    pub uses: Option<i64>,
+    @std.Json(default: true) pub type: InviteTypes,
+    pub temporary: Option<bool>,
+    pub target_user: Option<User>,
+    pub target_type: Option<InviteTargetTypes>,
+    pub target_message_id: Option<Snowflake>,
+    pub target_channel_id: Option<Snowflake>,
+    pub target_application: Option<Boxed<InviteApplication>>,
+    pub roles: Option<Vec<InviteGuildRole>>,
+    pub max_uses: Option<i64>,
+    pub max_age: Option<i64>,
+    pub is_nickname_changeable: Option<bool>,
+    pub is_contact: Option<bool>,
+    pub inviter: Option<User>,
+    pub guild_scheduled_event: Option<Boxed<ScheduledEvent>>,
+    @std.Json(default: true) pub guild: InviteGuild,
+    pub flags: Option<InviteFlags>,
+    pub expires_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
     pub code: str = "",
-    pub inviter: Option<User> = .None,
-    pub max_age: Option<i64> = .None,
-    pub created_at: Option<Timestamp> = .None,
-    pub expires_at: Option<Timestamp> = .None,
-    pub is_contact: Option<bool> = .None,
-    pub flags: Option<InviteFlags> = .None,
-    pub guild: InviteGuild = InviteGuild {},
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub channel: InviteChannel = InviteChannel {},
-    pub target_type: Option<InviteTargetTypes> = .None,
-    pub target_user: Option<User> = .None,
-    pub target_application: Option<Boxed<InviteApplication>> = .None,
-    pub guild_scheduled_event: Option<Boxed<ScheduledEvent>> = .None,
-    pub target_channel_id: Option<Snowflake> = .None,
-    pub target_message_id: Option<Snowflake> = .None,
-    pub uses: Option<i64> = .None,
-    pub max_uses: Option<i64> = .None,
-    pub temporary: Option<bool> = .None,
-    pub approximate_member_count: Option<i64> = .None,
-    pub approximate_presence_count: Option<i64> = .None,
-    pub is_nickname_changeable: Option<bool> = .None,
-    pub roles: Option<Vec<InviteGuildRole>> = .None,
+    @std.Json(default: true) pub channel: InviteChannel,
+    pub approximate_presence_count: Option<i64>,
+    pub approximate_member_count: Option<i64>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Eq, std.Show)
@@ -120,49 +120,53 @@ impl std.Json for Invite {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for Invite {
+    fn default() -> Self { .Unknown(RawJson {}) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct InviteApplication {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
-    pub icon: Option<str> = .None,
-    pub description: str = "",
-    pub type: Option<ApplicationTypes> = .None,
-    pub cover_image: Option<str> = .None,
-    pub primary_sku_id: Option<Snowflake> = .None,
-    pub flags: ApplicationFlags = ApplicationFlags {},
-    pub flags_new: str = "",
-    pub conjure_project_id: Option<Snowflake> = .None,
-    pub bot: Option<User> = .None,
-    pub slug: Option<str> = .None,
-    pub guild_id: Option<Snowflake> = .None,
-    pub rpc_origins: Option<Vec<str>> = .None,
-    pub bot_public: Option<bool> = .None,
-    pub bot_require_code_grant: Option<bool> = .None,
-    pub terms_of_service_url: Option<str> = .None,
-    pub privacy_policy_url: Option<str> = .None,
-    pub custom_install_url: Option<str> = .None,
-    pub install_params: Option<ApplicationOAuth2InstallParamsResponse> = .None,
-    pub integration_types_config: Option<Map<str, ApplicationIntegrationTypeConfigurationResponse>> = .None,
     pub verify_key: str = "",
-    pub max_participants: Option<i64> = .None,
-    pub tags: Option<Vec<str>> = .None,
+    pub type: Option<ApplicationTypes>,
+    pub terms_of_service_url: Option<str>,
+    pub tags: Option<Vec<str>>,
+    pub slug: Option<str>,
+    pub rpc_origins: Option<Vec<str>>,
+    pub privacy_policy_url: Option<str>,
+    pub primary_sku_id: Option<Snowflake>,
+    pub name: str = "",
+    pub max_participants: Option<i64>,
+    pub integration_types_config: Option<Map<str, ApplicationIntegrationTypeConfigurationResponse>>,
+    pub install_params: Option<ApplicationOAuth2InstallParamsResponse>,
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
+    pub flags_new: str = "",
+    @std.Json(default: true) pub flags: ApplicationFlags,
+    pub description: str = "",
+    pub custom_install_url: Option<str>,
+    pub cover_image: Option<str>,
+    pub conjure_project_id: Option<Snowflake>,
+    pub bot_require_code_grant: Option<bool>,
+    pub bot_public: Option<bool>,
+    pub bot: Option<User>,
+    pub guild_id: Option<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct InviteChannel {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: ChannelTypes = .Unknown(-1),
-    pub name: Option<str> = .None,
-    pub icon: Option<str> = .None,
-    pub nsfw: Option<bool> = .None,
-    pub recipients: Option<Vec<InviteChannelRecipient>> = .None,
+    @std.Json(default: true) pub type: ChannelTypes,
+    pub recipients: Option<Vec<InviteChannelRecipient>>,
+    pub nsfw: Option<bool>,
+    pub name: Option<str>,
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct InviteChannelRecipient {
-    pub id: Snowflake = Snowflake { value: 0 },
     pub username: str = "",
-    pub avatar: Option<str> = .None,
+    @std.Json(default: true) pub id: Snowflake,
+    pub avatar: Option<str>,
 }
 
 @derive(std.Eq, std.Show)
@@ -188,32 +192,32 @@ impl std.Json for InviteCreateRequest {
     fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "InviteCreateRequest", found: .Missing } }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct InviteGuild {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
-    pub splash: Option<str> = .None,
-    pub banner: Option<str> = .None,
-    pub description: Option<str> = .None,
-    pub icon: Option<str> = .None,
-    pub features: Vec<GuildFeatures> = [],
-    pub verification_level: Option<VerificationLevels> = .None,
-    pub vanity_url_code: Option<str> = .None,
-    pub nsfw_level: Option<GuildNSFWContentLevel> = .None,
-    pub nsfw: Option<bool> = .None,
+    pub verification_level: Option<VerificationLevels>,
+    pub vanity_url_code: Option<str>,
+    pub splash: Option<str>,
     pub premium_subscription_count: i64 = 0,
+    pub nsfw_level: Option<GuildNSFWContentLevel>,
+    pub nsfw: Option<bool>,
+    pub name: str = "",
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
+    @std.Json(default: true) pub features: Vec<GuildFeatures>,
+    pub description: Option<str>,
+    pub banner: Option<str>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct InviteGuildRole {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
+    pub unicode_emoji: Option<str>,
     pub position: i64 = 0,
+    pub permissions: Option<Permissions>,
+    pub name: str = "",
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
+    @std.Json(default: true) pub colors: GuildRoleColors,
     pub color: i64 = 0,
-    pub colors: GuildRoleColors = GuildRoleColors {},
-    pub icon: Option<str> = .None,
-    pub unicode_emoji: Option<str> = .None,
-    pub permissions: Option<Permissions> = .None,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -257,6 +261,10 @@ impl std.Json for InviteTargetTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for InviteTargetTypes {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
 pub enum InviteTypes {
     Guild,
@@ -296,4 +304,8 @@ impl std.Json for InviteTypes {
         InviteTypes.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for InviteTypes {
+    fn default() -> Self { .Unknown(-1) }
 }

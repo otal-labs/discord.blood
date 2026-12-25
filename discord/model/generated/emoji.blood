@@ -7,27 +7,27 @@ pub struct CreateApplicationEmojiRequest {
     pub image: str,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct Emoji {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
-    pub user: Option<User> = .None,
-    pub roles: Vec<Snowflake> = [],
+    pub user: Option<User>,
+    @std.Json(default: true) pub roles: Vec<Snowflake>,
     pub require_colons: bool = false,
+    pub name: str = "",
     pub managed: bool = false,
-    pub animated: bool = false,
+    @std.Json(default: true) pub id: Snowflake,
     pub available: bool = false,
+    pub animated: bool = false,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ListApplicationEmojis {
-    pub items: Vec<Emoji> = [],
+    @std.Json(default: true) pub items: Vec<Emoji>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct SettingsEmoji {
-    pub id: Option<Snowflake> = .None,
-    pub name: Option<str> = .None,
+    pub name: Option<str>,
+    pub id: Option<Snowflake>,
     pub animated: bool = false,
 }
 

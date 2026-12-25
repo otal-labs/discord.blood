@@ -11,22 +11,22 @@ pub struct CreateEntitlementRequestData {
     pub owner_type: EntitlementOwnerTypes,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct Entitlement {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub sku_id: Snowflake = Snowflake { value: 0 },
-    pub application_id: Snowflake = Snowflake { value: 0 },
-    pub user_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Option<Snowflake> = .None,
+    @std.Json(default: true) pub user_id: Snowflake,
+    @std.Json(default: true) pub type: EntitlementTypes,
+    pub starts_at: Option<Timestamp>,
+    @std.Json(default: true) pub sku_id: Snowflake,
+    pub parent_id: Option<Snowflake>,
+    @std.Json(default: true) pub id: Snowflake,
+    pub gifter_user_id: Option<Snowflake>,
+    pub fulfillment_status: Option<EntitlementTenantFulfillmentStatus>,
+    pub fulfilled_at: Option<Timestamp>,
+    pub ends_at: Option<Timestamp>,
     pub deleted: bool = false,
-    pub starts_at: Option<Timestamp> = .None,
-    pub ends_at: Option<Timestamp> = .None,
-    pub type: EntitlementTypes = .Unknown(-1),
-    pub fulfilled_at: Option<Timestamp> = .None,
-    pub fulfillment_status: Option<EntitlementTenantFulfillmentStatus> = .None,
-    pub consumed: Option<bool> = .None,
-    pub gifter_user_id: Option<Snowflake> = .None,
-    pub parent_id: Option<Snowflake> = .None,
+    pub consumed: Option<bool>,
+    @std.Json(default: true) pub application_id: Snowflake,
+    pub guild_id: Option<Snowflake>,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -67,6 +67,10 @@ impl std.Json for EntitlementOwnerTypes {
         EntitlementOwnerTypes.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for EntitlementOwnerTypes {
+    fn default() -> Self { .Unknown(-1) }
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -122,6 +126,10 @@ impl std.Json for EntitlementTenantFulfillmentStatus {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for EntitlementTenantFulfillmentStatus {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
 pub enum EntitlementTypes {
     ApplicationSubscription,
@@ -160,11 +168,15 @@ impl std.Json for EntitlementTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for EntitlementTypes {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct MessageRoleSubscriptionData {
-    pub role_subscription_listing_id: Snowflake = Snowflake { value: 0 },
-    pub tier_name: str = "",
     pub total_months_subscribed: i64 = 0,
+    pub tier_name: str = "",
+    @std.Json(default: true) pub role_subscription_listing_id: Snowflake,
     pub is_renewal: bool = false,
 }
 
@@ -212,6 +224,10 @@ impl std.Json for SKUIneligibilityReason {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for SKUIneligibilityReason {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct SocialLayerSKUPurchaseEligibilityCallbackData {
     pub eligible: bool,
@@ -219,28 +235,28 @@ pub struct SocialLayerSKUPurchaseEligibilityCallbackData {
     @std.Json(omit_empty: true) pub ineligible_reason_description: Option<str> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct Subscription {
-    /// ID of the subscription
-    pub id: Snowflake = Snowflake { value: 0 },
     /// ID of the user who is subscribed
-    pub user_id: Snowflake = Snowflake { value: 0 },
-    /// List of SKUs subscribed to
-    pub sku_ids: Vec<Snowflake> = [],
-    /// List of SKUs that this user will be subscribed to at renewal
-    pub renewal_sku_ids: Option<Vec<Snowflake>> = .None,
-    /// List of entitlements granted for this subscription
-    pub entitlement_ids: Vec<Snowflake> = [],
-    /// Start of the current subscription period
-    pub current_period_start: Timestamp = Timestamp {},
-    /// End of the current subscription period
-    pub current_period_end: Timestamp = Timestamp {},
+    @std.Json(default: true) pub user_id: Snowflake,
     /// Current status of the subscription
-    pub status: SubscriptionResponseStatusType = .Unknown(-1),
-    /// When the subscription was canceled
-    pub canceled_at: Option<Timestamp> = .None,
+    @std.Json(default: true) pub status: SubscriptionResponseStatusType,
+    /// List of SKUs subscribed to
+    @std.Json(default: true) pub sku_ids: Vec<Snowflake>,
+    /// List of SKUs that this user will be subscribed to at renewal
+    pub renewal_sku_ids: Option<Vec<Snowflake>>,
+    /// ID of the subscription
+    @std.Json(default: true) pub id: Snowflake,
+    /// List of entitlements granted for this subscription
+    @std.Json(default: true) pub entitlement_ids: Vec<Snowflake>,
+    /// Start of the current subscription period
+    @std.Json(default: true) pub current_period_start: Timestamp,
+    /// End of the current subscription period
+    @std.Json(default: true) pub current_period_end: Timestamp,
     /// ISO3166-1 alpha-2 country code of the payment source used to purchase the subscription
-    pub country: Option<str> = .None,
+    pub country: Option<str>,
+    /// When the subscription was canceled
+    pub canceled_at: Option<Timestamp>,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -285,4 +301,8 @@ impl std.Json for SubscriptionResponseStatusType {
         SubscriptionResponseStatusType.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for SubscriptionResponseStatusType {
+    fn default() -> Self { .Unknown(-1) }
 }

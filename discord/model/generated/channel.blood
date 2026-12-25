@@ -44,10 +44,14 @@ impl std.Json for Channel {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for Channel {
+    fn default() -> Self { .Unknown(RawJson {}) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ChannelFollower {
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub webhook_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub webhook_id: Snowflake,
+    @std.Json(default: true) pub channel_id: Snowflake,
 }
 
 @derive(std.Eq, std.Show)
@@ -77,12 +81,12 @@ impl std.Json for ChannelPatchRequest {
     fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "ChannelPatchRequest", found: .Missing } }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ChannelPermissionOverwrite {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: ChannelPermissionOverwrites = .Unknown(-1),
-    pub allow: Permissions = Permissions {},
-    pub deny: Permissions = Permissions {},
+    @std.Json(default: true) pub type: ChannelPermissionOverwrites,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub deny: Permissions,
+    @std.Json(default: true) pub allow: Permissions,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -129,6 +133,10 @@ impl std.Json for ChannelPermissionOverwrites {
         ChannelPermissionOverwrites.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for ChannelPermissionOverwrites {
+    fn default() -> Self { .Unknown(-1) }
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -211,6 +219,10 @@ impl std.Json for ChannelTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for ChannelTypes {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct CreateForumThreadRequest {
     pub name: str,
@@ -274,29 +286,29 @@ pub struct CreateTextThreadWithoutMessageRequest {
     @std.Json(omit_empty: true) pub invitable: Option<bool> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct CreatedThread {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: ChannelTypes = .Unknown(-1),
-    pub last_message_id: Option<Snowflake> = .None,
-    pub flags: ChannelFlags = ChannelFlags {},
-    pub last_pin_timestamp: Option<Timestamp> = .None,
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    pub video_quality_mode: Option<VideoQualityModes>,
+    pub user_limit: Option<i64>,
+    @std.Json(default: true) pub type: ChannelTypes,
+    pub total_message_sent: i64 = 0,
+    @std.Json(default: true) pub thread_metadata: ThreadMetadata,
+    pub rtc_region: Option<str>,
+    pub rate_limit_per_user: Option<i64>,
+    pub permissions: Option<Permissions>,
+    pub parent_id: Option<Snowflake>,
+    @std.Json(default: true) pub owner_id: Snowflake,
     pub name: str = "",
-    pub parent_id: Option<Snowflake> = .None,
-    pub rate_limit_per_user: Option<i64> = .None,
-    pub bitrate: Option<i64> = .None,
-    pub user_limit: Option<i64> = .None,
-    pub rtc_region: Option<str> = .None,
-    pub video_quality_mode: Option<VideoQualityModes> = .None,
-    pub permissions: Option<Permissions> = .None,
-    pub owner_id: Snowflake = Snowflake { value: 0 },
-    pub thread_metadata: ThreadMetadata = ThreadMetadata {},
     pub message_count: i64 = 0,
     pub member_count: i64 = 0,
-    pub total_message_sent: i64 = 0,
-    pub applied_tags: Option<Vec<Snowflake>> = .None,
-    pub member: Option<Boxed<ThreadMember>> = .None,
+    pub member: Option<Boxed<ThreadMember>>,
+    pub last_pin_timestamp: Option<Timestamp>,
+    pub last_message_id: Option<Snowflake>,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub flags: ChannelFlags,
+    pub bitrate: Option<i64>,
+    pub applied_tags: Option<Vec<Snowflake>>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -305,10 +317,10 @@ pub struct FlagToChannelAction {
     pub metadata: FlagToChannelActionMetadata,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct FlagToChannelActionResponse {
-    pub type: AutomodActionType = .FlagToChannel,
-    pub metadata: FlagToChannelActionMetadataResponse = FlagToChannelActionMetadataResponse {},
+    @std.Json(default: true) pub type: AutomodActionType,
+    @std.Json(default: true) pub metadata: FlagToChannelActionMetadataResponse,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -360,50 +372,54 @@ impl std.Json for ForumLayout {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for ForumLayout {
+    fn default() -> Self { .Unknown(-1) }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ForumTag {
-    pub id: Snowflake = Snowflake { value: 0 },
     pub name: str = "",
     pub moderated: bool = false,
-    pub emoji_id: Option<Snowflake> = .None,
-    pub emoji_name: Option<str> = .None,
+    @std.Json(default: true) pub id: Snowflake,
+    pub emoji_name: Option<str>,
+    pub emoji_id: Option<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildChannel {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: ChannelTypes = .Unknown(-1),
-    pub last_message_id: Option<Snowflake> = .None,
-    pub flags: ChannelFlags = ChannelFlags {},
-    pub last_pin_timestamp: Option<Timestamp> = .None,
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
-    pub parent_id: Option<Snowflake> = .None,
-    pub rate_limit_per_user: Option<i64> = .None,
-    pub bitrate: Option<i64> = .None,
-    pub user_limit: Option<i64> = .None,
-    pub rtc_region: Option<str> = .None,
-    pub video_quality_mode: Option<VideoQualityModes> = .None,
-    pub permissions: Option<Permissions> = .None,
-    pub topic: Option<str> = .None,
-    pub default_auto_archive_duration: Option<ThreadAutoArchiveDuration> = .None,
-    pub default_thread_rate_limit_per_user: Option<i64> = .None,
+    pub video_quality_mode: Option<VideoQualityModes>,
+    pub user_limit: Option<i64>,
+    @std.Json(default: true) pub type: ChannelTypes,
+    pub topic: Option<str>,
+    pub rtc_region: Option<str>,
+    pub rate_limit_per_user: Option<i64>,
     pub position: i64 = 0,
-    pub permission_overwrites: Option<Vec<ChannelPermissionOverwrite>> = .None,
-    pub nsfw: Option<bool> = .None,
-    pub available_tags: Option<Vec<ForumTag>> = .None,
-    pub default_reaction_emoji: Option<DefaultReactionEmoji> = .None,
-    pub default_sort_order: Option<ThreadSortOrder> = .None,
-    pub default_forum_layout: Option<ForumLayout> = .None,
-    pub default_tag_setting: Option<ThreadSearchTagSetting> = .None,
+    pub permissions: Option<Permissions>,
+    pub permission_overwrites: Option<Vec<ChannelPermissionOverwrite>>,
+    pub parent_id: Option<Snowflake>,
+    pub nsfw: Option<bool>,
+    pub name: str = "",
+    pub last_pin_timestamp: Option<Timestamp>,
+    pub last_message_id: Option<Snowflake>,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub flags: ChannelFlags,
+    pub default_thread_rate_limit_per_user: Option<i64>,
+    pub default_tag_setting: Option<ThreadSearchTagSetting>,
+    pub default_sort_order: Option<ThreadSortOrder>,
+    pub default_reaction_emoji: Option<DefaultReactionEmoji>,
+    pub default_forum_layout: Option<ForumLayout>,
+    pub default_auto_archive_duration: Option<ThreadAutoArchiveDuration>,
+    pub bitrate: Option<i64>,
+    pub available_tags: Option<Vec<ForumTag>>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildChannelLocation {
+    @std.Json(default: true) pub kind: EmbeddedActivityLocationKind,
     pub id: str = "",
-    pub kind: EmbeddedActivityLocationKind = .GuildChannel,
-    pub channel_id: Snowflake = Snowflake { value: 0 },
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub channel_id: Snowflake,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -414,53 +430,53 @@ pub struct GuildWelcomeChannel {
     @std.Json(omit_empty: true) pub emoji_name: Option<str> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildWelcomeScreenChannel {
-    pub channel_id: Snowflake = Snowflake { value: 0 },
+    pub emoji_name: Option<str>,
+    pub emoji_id: Option<Snowflake>,
     pub description: str = "",
-    pub emoji_id: Option<Snowflake> = .None,
-    pub emoji_name: Option<str> = .None,
+    @std.Json(default: true) pub channel_id: Snowflake,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct PrivateChannel {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: ChannelTypes = .Dm,
-    pub last_message_id: Option<Snowflake> = .None,
-    pub flags: ChannelFlags = ChannelFlags {},
-    pub last_pin_timestamp: Option<Timestamp> = .None,
-    pub recipients: Vec<User> = [],
+    @std.Json(default: true) pub type: ChannelTypes,
+    @std.Json(default: true) pub recipients: Vec<User>,
+    pub last_pin_timestamp: Option<Timestamp>,
+    pub last_message_id: Option<Snowflake>,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub flags: ChannelFlags,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct PrivateChannelLocation {
+    @std.Json(default: true) pub kind: EmbeddedActivityLocationKind,
     pub id: str = "",
-    pub kind: EmbeddedActivityLocationKind = .PrivateChannel,
-    pub channel_id: Snowflake = Snowflake { value: 0 },
+    @std.Json(default: true) pub channel_id: Snowflake,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct PrivateGroupChannel {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: ChannelTypes = .GroupDm,
-    pub last_message_id: Option<Snowflake> = .None,
-    pub flags: ChannelFlags = ChannelFlags {},
-    pub last_pin_timestamp: Option<Timestamp> = .None,
-    pub recipients: Vec<User> = [],
-    pub name: Option<str> = .None,
-    pub icon: Option<str> = .None,
-    pub owner_id: Snowflake = Snowflake { value: 0 },
-    pub managed: Option<bool> = .None,
-    pub application_id: Option<Snowflake> = .None,
+    @std.Json(default: true) pub type: ChannelTypes,
+    @std.Json(default: true) pub recipients: Vec<User>,
+    @std.Json(default: true) pub owner_id: Snowflake,
+    pub name: Option<str>,
+    pub managed: Option<bool>,
+    pub last_pin_timestamp: Option<Timestamp>,
+    pub last_message_id: Option<Snowflake>,
+    @std.Json(default: true) pub id: Snowflake,
+    pub icon: Option<str>,
+    @std.Json(default: true) pub flags: ChannelFlags,
+    pub application_id: Option<Snowflake>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ResourceChannel {
-    pub channel_id: Snowflake = Snowflake { value: 0 },
     pub title: str = "",
-    pub emoji: Option<SettingsEmoji> = .None,
-    pub icon: Option<str> = .None,
+    pub icon: Option<str>,
+    pub emoji: Option<SettingsEmoji>,
     pub description: str = "",
+    @std.Json(default: true) pub channel_id: Snowflake,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -470,29 +486,29 @@ pub struct SetChannelPermissionOverwriteRequest {
     @std.Json(omit_empty: true) pub deny: Option<Permissions> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct Thread {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub type: ChannelTypes = .Unknown(-1),
-    pub last_message_id: Option<Snowflake> = .None,
-    pub flags: ChannelFlags = ChannelFlags {},
-    pub last_pin_timestamp: Option<Timestamp> = .None,
-    pub guild_id: Snowflake = Snowflake { value: 0 },
+    pub video_quality_mode: Option<VideoQualityModes>,
+    pub user_limit: Option<i64>,
+    @std.Json(default: true) pub type: ChannelTypes,
+    pub total_message_sent: i64 = 0,
+    @std.Json(default: true) pub thread_metadata: ThreadMetadata,
+    pub rtc_region: Option<str>,
+    pub rate_limit_per_user: Option<i64>,
+    pub permissions: Option<Permissions>,
+    pub parent_id: Option<Snowflake>,
+    @std.Json(default: true) pub owner_id: Snowflake,
     pub name: str = "",
-    pub parent_id: Option<Snowflake> = .None,
-    pub rate_limit_per_user: Option<i64> = .None,
-    pub bitrate: Option<i64> = .None,
-    pub user_limit: Option<i64> = .None,
-    pub rtc_region: Option<str> = .None,
-    pub video_quality_mode: Option<VideoQualityModes> = .None,
-    pub permissions: Option<Permissions> = .None,
-    pub owner_id: Snowflake = Snowflake { value: 0 },
-    pub thread_metadata: ThreadMetadata = ThreadMetadata {},
     pub message_count: i64 = 0,
     pub member_count: i64 = 0,
-    pub total_message_sent: i64 = 0,
-    pub applied_tags: Option<Vec<Snowflake>> = .None,
-    pub member: Option<Boxed<ThreadMember>> = .None,
+    pub member: Option<Boxed<ThreadMember>>,
+    pub last_pin_timestamp: Option<Timestamp>,
+    pub last_message_id: Option<Snowflake>,
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub flags: ChannelFlags,
+    pub bitrate: Option<i64>,
+    pub applied_tags: Option<Vec<Snowflake>>,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -543,6 +559,10 @@ impl std.Json for ThreadAutoArchiveDuration {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
+impl std.Default for ThreadAutoArchiveDuration {
+    fn default() -> Self { .Unknown(-1) }
+}
+
 @derive(std.Eq, std.Show)
 pub enum ThreadCreateRequest {
     ForumThread(CreateForumThreadRequest),
@@ -566,32 +586,32 @@ impl std.Json for ThreadCreateRequest {
     fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "ThreadCreateRequest", found: .Missing } }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ThreadMember {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub user_id: Snowflake = Snowflake { value: 0 },
-    pub join_timestamp: Timestamp = Timestamp {},
+    @std.Json(default: true) pub user_id: Snowflake,
+    pub member: Option<GuildMember>,
+    @std.Json(default: true) pub join_timestamp: Timestamp,
+    @std.Json(default: true) pub id: Snowflake,
     pub flags: i64 = 0,
-    pub member: Option<GuildMember> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ThreadMetadata {
-    pub archived: bool = false,
-    pub archive_timestamp: Option<Timestamp> = .None,
-    pub auto_archive_duration: ThreadAutoArchiveDuration = .Unknown(-1),
     pub locked: bool = false,
-    pub create_timestamp: Option<Timestamp> = .None,
-    pub invitable: Option<bool> = .None,
+    pub invitable: Option<bool>,
+    pub create_timestamp: Option<Timestamp>,
+    @std.Json(default: true) pub auto_archive_duration: ThreadAutoArchiveDuration,
+    pub archived: bool = false,
+    pub archive_timestamp: Option<Timestamp>,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct ThreadSearch {
-    pub threads: Vec<Thread> = [],
-    pub members: Vec<ThreadMember> = [],
-    pub has_more: bool = false,
-    pub first_messages: Option<Vec<Message>> = .None,
     pub total_results: i64 = 0,
+    @std.Json(default: true) pub threads: Vec<Thread>,
+    @std.Json(default: true) pub members: Vec<ThreadMember>,
+    pub has_more: bool = false,
+    pub first_messages: Option<Vec<Message>>,
 }
 
 @derive(std.Eq, std.Hash, std.Show)
@@ -634,6 +654,10 @@ impl std.Json for ThreadSearchTagSetting {
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
 }
 
+impl std.Default for ThreadSearchTagSetting {
+    fn default() -> Self { .Unknown("") }
+}
+
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
 pub enum ThreadSortOrder {
     /// Sort forum posts by activity
@@ -672,6 +696,10 @@ impl std.Json for ThreadSortOrder {
         ThreadSortOrder.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for ThreadSortOrder {
+    fn default() -> Self { .Unknown(-1) }
 }
 
 @derive(std.Eq, std.Hash, std.Show)
@@ -718,12 +746,16 @@ impl std.Json for ThreadSortingMode {
     fn absent() -> Self fails { std.json.Bad } { .Unknown("") }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+impl std.Default for ThreadSortingMode {
+    fn default() -> Self { .Unknown("") }
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct Threads {
-    pub threads: Vec<Thread> = [],
-    pub members: Vec<ThreadMember> = [],
+    @std.Json(default: true) pub threads: Vec<Thread>,
+    @std.Json(default: true) pub members: Vec<ThreadMember>,
     pub has_more: bool = false,
-    pub first_messages: Option<Vec<Message>> = .None,
+    pub first_messages: Option<Vec<Message>>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -792,9 +824,9 @@ pub struct UpdateVoiceChannelStatusRequest {
     @std.Json(omit_empty: true) pub status: Option<str> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct WidgetChannel {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
     pub position: i64 = 0,
+    pub name: str = "",
+    @std.Json(default: true) pub id: Snowflake,
 }

@@ -213,3 +213,12 @@ priv fn takes_files(operation: str) -> bool {
         _ => false,
     }
 }
+
+/// A field that Discord adds to an object only in gateway events, so the spec doesn't have it.
+priv struct EventField { owner: str, field: str, type: str, about: str }
+
+priv const EVENT_FIELDS: [EventField; 3] = [
+    EventField { owner: "Message", field: "member", type: "Boxed<GuildMember>", about: "In gateway events, the author as a member, without `user`. Missing for webhooks and outside of guilds." },
+    EventField { owner: "Message", field: "channel_type", type: "ChannelTypes", about: "Only in gateway events." },
+    EventField { owner: "Message", field: "guild_id", type: "Snowflake", about: "Only in gateway events, and missing in direct and ephemeral messages." },
+]

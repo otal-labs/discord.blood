@@ -15,16 +15,25 @@ priv enum RunCommand {
 priv layer Scripted(move script: Vec<discord.Event>, move again: Option<discord.Event>, expect: u64): discord.gateway.Runner needs { discord.RestStub, std.sys.Clock } {
     let sent: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
 
-    fn shape() -> discord.gateway.FleetShape { discord.gateway.FleetShape { shards: 1, workers: 1, on_signal: .None } }
+    fn shape() -> discord.gateway.FleetShape { discord.gateway.FleetShape { shards: 1, workers: 1, can_wait: true, on_signal: .None } }
     fn run_shard(index: u64) {}
-    fn next_event(worker: u64) -> Option<discord.Event> {
+    fn next_batch(worker: u64) -> Option<discord.gateway.Batch> {
         let i = sent.fetch_add(1, .AcqRel)
-        if i < script.len() { return script.get_cloned(i) }
-        next_repeat(again, i, expect)
+        if i < script.len() { return .Some(batch_of(script[i])) }
+        if next_repeat(again, i, expect) is .Some(event) { .Some(batch_of(event)) } else { .None }
     }
+    fn recycle(move batch: discord.gateway.Batch) {}
     fn end_events() {}
     fn is_stopping() -> bool { false }
     fn finish() -> Vec<discord.gateway.SavedSession> fails { discord.gateway.RunError } { [] }
+}
+
+/// The event as the gateway sends it. The script holds only interactions.
+priv fn batch_of(event: discord.Event) -> discord.gateway.Batch {
+    let (name, data) = if event is .InteractionCreate(interaction) { ("INTERACTION_CREATE", std.json.encode(interaction)) } else { ("RESUMED", "{}") }
+    let batch = discord.gateway.Batch.new()
+    batch.push("{\"t\":\"$name\",\"s\":1,\"op\":0,\"d\":$data}")
+    batch
 }
 
 /// Gives up after 10 seconds, so that a broken bot fails the test instead of hanging it.

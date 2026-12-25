@@ -16,7 +16,7 @@ fn on_update(update: discord.Update<Command>) needs { discord.Rest, std.sys.Stdi
         .Command { ctx, command: .Echo { text } } => ctx.reply(text, allowed_mentions: .Some(discord.MessageAllowedMentionsRequest { parse: .Some([]) }))?,
         // From the Webhook Events URL.
         .Event(.Unknown { name, data }) => if name == "APPLICATION_AUTHORIZED" {
-            let added: discord.ApplicationAuthorized = data.decode() ?? discord.ApplicationAuthorized {}
+            let added: discord.ApplicationAuthorized = data.decode() ?? std.Default.default()
             std.sys.Stdio.eprintln("${added.user.username} added the app")
         },
         _ => {},

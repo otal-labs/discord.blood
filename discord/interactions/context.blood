@@ -42,7 +42,7 @@ pub fn Context.first_answer_until_ms(ctx: Context) -> u64 { ctx.interaction.id.c
 pub fn Context.answers_until_ms(ctx: Context) -> u64 { ctx.interaction.id.created_at_ms() + ANSWERS_MS }
 
 /// Whoever did it.
-pub fn Context.user(ctx: Context) -> User { ctx.interaction.author() ?? User {} }
+pub fn Context.user(ctx: Context) -> User { ctx.interaction.author() ?? std.Default.default() }
 
 /// Answers with a message.
 pub fn Context.reply(ctx: Context, text: str, options: Reply = Reply {}) needs { Rest } fails { Error } {
@@ -108,7 +108,7 @@ pub fn Context.follow_up(ctx: Context, text: str, options: Reply = Reply {}) -> 
     }
     let sent = rest.execute_webhook(ctx.interaction.application_id, ctx.interaction.token.expose(), body, wait: .Some(true), files: options.files.clone())?
     ctx.stage.store(ANSWERED, .Release)
-    sent ?? Message {}
+    sent ?? std.Default.default()
 }
 
 /// Fetches the bot's answer as a message, such as for its ID.

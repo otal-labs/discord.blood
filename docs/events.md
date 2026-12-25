@@ -9,8 +9,8 @@ let config = discord.Config { events: [.MessageCreate, .GuildMemberAdd], ..disco
 They arrive as `Update.Event`:
 
 ```blood
-.Event(.MessageCreate(event)) => if event.message.content == "!ping" {
-    let _ = discord.rest.create_message(event.message.channel_id, discord.MessageCreateRequest { content: .Some("Pong!") })?
+.Event(.MessageCreate(message)) => if message.content == "!ping" {
+    let _ = discord.rest.create_message(message.channel_id, discord.MessageCreateRequest { content: .Some("Pong!") })?
 },
 .Event(.GuildMemberAdd(event)) => std.sys.Stdio.eprintln("${event.member.user.username} joined server ${event.guild_id}"),
 ```

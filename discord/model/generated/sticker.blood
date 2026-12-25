@@ -8,36 +8,36 @@ pub struct CreateGuildStickerRequest {
     @std.Json(omit_empty: true) pub description: Option<str> = .None,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct GuildSticker {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
+    pub user: Option<User>,
+    @std.Json(default: true) pub type: StickerTypes,
     pub tags: str = "",
-    pub type: StickerTypes = .Guild,
-    pub format_type: Option<StickerFormatTypes> = .None,
-    pub description: Option<str> = .None,
+    pub name: str = "",
+    @std.Json(default: true) pub id: Snowflake,
+    pub format_type: Option<StickerFormatTypes>,
+    pub description: Option<str>,
     pub available: bool = false,
-    pub guild_id: Snowflake = Snowflake { value: 0 },
-    pub user: Option<User> = .None,
+    @std.Json(default: true) pub guild_id: Snowflake,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct MessageStickerItem {
-    pub id: Snowflake = Snowflake { value: 0 },
     pub name: str = "",
-    pub format_type: StickerFormatTypes = .Unknown(-1),
+    @std.Json(default: true) pub id: Snowflake,
+    @std.Json(default: true) pub format_type: StickerFormatTypes,
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct StandardSticker {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
+    @std.Json(default: true) pub type: StickerTypes,
     pub tags: str = "",
-    pub type: StickerTypes = .Standard,
-    pub format_type: Option<StickerFormatTypes> = .None,
-    pub description: Option<str> = .None,
-    pub pack_id: Snowflake = Snowflake { value: 0 },
     pub sort_value: i64 = 0,
+    @std.Json(default: true) pub pack_id: Snowflake,
+    pub name: str = "",
+    @std.Json(default: true) pub id: Snowflake,
+    pub format_type: Option<StickerFormatTypes>,
+    pub description: Option<str>,
 }
 
 @derive(std.Eq, std.Show)
@@ -67,6 +67,10 @@ impl std.Json for Sticker {
         }
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(RawJson {}) }
+}
+
+impl std.Default for Sticker {
+    fn default() -> Self { .Unknown(RawJson {}) }
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -113,20 +117,24 @@ impl std.Json for StickerFormatTypes {
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
-pub struct StickerPack {
-    pub id: Snowflake = Snowflake { value: 0 },
-    pub sku_id: Snowflake = Snowflake { value: 0 },
-    pub name: str = "",
-    pub description: Option<str> = .None,
-    pub stickers: Vec<StandardSticker> = [],
-    pub cover_sticker_id: Option<Snowflake> = .None,
-    pub banner_asset_id: Option<Snowflake> = .None,
+impl std.Default for StickerFormatTypes {
+    fn default() -> Self { .Unknown(-1) }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, std.Default)
+pub struct StickerPack {
+    @std.Json(default: true) pub stickers: Vec<StandardSticker>,
+    @std.Json(default: true) pub sku_id: Snowflake,
+    pub name: str = "",
+    @std.Json(default: true) pub id: Snowflake,
+    pub description: Option<str>,
+    pub cover_sticker_id: Option<Snowflake>,
+    pub banner_asset_id: Option<Snowflake>,
+}
+
+@derive(std.Json, std.Eq, std.Show, std.Default)
 pub struct StickerPackCollection {
-    pub sticker_packs: Vec<StickerPack> = [],
+    @std.Json(default: true) pub sticker_packs: Vec<StickerPack>,
 }
 
 @derive(std.Copy, std.Eq, std.Hash, std.Show)
@@ -167,6 +175,10 @@ impl std.Json for StickerTypes {
         StickerTypes.from_i64(value)
     }
     fn absent() -> Self fails { std.json.Bad } { .Unknown(-1) }
+}
+
+impl std.Default for StickerTypes {
+    fn default() -> Self { .Unknown(-1) }
 }
 
 @derive(std.Json, std.Eq, std.Show)

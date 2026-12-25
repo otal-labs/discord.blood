@@ -43,6 +43,7 @@ pub fn listen() needs { Queue, discord.gateway.Client, discord.gateway.Runner, s
     let _ = discord.gateway.run({ event => Queue.push(event.clone()) }) catch {
         discord.gateway.RunError.Refused(why) => fail refused(why),
         discord.gateway.RunError.TooManyShards { limit } => fail too_many_shards(limit),
+        discord.gateway.RunError.OutOfDescriptors => fail out_of_descriptors(),
         std.sys.IoError { kind, .. } => fail no_signals(kind),
     }
 }
@@ -55,6 +56,7 @@ pub fn listen_with_cache() needs { Queue, discord.cache.Cache, discord.gateway.C
     }) catch {
         discord.gateway.RunError.Refused(why) => fail refused(why),
         discord.gateway.RunError.TooManyShards { limit } => fail too_many_shards(limit),
+        discord.gateway.RunError.OutOfDescriptors => fail out_of_descriptors(),
         std.sys.IoError { kind, .. } => fail no_signals(kind),
     }
 }
@@ -62,5 +64,7 @@ pub fn listen_with_cache() needs { Queue, discord.cache.Cache, discord.gateway.C
 priv fn refused(why: discord.gateway.Refusal) -> discord.Error { .CannotRun { detail: "$why" } }
 
 priv fn too_many_shards(limit: u64) -> discord.Error { .CannotRun { detail: "more shards than the $limit threads this system allows" } }
+
+priv fn out_of_descriptors() -> discord.Error { .CannotRun { detail: "the system has no file descriptors left" } }
 
 priv fn no_signals(kind: std.sys.IoKind) -> discord.Error { .CannotRun { detail: "it can't watch the system's signals: $kind" } }

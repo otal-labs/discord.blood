@@ -57,8 +57,7 @@ fn on_command(ctx: discord.Context, command: Command) needs { discord.Rest, disc
     }
 }
 
-fn filter_message(event: discord.MessageEvent) needs { discord.Rest } fails { discord.Error } {
-    let message: view discord.Message = event.message
+fn filter_message(message: discord.Message) needs { discord.Rest } fails { discord.Error } {
     if message.author.bot ?? false || !message.content.contains("badword") { return }
     discord.rest.delete_message(message.channel_id, message.id)?
 }

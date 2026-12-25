@@ -1,0 +1,162 @@
+namespace discord.ws
+
+priv fn test_key(tag: u8) -> [u8; 32] {
+    let key = [0u8; 32]
+    key[31] = tag
+    key
+}
+
+priv fn test_serial(tag: u8) -> [u8; 16] {
+    let serial = [0u8; 16]
+    serial[0] = 0x80
+    serial[15] = tag
+    serial
+}
+
+priv fn test_validity() -> tls.CertValidity {
+    tls.CertValidity {
+        not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 },
+        not_after: std.time.Timestamp { ns: 9_000_000_000_000_000_000 },
+    }
+}
+
+/// A certificate authority made up for these tests, the same each time.
+priv fn test_root() -> Vec<u8> fails { tls.CertWriteError } {
+    tls.cert_ca_p256(tls.CertAuthority { common_name: "Acme test root", key: test_key(1), serial: test_serial(1), validity: test_validity() })?
+}
+
+/// A server that `test_root` vouches for.
+priv fn test_server() -> tls.TlsServer fails { tls.CertWriteError, tls.ServerConfigError } {
+    let leaf = tls.cert_leaf_p256("127.0.0.1", test_validity(), test_root()?, test_key(1), test_key(2), test_serial(2))?
+    let key_pem = tls.p256_pkcs8_pem(test_key(2))?
+    let identity = tls.ServerIdentity.from_pem(tls.cert_pem(leaf), key_pem, ["localhost"])?
+    tls.TlsServer.from_config(tls.ServerConfig { identities: [identity], alpn: ["http/1.1"] })?
+}
+
+priv fn welcome_tls(move fd: std.os.Fd, deadline: u64) -> http.Socket
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.Malformed } {
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let server = test_server() catch { _ => {
+        std.sys.Net.close_quiet(move fd)
+        fail std.Malformed { at: 0 }
+    } }
+    let handshake = tls.io.Handshake.server_manual(server, move fd, test_key(3))
+    server.close()
+    http.Socket.handshake(move handshake, deadline)?
+}
+
+/// Larger than one read, so that it takes several to get it all.
+priv const BIG: u64 = READ_BYTES * 3 + 17
+
+/// Greets with a message in the same packet as the handshake's end, sends a big one with a ping between its parts, and
+/// returns what the client said.
+priv fn serve(listener: std.os.Fd, is_secure: bool) -> Vec<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    let fd = std.sys.Net.accept(listener)?
+    let sock = if is_secure { welcome_tls(move fd, deadline)? } else { http.Socket.from_fd(move fd)? }
+    defer sock.close_before(deadline)
+    let key = ""
+    while sock.read_line_str(4096, deadline)? is .Some(line) && line != "" {
+        if line.starts_with("Sec-WebSocket-Key: ") { key = line[19..].clone() }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\n\r\n")
+    http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_TEXT, b"early", .None)
+    let half: Vec<u8> = Vec.filled(BIG, 'x')
+    http.ws_encode_frame_into(mut out, false, http.WS_OPCODE_BINARY, half, .None)
+    http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_PING, b"still there?", .None)
+    http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_CONTINUATION, half, .None)
+    sock.write_all(out, deadline)?
+    let said: Vec<str> = []
+    let rx = std.bytes.Bytes.new()
+    loop {
+        match http.ws_decode_frame(rx, 65_536) {
+            .Frame { frame, consumed } => {
+                rx.consume(consumed)
+                said.push("${frame.opcode} ${std.text.from_utf8_lossy(frame.payload)}")
+                if frame.opcode == http.WS_OPCODE_CLOSE {
+                    let bye = std.bytes.Bytes.new()
+                    http.ws_encode_frame_into(mut bye, true, http.WS_OPCODE_CLOSE, frame.payload, .None)
+                    sock.write_all(bye, deadline)?
+                    return said
+                }
+            },
+            .Incomplete => if sock.read(mut rx, 65_536, deadline)? == 0 { return said },
+            _ => return ["a broken frame"],
+        }
+    }
+}
+
+/// Everything the server sends, by its length, answered with "thanks" and a goodbye.
+priv fn talk(url: str, allow_insecure: bool) -> Vec<u64> needs { Host } fails { Error } {
+    let socket = Socket.dial(url, Dial { allow_insecure })?
+    let lengths: Vec<u64> = []
+    let poll = std.sys.Poll.open() catch { e => {
+        socket.abort()
+        fail Error.Network(e)
+    } }
+    let outcome: Result<(), Error> = try {
+        std.sys.Poll.register(mut poll, socket.raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { e => fail Error.Network(e) }
+        while lengths.len() < 2 {
+            match socket.next()? {
+                .Message { at, .. } => lengths.push(socket.view(at).len()),
+                .Closed { .. } => fail Error.Ended,
+                .Nothing => if !socket.fill()? {
+                    let events: Vec<std.sys.PollEvent> = []
+                    let _ = std.sys.Poll.wait(mut poll, mut events, .Some(10_000_000_000)) catch { e => fail Error.Network(e) }
+                },
+            }
+        }
+        socket.send_text("thanks")?
+    }
+    let _ = try std.sys.Poll.close(mut poll)
+    socket.close(4000)
+    match move outcome {
+        .Ok(_) => lengths,
+        .Err(e) => fail e,
+    }
+}
+
+@timeout(ms: 30000)
+test "a socket reads early, large, split and pinged messages and says goodbye, in the clear and over TLS" {
+    let root = test_root()?
+    provide {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, http.LiteralLookup,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        std.sys.TlsRoots.Test.set_der([root.clone()])
+        for is_secure in [false, true] {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+            defer std.sys.Net.close_quiet(move listener)
+            let port = std.sys.Net.local_port(listener)?
+            let (said, lengths) = scope {
+                let server = fork { serve(listener, is_secure) ?? ["the server failed"] }
+                let lengths = talk(if is_secure { "wss://127.0.0.1:$port/?v=10" } else { "ws://127.0.0.1:$port" }, !is_secure) ?? []
+                (server.join_ok(), lengths)
+            }
+            assert lengths == [5, BIG * 2]
+            assert said[0] == "10 still there?" && said[1] == "1 thanks" && said[2].starts_with("8 ") && said.len() == 3
+        }
+    }
+}
+
+test "a server that nobody vouches for is refused, and so is a URL in the clear" {
+    provide {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, http.LiteralLookup,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let refused = scope {
+            let server = fork { let _ = serve(listener, true) ?? [] }
+            let read: Result<Vec<u64>, Error> = try talk("wss://127.0.0.1:$port", false)
+            server.join_ok()
+            read
+        }
+        assert refused is .Err(.Tls(.Cert { .. }))
+        let clear: Result<Vec<u64>, Error> = try talk("ws://127.0.0.1:$port", false)
+        assert clear is .Err(.Insecure)
+    }
+}

@@ -198,8 +198,8 @@ pub fn fits(filter: Filter, event: discord.Event) -> bool {
                 && (filter.message_id.is_none() || i.message is .Some(m) && filter.message_id == .Some(m.view().id))
                 && (filter.user_id.is_none() || i.author() is .Some(user) && filter.user_id == .Some(user.id))
         },
-        .MessageCreate(m) => filter.kind == .Message && agrees(filter.guild_id, m.guild_id) && agrees(filter.channel_id, .Some(m.message.channel_id))
-            && agrees(filter.user_id, .Some(m.message.author.id)),
+        .MessageCreate(m) => filter.kind == .Message && agrees(filter.guild_id, m.guild_id) && agrees(filter.channel_id, .Some(m.channel_id))
+            && agrees(filter.user_id, .Some(m.author.id)),
         .MessageReactionAdd(r) => filter.kind == .Reaction && agrees(filter.guild_id, r.guild_id) && agrees(filter.channel_id, .Some(r.channel_id))
             && agrees(filter.message_id, .Some(r.message_id)) && agrees(filter.user_id, .Some(r.user_id)),
         .VoiceStateUpdate(v) => filter.kind == .Voice && agrees(filter.guild_id, v.guild_id) && agrees(filter.user_id, .Some(v.user_id)),

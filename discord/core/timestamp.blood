@@ -1,7 +1,7 @@
 namespace discord
 
 /// A moment, in nanoseconds since the Unix epoch. Discord sends it as ISO 8601 text.
-@derive(std.Copy, std.Eq, std.Ord, std.Hash)
+@derive(std.Copy, std.Default, std.Eq, std.Ord, std.Hash)
 pub struct Timestamp { pub unix_ns: i64 = 0 }
 
 /// Traps past the year 2262.

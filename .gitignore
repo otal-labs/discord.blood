@@ -5,3 +5,4 @@ bin/
 obj/
 /bench/fixtures/
 /examples/from_docs_tests.blood
+bench/bin/

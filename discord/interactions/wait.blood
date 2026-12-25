@@ -32,7 +32,7 @@ pub fn wait_for_modal(options: WaitOptions, accept: (Interaction) -> bool from {
 }
 
 /// Waits for a message. The bot needs `MessageCreate` in its `events`.
-pub fn wait_for_message(options: WaitOptions, accept: (MessageEvent) -> bool from { accept }) -> Option<MessageEvent> needs { Bot, std.sys.Clock } {
+pub fn wait_for_message(options: WaitOptions, accept: (Message) -> bool from { accept }) -> Option<Message> needs { Bot, std.sys.Clock } {
     match wait_for(.Message, options, { event => if event is .MessageCreate(message) { accept(message) } else { false } }) {
         .Some(.MessageCreate(message)) => .Some(message),
         _ => .None,

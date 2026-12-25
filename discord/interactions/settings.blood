@@ -34,10 +34,11 @@ pub struct Config {
 /// `discord.Config { events: [.MessageCreate], ..discord.Config.from_env() }`.
 pub fn Config.from_env() -> Config needs { std.sys.Env } { Config { token: (std.sys.Env.var("DISCORD_TOKEN") ?? "").trim() } }
 
-/// The intents that `events` needs, and `more_intents`.
+/// The intents that `events` needs, and `more_intents`. With more than the least an event needs, such as every member of a
+/// thread instead of the bot only, ask for them there.
 pub fn Config.intents(config: Config) -> gateway.Intents {
     let intents = config.more_intents
-    for kind in config.events { intents = intents.with(kind.intents()) }
+    for kind in config.events { intents = intents.with(kind.intents_to_ask()) }
     intents
 }
 
