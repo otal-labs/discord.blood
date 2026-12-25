@@ -328,7 +328,10 @@ priv fn send(mut call: Connection, message: http.WsMessage, now: u64) needs { Ho
             true
         }
     }
-    if !is_sent { socket_lost(mut call.session, .Dropped { code: .None }, now, mut call.actions) }
+    if is_sent { return }
+    // The messages behind this one would fail on it too, each as a connection of its own.
+    replace_socket(mut call, .None)
+    socket_lost(mut call.session, .Dropped { code: .None }, now, mut call.actions)
 }
 
 priv enum Incoming { Text(str), Binary(Vec<u8>), Closed { code: Option<u16> }, Nothing }

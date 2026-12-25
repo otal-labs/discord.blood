@@ -53,3 +53,67 @@ test "the clock is read again after a slow lookup, for the deadline and for the 
         assert took == 10_000 && pause == 1_000
     } } }
 }
+
+/// Opens a WebSocket to `port` and gives it to a call that takes itself for connected.
+fn connected_call(port: u16) -> Connection needs { Host } fails { JoinError, discord.ws.Error } {
+    let socket = discord.ws.Socket.dial("ws://127.0.0.1:$port", discord.ws.Dial { allow_insecure: true })?
+    let call = local_call(port) catch {
+        e => {
+            socket.abort()
+            fail e
+        }
+    }
+    replace_socket(mut call, .Some(socket))
+    call.session.link = .Up
+    call.session.is_known = true
+    call
+}
+
+/// Upgrades one connection, and reads nothing more until it is told to close.
+fn deaf_server(listener: std.os.Fd, done: std.sync.WaitFlag) needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move fd)
+    let head = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(head).contains("\r\n\r\n") { if std.sys.Net.recv(fd, mut head)? == 0 { return } }
+    let text = std.text.from_utf8_lossy(head)
+    for line in text.lines() {
+        if line.starts_with("Sec-WebSocket-Key: ") {
+            let accept = http.websocket_accept_key(line[19..])
+            std.sys.Net.send(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n")?
+        }
+    }
+    let _ = done.wait_timeout(15_000_000_000)
+}
+
+@timeout(ms: 20000)
+test "a server that stops reading holds nothing up and counts as one failure" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup } {
+        let listener = silent_server()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let done = std.sync.WaitFlag.new()
+        defer std.sync.WaitFlag.close(move done)
+        let (attempts, wait, waiting) = scope {
+            let server = fork { try deaf_server(listener, done) }
+            let connected: Option<Connection> = try connected_call(port)
+            let found: (u64, u64, bool) = match move connected {
+                .Some(call) => {
+                    // More than any buffer on the way takes.
+                    call.actions.push(.SendBinary(Vec.filled(32_000_000, 0u8)))
+                    perform(mut call, 1_000)
+                    let is_waiting = match call.socket { .Some(socket) => socket.interest().contains(.Writable), .None => false }
+                    for _ in 0..3 { call.actions.push(.SendText("{}")) }
+                    perform(mut call, 1_000)
+                    let found = (call.session.attempts, call.reconnect_at, is_waiting)
+                    call.leave()
+                    found
+                }
+                .None => (99, 0, false),
+            }
+            done.notify_all()
+            let _ = server.join()
+            found
+        }
+        assert waiting && attempts == 1 && wait == 1_000
+    }
+}
