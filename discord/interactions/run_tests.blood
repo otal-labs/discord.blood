@@ -112,17 +112,86 @@ test "a handler that waits leaves its place to another" {
 }
 
 test "a click goes to whoever waits for it, and one they don't want goes on" {
-    let desk = open_desk()
-    defer close_desk(move desk)
-    let inbox: std.sync.Channel<discord.Event> = std.sync.Channel.unbounded()
-    defer inbox.release()
-    let watch = add_watch(desk, Filter { kind: .Click, channel_id: .Some(discord.testing.CHANNEL_ID) }, inbox.sink())
-    enqueue(desk, discord.testing.click("no")?, 0)
-    // It's there at once, because all of the bot's handlers may be waiting themselves.
-    let .Ok(click) = inbox.try_recv() else { fail std.NotFound {} }
-    enqueue(desk, discord.testing.message("hi"), 0)
-    // The message isn't what the watch is for.
-    assert next_unclaimed(desk) is .Some(.MessageCreate(_))
-    assert enqueue_now(desk, move click, watch)
-    assert next_unclaimed(desk) is .Some(.InteractionCreate(_))
+    provide { discord.Bot.Live, std.sys.Clock.Test, std.Log.Null } {
+        let watch = discord.Bot.watch(Filter { kind: .Click, channel_id: .Some(discord.testing.CHANNEL_ID) })
+        assert Queue.push(discord.testing.click("no")?)
+        // It's there at once, because all of the bot's handlers may be waiting themselves.
+        let .Some(click) = discord.Bot.next_for(watch, 1) else { fail std.NotFound {} }
+        assert Queue.push(discord.testing.message("hi"))
+        // The message isn't what the watch is for.
+        assert discord.Bot.next_for(watch, 0).is_none()
+        assert Queue.next() is .Some(.MessageCreate(_))
+        discord.Bot.hand_back(watch, move click)
+        assert Queue.next() is .Some(.InteractionCreate(_))
+    }
+}
+
+/// `asking` handlers that wait for a click, and `behind` messages after them.
+priv fn busy_script(asking: u64, behind: u64) -> Vec<discord.Event> {
+    let script = Vec.filled(asking, discord.testing.command("ask"))
+    script.append_move(Vec.filled(behind, discord.testing.message("hi")))
+    script
+}
+
+@timeout(ms: 30000)
+test "waiting handlers get their clicks and the bot stops, however many events are behind them" {
+    let go = std.sync.WaitFlag.new()
+    // All of its threads wait, and the queue is full.
+    let config = discord.Config { waiting_handlers: 2, queued_events: 5, ..bot_config(2) }
+    provide { std.sys.Host, std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live, std.Log.Null, NoGateway, discord.Settings.Of(move config) } {
+        discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")
+        provide { Scripted(busy_script(4, 50), .Some(discord.testing.click("yes")?), 3 + 4 * 2) } {
+            discord.run<RunCommand>() { update => try on_run_update(update, go) }?
+        }
+        let said = discord.testing.replies()
+        assert said.count({ text => text == "yes it is" }) == 4 && !said.contains("too late")
+    }
+}
+
+@timeout(ms: 30000)
+test "what nobody takes before the bot stops is refused, and the log says so" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, discord.LogToStderr, discord.Bot.Live } {
+        Queue.open(1, 2)
+        assert Queue.push(discord.testing.message("1")) && Queue.push(discord.testing.message("2"))
+        assert !Queue.push(discord.testing.message("3"))
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("1 events were refused")
+        Queue.end()
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("3 events were refused")
+        assert Queue.next().is_none() && !Queue.push(discord.testing.message("4"))
+    }
+}
+
+@timeout(ms: 30000)
+test "a wait that ends in the moment its click comes loses and doubles nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, discord.Bot.Live, std.Log.Null } {
+        let total: u64 = 4000
+        let seen: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+        Queue.open(4, std.u64.MAX)
+        scope {
+            let threads = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..12 {
+                threads.push_linear(fork {
+                    while Queue.next() is .Some(_) {
+                        let _ = seen.fetch_add(1, .AcqRel)
+                        for _ in 0..3 { if discord.wait_for_click(.{ seconds: 0 }, { _ => true }).is_some() { let _ = seen.fetch_add(1, .AcqRel) } }
+                        Queue.done()
+                    }
+                })
+            }
+            for _ in 0..total { let _ = Queue.push(discord.testing.click("yes") ?? discord.testing.message("")) }
+            for _ in 0..20_000 { if seen.load(.Acquire) >= total { break }; std.sys.Clock.sleep(std.time.millis(1)) }
+            Queue.end()
+            threads.drain_with { move thread => thread.join_ok() }
+        }
+        assert seen.load(.Acquire) == total
+    }
+}
+
+test "a cooldown that has ended is forgotten" {
+    let c = Cooldowns {}
+    for i in 0..1000u64 {
+        assert c.take_turn("daily:$i", 10, i).is_none()
+        assert c.take_turn("daily:$i", 10, i) == .Some(10)
+    }
+    assert c.until.len() < 20 && c.ends.len() < 20
 }

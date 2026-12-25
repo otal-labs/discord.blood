@@ -14,6 +14,9 @@ pub struct Config {
     pub handlers: u64 = 32,
     /// How many more can wait. Past it, waiting handlers count as running. Each has a thread.
     pub waiting_handlers: u64 = 96,
+    /// How many events may wait while all handlers are busy. Past it new ones are refused, and the log says so. A click
+    /// that a handler waits for always gets through.
+    pub queued_events: u64 = 10_000,
     /// Whether `discord.run` registers the commands when it starts.
     pub register: bool = true,
     /// Registers them for one guild instead of everywhere.

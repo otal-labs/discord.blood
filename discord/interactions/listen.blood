@@ -26,7 +26,7 @@ priv fn count_threads(others: u64) -> u64 needs { discord.Settings, Queue, std.t
         fail .CannotRun { detail: "$handlers handlers and $others threads for the network are more than the $limit this system allows" }
     }
     let threads = handlers + std.num.min(settings.waiting_handlers, (limit - others - handlers).saturating_sub(SPARE_THREADS))
-    Queue.open(handlers, threads)
+    Queue.open(handlers, settings.queued_events)
     threads
 }
 
@@ -40,7 +40,7 @@ pub fn watch_signals() -> std.sys.SignalWatcher needs { std.sys.Signals } fails 
 }
 
 pub fn listen() needs { Queue, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
-    let _ = discord.gateway.run({ event => Queue.push(event.clone()) }) catch {
+    let _ = discord.gateway.run({ event => let _ = Queue.push(event.clone()) }) catch {
         discord.gateway.RunError.Refused(why) => fail refused(why),
         discord.gateway.RunError.TooManyShards { limit } => fail too_many_shards(limit),
         discord.gateway.RunError.OutOfDescriptors => fail out_of_descriptors(),
@@ -52,7 +52,7 @@ pub fn listen() needs { Queue, discord.gateway.Client, discord.gateway.Runner, s
 pub fn listen_with_cache() needs { Queue, discord.cache.Cache, discord.gateway.Client, discord.gateway.Runner, std.sys.Signals, std.tasks.Tasks } fails { discord.Error } {
     let _ = discord.gateway.run({ event =>
         discord.cache.Cache.update(event)
-        Queue.push(event.clone())
+        let _ = Queue.push(event.clone())
     }) catch {
         discord.gateway.RunError.Refused(why) => fail refused(why),
         discord.gateway.RunError.TooManyShards { limit } => fail too_many_shards(limit),

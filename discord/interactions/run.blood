@@ -14,7 +14,10 @@ pub fn run<C: Commands>(handler: (Update<C>) -> Result<(), Error> from { handler
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..threads {
-            running.push_linear(fork { while interactions.Queue.next() is .Some(event) { handle<C>(move event, handler) } })
+            running.push_linear(fork { while interactions.Queue.next() is .Some(event) {
+                handle<C>(move event, handler)
+                interactions.Queue.done()
+            } })
         }
         let outcome: Result<(), Error> = try interactions.listen()
         interactions.Queue.end()
@@ -37,7 +40,10 @@ pub fn run_with_cache<C: Commands>(handler: (Update<C>) -> Result<(), Error> fro
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..threads {
-            running.push_linear(fork { while interactions.Queue.next() is .Some(event) { handle<C>(move event, handler) } })
+            running.push_linear(fork { while interactions.Queue.next() is .Some(event) {
+                handle<C>(move event, handler)
+                interactions.Queue.done()
+            } })
         }
         let outcome: Result<(), Error> = try interactions.listen_with_cache()
         interactions.Queue.end()
@@ -61,7 +67,10 @@ pub fn serve<C: Commands>(port: u16, handler: (Update<C>) -> Result<(), Error> f
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..threads {
-            running.push_linear(fork { while interactions.Queue.next() is .Some(event) { handle<C>(move event, handler) } })
+            running.push_linear(fork { while interactions.Queue.next() is .Some(event) {
+                handle<C>(move event, handler)
+                interactions.Queue.done()
+            } })
         }
         let outcome: Result<(), Error> = try interactions.listen_http(port, Settings.read().public, signals)
         interactions.Queue.end()

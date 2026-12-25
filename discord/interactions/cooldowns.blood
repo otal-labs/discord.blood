@@ -1,0 +1,34 @@
+namespace discord.interactions
+
+/// Cooldowns that run, with those that end first on top. Each new one throws out up to two that have ended, so there
+/// is never a scan, and never more than twice as many as could be running.
+pub struct Cooldowns {
+    until: Map<str, u64> = Map.new(),
+    ends: std.BinaryHeap<Ending> = std.BinaryHeap.new(),
+}
+
+/// `left_of_time` is how far the end is from the last moment there is: the heap has the largest on top, and that's the
+/// one that ends first.
+@derive(std.Eq, std.Ord)
+priv struct Ending { left_of_time: u64, key: str }
+
+/// Starts the cooldown of `key`, or says how many milliseconds are left of the one that runs.
+pub fn Cooldowns.take_turn(mut c: Cooldowns, key: str, every_ms: u64, now: u64) -> Option<u64> {
+    for _ in 0..2 {
+        if c.ends.peek_view() is .Some(first) { if std.u64.MAX - first.left_of_time > now { break } } else { break }
+        if c.ends.pop() is .Some(ended) {
+            // It may have started again since.
+            if (c.until.lookup_str(ended.key) ?? std.u64.MAX) <= now { let _ = c.until.remove(ended.key) }
+        }
+    }
+    let until = c.until.lookup_str(key) ?? 0
+    if until > now { return .Some(until - now) }
+    let at = now + every_ms
+    c.until.insert(key.clone(), at)
+    c.ends.push(Ending { left_of_time: std.u64.MAX - at, key: key.clone() })
+    .None
+}
+
+pub fn new_cooldowns() -> std.sync.Mutex<Cooldowns> { std.sync.Mutex.new(Cooldowns {}) }
+
+pub fn drop_cooldowns(move cooldowns: std.sync.Mutex<Cooldowns>) { let _ = cooldowns.into_inner() }
