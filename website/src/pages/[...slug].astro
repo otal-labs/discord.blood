@@ -3,7 +3,7 @@ import { render, type CollectionEntry } from 'astro:content';
 import DocsDocument from '../layouts/DocsDocument.astro';
 import DocsHome from '../components/docs/DocsHome.astro';
 import { DocsApp } from '../components/docs/DocsApp';
-import { docEntries, loadIndex } from '../lib/docs-content';
+import { docEntries, loadIndex, pageName } from '../lib/docs-content';
 import { github, href, siteName } from '../lib/site';
 
 export async function getStaticPaths() {
@@ -27,7 +27,7 @@ const heading = {
 };
 ---
 
-<DocsDocument title={`${entry.data.title}${inReference ? `, ${group!.toLowerCase()}` : ''} · ${siteName}`} description={entry.data.description}>
+<DocsDocument title={`${pageName(entry)} · ${siteName}`} description={entry.data.description}>
 	<DocsApp client:load pathname={Astro.url.pathname} index={index} toc={toc} heading={heading} editUrl={entry.data.file && `${github}/edit/main/${entry.data.file}`} home={home}>
 		<Content />
 		{home && <DocsHome index={index} />}

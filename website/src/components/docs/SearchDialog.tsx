@@ -17,7 +17,9 @@ import { href } from '../../lib/site';
 import { excerpt, groupByPage, markMatches, plainText } from '../../lib/search-hits';
 
 // The index is built at build time (src/pages/api/search.json.ts) and searched in the browser, so the site needs no server.
-const client = staticClient({ from: href('api/search.json') });
+// The limits are far above what is shown, because groupByPage ranks names that the engine treats as any other word.
+const client = staticClient({ from: href('api/search.json'), search: { limit: 600, groupBy: { properties: ['page_id'], maxResult: 40 } } });
+const SHOWN = 24;
 
 interface Names {
 	headings: Record<string, string>;
@@ -67,10 +69,10 @@ function Marked({ text, query }: { text: string; query: string }) {
 export function SearchDialog(props: SharedProps) {
 	const { search, setSearch, query } = useDocsSearch({ client });
 	const { headings, descriptions } = useNames();
-	const groups = query.data === 'empty' ? [] : groupByPage(query.data, search);
+	const groups = query.data === 'empty' ? [] : groupByPage(query.data, search, (url) => headings[url] ?? '');
 	const pageOf = new Map(groups.flatMap((group) => group.hits.map((hit) => [hit.id, plainText(String(group.page.content))] as const)));
 	// A page whose sections matched shows only those sections; a page that matched by its title alone stays a row.
-	const items = query.data === 'empty' ? null : groups.flatMap((group) => (group.hits.length > 0 ? group.hits : [group.page]));
+	const items = query.data === 'empty' ? null : groups.flatMap((group) => (group.hits.length > 0 ? group.hits : [group.page])).slice(0, SHOWN);
 
 	return (
 		<Dialog search={search} onSearchChange={setSearch} isLoading={query.isLoading} {...props}>

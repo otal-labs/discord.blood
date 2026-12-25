@@ -1,10 +1,18 @@
 import { expect, test } from 'bun:test';
+import { docsIndex, docsTree, docUrl } from '../src/lib/docs-tree';
 import { guideGroups } from '../src/lib/sidebar';
-import { docUrl, docsTree } from '../src/lib/docs-tree';
 
-test('the docs home is a row of the sidebar, so it is marked when open', () => {
-	const pages = guideGroups.flatMap((group) => group.items).map((id) => ({ id, title: id, description: '' }));
-	const urls = docsTree(pages).children.flatMap((node) => ('url' in node ? [node.url] : []));
+const page = (id: string) => ({ id, title: id, description: '' });
+const guides = guideGroups.flatMap(({ items }) => items).map(page);
+const sections = [{ title: 'Endpoints', pages: [{ id: 'docs/reference/users' }] }, { title: 'Types', pages: [{ id: 'docs/reference/user' }] }];
+const all = [page('docs'), ...guides, page('docs/reference/users'), page('docs/reference/user')];
 
-	expect(urls).toContain(docUrl('docs'));
+test('a guide without a place in the sidebar stops the build instead of going missing', () => {
+	expect(() => docsIndex([...all, page('docs/new-guide')], sections)).toThrow('docs/new-guide');
+});
+
+test('the folder of the open page is open, so the sidebar shows where you are', () => {
+	const folders = docsTree(docsIndex(all, sections), docUrl('docs/reference/user')).children.filter((node) => node.type === 'folder');
+
+	expect(folders.map((folder) => [folder.name, folder.defaultOpen])).toEqual([['Endpoints', false], ['Types', true]]);
 });

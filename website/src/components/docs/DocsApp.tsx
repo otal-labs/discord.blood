@@ -22,8 +22,12 @@ interface Props {
 
 const noTitle = () => null;
 
+// A long function name breaks after an underscore or a dot, not inside a word.
+const breakable = (name: ReactNode) => (typeof name === 'string' ? name.split(/(?<=[_.])/).flatMap((part, index) => (index ? [<wbr key={index} />, part] : [part])) : name);
+
 export function DocsApp({ pathname, index, toc, heading, editUrl, home, children }: Props) {
-	const tree = useMemo(() => docsTree(index), [index]);
+	const tree = useMemo(() => docsTree(index, pathname), [index, pathname]);
+	const outline = useMemo(() => toc.map((item) => ({ ...item, title: breakable(item.title) })), [toc]);
 
 	return (
 		<RootProvider pathname={pathname} theme={{ enabled: false }} search={{ SearchDialog }}>
@@ -35,7 +39,7 @@ export function DocsApp({ pathname, index, toc, heading, editUrl, home, children
 				slots={{ header: DocsHeader, navTitle: noTitle }}
 				containerProps={{ style: { paddingTop: 'var(--site-header-height)' } }}
 			>
-				<DocsPage toc={toc} full={home} breadcrumb={{ enabled: false }} tableOfContent={{ single: true }}>
+				<DocsPage toc={outline} full={home} breadcrumb={{ enabled: false }} tableOfContent={{ single: true }}>
 					<PageHeading {...heading} />
 					<DocsBody>{children}</DocsBody>
 					{editUrl && (

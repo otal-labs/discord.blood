@@ -61,7 +61,7 @@
 .hero h1 {
 	max-width: 12ch;
 	font-size: clamp(40px, 11vw, 48px);
-	letter-spacing: -0.035em;
+	letter-spacing: -0.025em;
 	line-height: 1.02;
 	text-wrap: balance;
 }
@@ -101,6 +101,12 @@
 .demo-code pre {
 	width: max-content;
 	background: none !important;
+	font-variant-ligatures: none;
+}
+
+/* Code in the docs starts 16px in; here the panel's own padding does it. */
+.demo-code pre .line {
+	padding: 0;
 }
 
 .demo-chat {
@@ -245,13 +251,14 @@
 	max-width: 42rem;
 }
 
-.lists {
-	display: grid;
-	gap: 0 48px;
+/* Two lists under a heading each, instead of one beside its heading. */
+.lists ul {
+	margin: 16px 0 0;
 }
 
-.lists ul {
-	margin: 0;
+/* On a phone the table scrolls, and its rows stay two lines high. */
+.speed td:first-child {
+	min-width: 9.5rem;
 }
 
 /* This library's column. */
@@ -320,7 +327,12 @@
 	}
 
 	.lists {
-		grid-template-columns: 1fr 1fr;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		column-gap: 48px;
+	}
+
+	.row.lists::before {
+		grid-column: 1 / -1;
 	}
 }
 
@@ -342,9 +354,12 @@
 	}
 
 	.row {
-		grid-template-columns: 280px minmax(0, 1fr);
 		column-gap: 48px;
 		padding-block: 56px;
+	}
+
+	.row:not(.lists) {
+		grid-template-columns: 280px minmax(0, 1fr);
 	}
 
 	.row::before {

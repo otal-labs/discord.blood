@@ -20,7 +20,7 @@ const doneIcon = () => svg([shape('path', { d: 'M3 8.5l3 3 7-7' })], 'icon-done'
 // A declaration in the reference says where it is written.
 const sourceLink = ({ properties }: Element): Element[] =>
 	properties['data-source']
-		? [{ type: 'element', tagName: 'a', properties: { className: ['code-source'], href: `${github}/blob/${commit}/${properties['data-source']}` }, children: [{ type: 'text', value: 'Source' }] }]
+		? [{ type: 'element', tagName: 'a', properties: { className: ['code-source'], href: `${github}/blob/${commit}/${properties['data-source']}`, ariaLabel: 'Source on GitHub', title: 'Source on GitHub' }, children: [svg([shape('path', { d: 'M5 4.5 1.5 8 5 11.5M11 4.5 14.5 8 11 11.5' })], 'icon-source')] }]
 		: [];
 
 // Each highlighted block becomes a console with its copy button beside it, built into the page so it is there before

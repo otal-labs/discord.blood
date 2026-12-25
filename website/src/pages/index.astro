@@ -29,7 +29,7 @@ const description = 'A Discord bot library written in Blood: slash commands, com
 	<section class="wrap hero">
 		<div class="hero-copy">
 			<h1 class="type-display">Discord bots, written in Blood</h1>
-			<p class="lede">A command is a variant of an enum, and the compiler refuses one that Discord would refuse.</p>
+			<p class="lede">Describe a command once, as a variant of an enum. The compiler checks it, and Discord shows it.</p>
 			<p class="actions">
 				<a class="button button-primary" href={href('docs/getting-started/')}>Get started</a>
 				<a class="button" href={href('docs/reference/running/')}>Reference</a>
@@ -48,10 +48,16 @@ const description = 'A Discord bot library written in Blood: slash commands, com
 		</div>
 	</section>
 
-	<section class="wrap row" aria-labelledby="inside">
-		<h2 id="inside" class="type-display">What it has</h2>
-		<div class="lists prose"><Has /><Does /></div>
-	</section>
+	<div class="wrap row lists">
+		<section aria-labelledby="has">
+			<h2 id="has" class="type-display">What it has</h2>
+			<div class="prose"><Has /></div>
+		</section>
+		<section aria-labelledby="does">
+			<h2 id="does" class="type-display">What it does for you</h2>
+			<div class="prose"><Does /></div>
+		</section>
+	</div>
 
 	<section class="wrap row" aria-labelledby="first-bot">
 		<div>

@@ -19,12 +19,14 @@ interface Props {
 
 const { title, description, type } = Astro.props;
 const url = new URL(Astro.url.pathname, Astro.site);
+// The error page answers for every wrong address, so it has none of its own.
+const isError = Astro.routePattern === '/404';
 ---
 
 <title>{title}</title>
 <meta name="description" content={description} />
 <link rel="icon" type="image/svg+xml" href={href('favicon.svg')} />
-<link rel="canonical" href={url} />
+{isError ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={url} />}
 {socialMeta({ title, description, url, type, image: previewImageUrl }).map((tag) => <meta {...tag} />)}
 <link rel="preload" as="font" type="font/woff2" href={interWoff2} crossorigin />
 <link rel="preload" as="font" type="font/woff2" href={monoWoff2} crossorigin />

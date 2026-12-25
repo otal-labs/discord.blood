@@ -320,6 +320,11 @@ div:has(+ #nd-sidebar-mobile) {
 	}
 }
 
+/* Without an edit link between them, the next page's card would touch the text. */
+#nd-page > .prose + .grid {
+	margin-top: 32px;
+}
+
 /* Page heading: the group and Copy page on one row, then the title in the display face and its lede on the full
    measure. */
 
@@ -454,7 +459,7 @@ div:has(+ #nd-sidebar-mobile) {
 }
 
 /* Links in ink over a brand underline, so a page full of them stays calm. */
-.prose a:not([data-card], .not-prose *) {
+.prose a:not([data-card], .code-source, .not-prose *) {
 	color: var(--foreground);
 	font-weight: inherit;
 	text-decoration: underline;
@@ -464,7 +469,7 @@ div:has(+ #nd-sidebar-mobile) {
 }
 
 @media (hover: hover) and (pointer: fine) {
-	.prose a:not([data-card], .not-prose *):hover {
+	.prose a:not([data-card], .code-source, .not-prose *):hover {
 		text-decoration-thickness: 2px;
 	}
 }
@@ -511,6 +516,7 @@ div:has(+ #nd-sidebar-mobile) {
 	padding: 16px 48px 16px 0;
 	font-size: 13px;
 	line-height: 1.65;
+	font-variant-ligatures: none;
 }
 
 .prose .code-block pre[data-overflow]:not([data-at-end]) {
@@ -550,8 +556,33 @@ div:has(+ #nd-sidebar-mobile) {
 	font-size: inherit;
 }
 
+/* In the reference, a type leads to its own entry. Quiet, since most words of a signature are types. */
+.prose .code-block pre a:not(.not-prose *) {
+	color: inherit;
+	text-decoration-color: color-mix(in oklab, currentColor 35%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.prose .code-block pre a:not(.not-prose *):hover {
+		text-decoration-color: currentColor;
+		text-decoration-thickness: 1px;
+	}
+}
+
+.prose .code-block :is(pre a, .code-source):focus-visible {
+	outline-color: var(--console-ink);
+}
+
+.prose .code-block pre.shiki[data-source] {
+	padding-right: 84px;
+}
+
+.prose .code-block pre[data-source][data-overflow]:not([data-at-end]) {
+	mask-image: linear-gradient(to left, transparent 76px, var(--console) 108px);
+}
+
 /* Centred on the first line: half of its 1.65 leading at the console's 13px, plus the 16px padding, less half the button. */
-.code-copy {
+:is(.code-copy, .code-source) {
 	position: absolute;
 	top: calc(16px + 1.65em / 2 - 16px);
 	font-size: 13px;
@@ -568,10 +599,14 @@ div:has(+ #nd-sidebar-mobile) {
 		color 150ms var(--ease-standard);
 }
 
-.code-copy::after {
+.code-source {
+	right: 44px;
+}
+
+:is(.code-copy, .code-source)::after {
 	content: '';
 	position: absolute;
-	inset: -6px;
+	inset: -6px -2px;
 }
 
 .code-copy:disabled {
@@ -579,14 +614,14 @@ div:has(+ #nd-sidebar-mobile) {
 }
 
 @media (hover: hover) and (pointer: fine) {
-	.code-copy:hover {
+	:is(.code-copy, .code-source):hover {
 		background: color-mix(in oklab, var(--console) 88%, white);
 		color: white;
 		transition-duration: 0ms;
 	}
 }
 
-.code-copy:active {
+:is(.code-copy, .code-source):active {
 	background: color-mix(in oklab, var(--console) 82%, white);
 }
 

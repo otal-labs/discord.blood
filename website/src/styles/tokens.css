@@ -169,7 +169,7 @@
 .type-display {
 	font-family: var(--font-display-stack);
 	font-weight: 640;
-	letter-spacing: -0.025em;
+	letter-spacing: -0.015em;
 	line-height: 1.12;
 }
 

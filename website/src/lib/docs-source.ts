@@ -56,7 +56,7 @@ const outsideCode = (markdown: string, change: (text: string) => string) =>
 		.join('');
 
 // `[`name`](file)` is cut by the code in it, so a target is found by the bracket before it alone.
-const withLinks = (markdown: string, from: string, base: string) =>
+export const withLinks = (markdown: string, from: string, base: string) =>
 	outsideCode(markdown, (text) => text.replace(/\]\(([^)\s]+)\)/g, (_, target: string) => `](${linkTarget(target, from, base)})`));
 
 const withoutTitle = (markdown: string) => markdown.replace(/^\s*# .*\n+/, '');

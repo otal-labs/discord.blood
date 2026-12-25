@@ -50,23 +50,40 @@ export interface PageHits {
 	hits: SortedResult[];
 }
 
-// Results as pages with at most max hits each, one per section; table rows are left out, since a row out of its table
-// reads as noise, a page left with no hit stays only if its title matched, and pages whose title matched come first.
-export function groupByPage(items: SortedResult[], query: string, max = 3): PageHits[] {
+// How well a name answers a query: 3 is the name itself, 2 its start, 1 a part of it. `reply` is also Context.reply, and
+// `create message` is create_message.
+function nameScore(name: string, query: string) {
+	const plain = (text: string) => text.toLowerCase().replace(/[_\s]+/g, ' ').trim();
+	const wanted = plain(query);
+	const names = [plain(name), plain(name.slice(name.lastIndexOf('.') + 1))];
+	if (!wanted) return 0;
+	return names.includes(wanted) ? 3 : names.some((part) => part.startsWith(wanted)) ? 2 : names[0].includes(wanted) ? 1 : 0;
+}
+
+const isReference = (url: string) => url.includes('/reference/');
+
+// Results as pages with at most max hits each, one per section and the best names first. Table rows are left out, since a
+// row out of its table reads as noise, and a page left with no hit stays only if its title matched. First comes the guide
+// of that name, then the exact name in the reference, then guides before the reference.
+export function groupByPage(items: SortedResult[], query: string, nameOf: (url: string) => string = () => '', max = 3): PageHits[] {
 	const groups: PageHits[] = [];
 	for (const item of items) {
-		if (item.type === 'page') {
-			groups.push({ page: item, hits: [] });
-			continue;
-		}
-		const group = groups.at(-1);
-		if (!group || item.table || group.hits.length >= max) continue;
-		if (group.hits.some((hit) => hit.url === item.url)) continue;
-		group.hits.push(item);
+		if (item.type === 'page') groups.push({ page: item, hits: [] });
+		else if (!item.table && !groups.at(-1)?.hits.some((hit) => hit.url === item.url)) groups.at(-1)?.hits.push(item);
 	}
 	const words = terms(query);
 	if (words.length === 0) return groups;
+	const score = (hit: SortedResult) => nameScore(nameOf(hit.url), query);
 	const titled = new RegExp(words.join('|'), 'i');
-	const named = (group: PageHits) => titled.test(String(group.page.content));
-	return groups.filter((group) => group.hits.length > 0 || named(group)).sort((a, b) => Number(named(b)) - Number(named(a)));
+	const rank = ({ page, hits }: PageHits) => {
+		const title = String(page.content);
+		const guide = isReference(page.url) ? 0 : 1;
+		if (guide && nameScore(title, query) >= 2) return 5;
+		if (hits.some((hit) => score(hit) === 3)) return 4;
+		return (titled.test(title) ? 2 : 0) + guide;
+	};
+	return groups
+		.filter((group) => group.hits.length > 0 || titled.test(String(group.page.content)))
+		.toSorted((a, b) => rank(b) - rank(a))
+		.map(({ page, hits }) => ({ page, hits: hits.toSorted((a, b) => score(b) - score(a)).slice(0, max) }));
 }

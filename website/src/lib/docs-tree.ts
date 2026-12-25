@@ -38,7 +38,8 @@ export function docsIndex(pages: DocPage[], sections: { title: string; pages: { 
 	return { guides, reference: sections.map(({ title, pages }) => group(title, pages.map(({ id }) => id))) };
 }
 
-export function docsTree({ guides, reference }: DocsIndex): PageTree.Root {
+// Fumadocs opens the folder of the current page only for addresses without a trailing slash, so it's said here.
+export function docsTree({ guides, reference }: DocsIndex, pathname: string): PageTree.Root {
 	const row = (page: DocPage): PageTree.Node => ({ type: 'page', name: page.title, url: docUrl(page.id) });
 	return {
 		name: 'Docs',
@@ -46,7 +47,7 @@ export function docsTree({ guides, reference }: DocsIndex): PageTree.Root {
 			{ type: 'page', name: 'Documentation', url: docUrl('docs') },
 			...guides.flatMap((group): PageTree.Node[] => [{ type: 'separator', name: group.label }, ...group.pages.map(row)]),
 			{ type: 'separator', name: 'Reference' },
-			...reference.map((group): PageTree.Node => ({ type: 'folder', name: group.label, children: group.pages.map(row) })),
+			...reference.map((group): PageTree.Node => ({ type: 'folder', name: group.label, defaultOpen: group.pages.some((page) => docUrl(page.id) === pathname), children: group.pages.map(row) })),
 		],
 	};
 }
