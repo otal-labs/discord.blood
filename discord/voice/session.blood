@@ -44,6 +44,8 @@ pub enum LostCause {
     HandshakeFailed,
     /// An open connection broke, or the server closed it with this code.
     Dropped { code: Option<u16> },
+    /// The server opened a connection but never finished setting the call up on it.
+    NoAnswer,
     /// The connection looked open, but a heartbeat went unanswered.
     NoHeartbeatAck,
     /// The voice server didn't answer over UDP, which a firewall may block.
@@ -126,6 +128,12 @@ priv enum Link {
 }
 
 priv const MAX_ATTEMPTS: u64 = 5
+/// How long the gateway may take from an open WebSocket to a call that works. Finding the address
+/// alone can take five seconds.
+priv const SETUP_MS: u64 = 15_000
+/// How long a call has to work before its earlier failures are forgotten. A server that crashes over
+/// and over lets clients resume in between.
+priv const STABLE_MS: u64 = 30_000
 priv const KEEPALIVE_MS: u64 = 5_000
 
 /// One voice connection without its sockets: messages, packets and the time go in, `Action`s come
@@ -137,6 +145,11 @@ priv struct Session {
     is_known: bool = false,
     /// Failed connections in a row.
     attempts: u64 = 0,
+    /// When the gateway's time to set the call up is over: `std.u64.MAX` once it has, or while there
+    /// is no connection.
+    setup_by: u64 = std.u64.MAX,
+    /// Since when the call has worked on this connection.
+    works_since: Option<u64> = .None,
     /// The last numbered message, which heartbeats and resumes acknowledge.
     sequence: i64 = -1,
     heartbeat_ms: u64 = 0,
@@ -169,8 +182,9 @@ priv fn new_session(move server: Server, options: Options) -> Session needs { st
 priv fn gateway_url(session: Session) -> str { "wss://${session.server.endpoint}/?v=$GATEWAY_VERSION" }
 
 /// A new WebSocket is open.
-priv fn socket_opened(mut session: Session, mut out: Vec<Action>) {
+priv fn socket_opened(mut session: Session, now: u64, mut out: Vec<Action>) {
     session.link = .Opening
+    session.setup_by = now + SETUP_MS
     let server = session.server
     if session.is_known {
         out.push(text(OP_RESUME, Resume {
@@ -188,6 +202,9 @@ priv fn socket_opened(mut session: Session, mut out: Vec<Action>) {
 /// The WebSocket is gone or could not be opened.
 priv fn socket_lost(mut session: Session, move cause: LostCause, now: u64, mut out: Vec<Action>) {
     if session.link is .Closed { return }
+    if session.works_since is .Some(since) { if now - since >= STABLE_MS { session.attempts = 0 } }
+    session.works_since = .None
+    session.setup_by = std.u64.MAX
     let code: Option<u16> = if cause is .Dropped { code } { code } else { .None }
     let reason: Option<CloseReason> = match code {
         .Some(4004) => .Some(.AuthenticationFailed),
@@ -212,6 +229,7 @@ priv fn close_session(mut session: Session, move reason: CloseReason, mut out: V
     if session.link is .Closed { return }
     session.link = .Closed
     session.transport = .None
+    session.setup_by = std.u64.MAX
     session.heartbeat_at = std.u64.MAX
     session.keepalive_at = std.u64.MAX
     wipe_dave(mut session.dave)
@@ -227,6 +245,11 @@ priv fn receive_text(mut session: Session, message: str, now: u64, mut out: Vec<
         error => refuse(mut session, op, error, mut out),
     }
     if session.dave.failure is .Some(reason) { close_session(mut session, reason.clone(), mut out) }
+    let is_set_up = session.link is .Up && session.transport is .Some(_) && session.heartbeat_at != std.u64.MAX
+    if is_set_up && session.works_since is .None {
+        session.works_since = .Some(now)
+        session.setup_by = std.u64.MAX
+    }
 }
 
 /// Handles a binary message, all of which belong to DAVE.
@@ -297,7 +320,6 @@ priv fn handle_text(mut session: Session, message: str, now: u64, mut op: u8, mu
 priv fn link_up(mut session: Session) {
     session.link = .Up
     session.is_known = true
-    session.attempts = 0
 }
 
 /// The gateway knows this client and names the voice server.
@@ -346,8 +368,11 @@ priv fn set_speaker(mut session: Session, ssrc: u32, user: discord.Snowflake) {
     session.speakers.push(Speaker { ssrc, user })
 }
 
-/// When `tick` has something to do next.
-priv fn next_tick(session: Session) -> u64 { std.num.min(session.heartbeat_at, session.keepalive_at) }
+/// When `tick` has something to do next. While there is a connection there always is something, so a
+/// server that falls silent can't hold the call.
+priv fn next_tick(session: Session) -> u64 {
+    std.num.min(session.setup_by, std.num.min(session.heartbeat_at, session.keepalive_at))
+}
 
 /// Sends what is due: heartbeats, and datagrams that keep the way through NATs open.
 priv fn tick(mut session: Session, now: u64, mut out: Vec<Action>) {
@@ -358,6 +383,7 @@ priv fn tick(mut session: Session, now: u64, mut out: Vec<Action>) {
         session.keepalives += 1
         out.push(.SendDatagram(counter.into_vec()))
     }
+    if now >= session.setup_by { return socket_lost(mut session, .NoAnswer, now, mut out) }
     if now < session.heartbeat_at { return }
     if !session.is_acknowledged {
         // The last heartbeat went unanswered, so the connection is dead even if it looks open.

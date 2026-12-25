@@ -20,7 +20,7 @@ fn told(mut session: Session, message: str, now: u64) -> Vec<Action> needs { std
 fn selected(options: Options = .{}) -> Session needs { std.sys.Random } fails { mls.Error } {
     let session = new_session(test_server(), options)?
     let out: Vec<Action> = []
-    socket_opened(mut session, mut out)
+    socket_opened(mut session, 0, mut out)
     receive_text(mut session, HELLO, 0, mut out)
     receive_text(mut session, READY, 0, mut out)
     discovered(mut session, "203.0.113.9", 6000, mut out)
@@ -32,7 +32,7 @@ test "a new session identifies, finds its address and selects AES" {
         let session = new_session(test_server(), .{})?
         assert gateway_url(session) == "wss://voice.example.com:443/?v=8"
         let out: Vec<Action> = []
-        socket_opened(mut session, mut out)
+        socket_opened(mut session, 0, mut out)
         assert visible(out) == [
             r#"{"op":0,"d":{"server_id":"500","user_id":"1001","session_id":"session","token":"secret-token","max_dave_protocol_version":1}}"#,
         ]
@@ -78,7 +78,7 @@ test "a dropped connection resumes and never selects the protocol twice" {
         let out: Vec<Action> = []
         socket_lost(mut session, .Dropped { code: .Some(4015) }, 100, mut out)
         out.clear()
-        socket_opened(mut session, mut out)
+        socket_opened(mut session, 0, mut out)
         assert visible(out) == [
             r#"{"op":7,"d":{"server_id":"500","session_id":"session","token":"secret-token","seq_ack":-1}}"#,
         ]
@@ -91,13 +91,13 @@ test "an address found while the connection is down is sent once it is back" {
     provide { SeededRandom } {
         let session = new_session(test_server(), .{})?
         let out: Vec<Action> = []
-        socket_opened(mut session, mut out)
+        socket_opened(mut session, 0, mut out)
         receive_text(mut session, READY, 0, mut out)
         socket_lost(mut session, .Dropped { code: .None }, 0, mut out)
         out.clear()
         discovered(mut session, "203.0.113.9", 6000, mut out)
         assert out.is_empty()
-        socket_opened(mut session, mut out)
+        socket_opened(mut session, 0, mut out)
         assert told(mut session, r#"{"op":9,"d":null}"#, 200).len() == 1
     }
 }
@@ -362,6 +362,73 @@ test "what a client says about talking reaches the gateway across a reconnect" {
         set_speaking(mut call.session, false, mut out)
         let resumed = visible(told(mut call.session, r#"{"op":9,"d":null}"#, 30))
         assert resumed == [r#"{"op":5,"d":{"speaking":0,"delay":0,"ssrc":42}}"#]
+    }
+}
+
+/// Runs a session on its own clock while the gateway answers heartbeats and sends `replies` to every new
+/// connection, until the call ends. Returns when the connections were opened, and how it ended.
+fn outlast(mut session: Session, from: u64, replies: Vec<str>) -> (Vec<u64>, Option<CloseReason>) needs { std.sys.Random } {
+    let opened: Vec<u64> = []
+    let out: Vec<Action> = []
+    let now = from
+    socket_lost(mut session, .Dropped { code: .None }, now, mut out)
+    for _ in 0..200 {
+        for action in move std.mem.replace(mut out, []) {
+            match move action {
+                .Reconnect { at } => {
+                    now = std.num.max(now, at)
+                    opened.push(now)
+                    socket_opened(mut session, now, mut out)
+                    for reply in replies { receive_text(mut session, reply, now, mut out) }
+                }
+                .SendText(message) => if message.starts_with("{\"op\":3,") {
+                    receive_text(mut session, r#"{"op":6,"d":{"t":0}}"#, now, mut out)
+                },
+                .Close(reason) => return (opened, .Some(reason)),
+                _ => (),
+            }
+        }
+        if out.is_empty() {
+            now = next_tick(session)
+            if now == std.u64.MAX { return (opened, .None) }
+            tick(mut session, now, mut out)
+        }
+    }
+    (opened, .None)
+}
+
+test "a gateway that falls silent at any step of the setup ends the call instead of holding it" {
+    provide { SeededRandom } {
+        let resumed = r#"{"op":9,"d":null}"#
+        let setups: Vec<(bool, Vec<str>)> = [
+            // Not a word, only Hello, no Ready, no session description, no Resumed, and no Hello.
+            (false, []), (false, [HELLO]), (false, [HELLO, READY]), (true, [HELLO]), (true, [resumed]),
+        ]
+        for (was_working, replies) in setups {
+            let session = if was_working { selected()? } else { new_session(test_server(), .{})? }
+            if was_working { let _ = told(mut session, description(1), 0) }
+            let (opened, end) = outlast(mut session, 0, replies)
+            assert end == .Some(.Lost { cause: .NoAnswer })
+            assert opened.len() == 5
+        }
+    }
+}
+
+test "a server that resumes and crashes again is tried less and less, until a call has worked for a while" {
+    provide { SeededRandom } {
+        let session = selected()?
+        let _ = told(mut session, description(1), 0)
+        let now: u64 = 0
+        let pauses: Vec<u64> = []
+        for works_ms in [1_000u64, 1_000, 1_000, 40_000, 1_000] {
+            let out: Vec<Action> = []
+            socket_lost(mut session, .Dropped { code: .Some(4015) }, now, mut out)
+            for action in out { if action is .Reconnect { at } { pauses.push(at - now); now = at } }
+            socket_opened(mut session, now, mut out)
+            for reply in [HELLO, r#"{"op":9,"d":null}"#] { let _ = told(mut session, reply, now) }
+            now += works_ms
+        }
+        assert pauses == [0, 1_000, 2_000, 4_000, 0]
     }
 }
 

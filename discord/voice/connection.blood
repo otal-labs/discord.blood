@@ -292,7 +292,7 @@ priv fn step_dial(mut call: Connection, now: u64) needs { Host } {
         .Some(dialing) => match move (try dialing.step()) {
             .Ok(.Open { socket }) => {
                 replace_socket(mut call, .Some(socket))
-                socket_opened(mut call.session, mut call.actions)
+                socket_opened(mut call.session, now, mut call.actions)
             }
             .Ok(.Waiting { dialing }) => replace_dialing(mut call, .Some(dialing)),
             .Err(error) => socket_lost(mut call.session, lost_cause(error), now, mut call.actions),
