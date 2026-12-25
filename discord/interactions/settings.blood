@@ -27,12 +27,8 @@ pub struct Config {
 }
 
 /// A `Config` with the token from the environment variable DISCORD_TOKEN. For more, write
-/// `discord.Config { events: [.MessageCreate], ..discord.Config.from_env()? }`.
-pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Error } {
-    let token = (std.sys.Env.var("DISCORD_TOKEN") ?? "").trim()
-    if token == "" { fail .CannotRun { detail: "there is no token. Put the bot's into the environment variable DISCORD_TOKEN" } }
-    Config { token }
-}
+/// `discord.Config { events: [.MessageCreate], ..discord.Config.from_env() }`.
+pub fn Config.from_env() -> Config needs { std.sys.Env } { Config { token: (std.sys.Env.var("DISCORD_TOKEN") ?? "").trim() } }
 
 /// The intents that `events` needs, and `more_intents`.
 pub fn Config.intents(config: Config) -> gateway.Intents {

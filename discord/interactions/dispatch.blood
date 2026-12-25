@@ -40,3 +40,17 @@ pub fn rest_config() -> discord.rest.Config needs { discord.Settings } {
     if settings.api_url is .Some(url) { config.api = url.clone() }
     config
 }
+
+pub fn check_token(settings: discord.Config) fails { discord.Error } {
+    if settings.token == "" { fail .CannotRun { detail: "there is no token. Put the bot's into the environment variable DISCORD_TOKEN" } }
+}
+
+/// Logs why the bot stops, because Blood shows only an error's type when `main` fails with it.
+pub fn logged(move error: discord.Error) -> discord.Error needs { std.Log } {
+    std.Log.error(match error {
+        .Unauthorized => "Discord doesn't accept the token",
+        .CannotRun { detail } => detail.clone(),
+        _ => "the bot stops: $error",
+    })
+    error
+}

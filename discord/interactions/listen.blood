@@ -1,15 +1,24 @@
 /// Where events come from while the bot runs.
 namespace discord.interactions
 
+/// Registers the commands, and returns how many handlers may run at once beside `others` threads.
+pub fn prepare<C: discord.Commands>(others: u64) -> u64 needs { discord.Rest, discord.Settings, std.Log, std.tasks.Tasks } fails { discord.Error } {
+    try {
+        let handlers = count_handlers(others)?
+        register<C>()?
+        handlers
+    } catch { error => fail logged(error) }
+}
+
 /// Registers the commands, if the settings say so.
-pub fn register<C: discord.Commands>() needs { discord.Rest, discord.Settings } fails { discord.Error } {
+priv fn register<C: discord.Commands>() needs { discord.Rest, discord.Settings } fails { discord.Error } {
     let settings = discord.Settings.read()
+    check_token(settings)?
     if !settings.register { return }
     let _ = discord.register_commands<C>(discord.rest.get_my_application()?.id, guild_id: settings.register_in)?
 }
 
-/// How many handlers may run at once, if that and `others` don't take more threads than there are.
-pub fn count_handlers(others: u64) -> u64 needs { discord.Settings, std.tasks.Tasks } fails { discord.Error } {
+priv fn count_handlers(others: u64) -> u64 needs { discord.Settings, std.tasks.Tasks } fails { discord.Error } {
     let handlers = std.num.max(discord.Settings.read().handlers, 1)
     let limit = std.tasks.Tasks.carrier_limit()
     if others + handlers >= limit {

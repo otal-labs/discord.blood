@@ -8,8 +8,7 @@ namespace discord
 pub fn run<C: Commands>(handler: (Update<C>) -> Result<(), Error> from { handler })
     needs { Rest, Settings, interactions.Queue, gateway.Client, gateway.Runner, std.Log, std.sys.Signals, std.tasks.Tasks } fails { Error } {
     let shape = gateway.Runner.shape()
-    let handlers = interactions.count_handlers(shape.shards + shape.workers)?
-    interactions.register<C>()?
+    let handlers = interactions.prepare<C>(shape.shards + shape.workers)?
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..handlers {
@@ -20,7 +19,7 @@ pub fn run<C: Commands>(handler: (Update<C>) -> Result<(), Error> from { handler
         running.drain_with { move task => task.join_ok() }
         outcome
     }
-    outcome?
+    if outcome is .Err(error) { fail interactions.logged(error.clone()) }
 }
 
 /// Like `run`, and keeps a `cache.Cache` up to date: a handler finds in it at least what its event says. The cache
@@ -29,8 +28,7 @@ pub fn run_with_cache<C: Commands>(handler: (Update<C>) -> Result<(), Error> fro
     needs { Rest, Settings, cache.Cache, interactions.Queue, gateway.Client, gateway.Runner, std.Log, std.sys.Signals, std.tasks.Tasks } fails { Error } {
     // The same as `run`, because `std.sys.Signals` can't go through a closure.
     let shape = gateway.Runner.shape()
-    let handlers = interactions.count_handlers(shape.shards + shape.workers)?
-    interactions.register<C>()?
+    let handlers = interactions.prepare<C>(shape.shards + shape.workers)?
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..handlers {
@@ -41,7 +39,7 @@ pub fn run_with_cache<C: Commands>(handler: (Update<C>) -> Result<(), Error> fro
         running.drain_with { move task => task.join_ok() }
         outcome
     }
-    outcome?
+    if outcome is .Err(error) { fail interactions.logged(error.clone()) }
 }
 
 pub struct ServeOptions {
@@ -56,8 +54,7 @@ pub struct ServeOptions {
 /// Discord sends no gateway events this way, so `wait_for_message` and `wait_for_reaction` never get any.
 pub fn serve<C: Commands>(port: u16, options: ServeOptions, handler: (Update<C>) -> Result<(), Error> from { handler })
     needs { Rest, Settings, interactions.Queue, http.App, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { Error } {
-    let handlers = interactions.count_handlers(1)?
-    interactions.register<C>()?
+    let handlers = interactions.prepare<C>(1)?
     let outcome: Result<(), Error> = scope {
         let running = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..handlers {
@@ -68,5 +65,5 @@ pub fn serve<C: Commands>(port: u16, options: ServeOptions, handler: (Update<C>)
         running.drain_with { move task => task.join_ok() }
         outcome
     }
-    outcome?
+    if outcome is .Err(error) { fail interactions.logged(error.clone()) }
 }

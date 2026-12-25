@@ -4,7 +4,7 @@ namespace discord.gateway
 pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.Log, discord.Settings, discord.Rest }
     fails { discord.Error } {
-    let fleet: Fleet = fleet_from_settings()?
+    let fleet: Fleet = fleet_or_log()?
     defer drop_fleet(move fleet)
 
     fn send(command: Command) fails { CommandTooLong, NoSuchShard } { queue_command(fleet, command)? }
@@ -26,8 +26,14 @@ pub layer discord.gateway.Client.FromSettings: discord.gateway.Client, Runner
     }
 }
 
+/// A failure before `run` would otherwise end the program without a word about why.
+priv fn fleet_or_log() -> Fleet needs { std.sys.Clock, std.tasks.Tasks, std.Log, discord.Settings, discord.Rest } fails { discord.Error } {
+    fleet_from_settings() catch { error => fail discord.interactions.logged(error) }
+}
+
 priv fn fleet_from_settings() -> Fleet needs { std.sys.Clock, std.tasks.Tasks, discord.Settings, discord.Rest } fails { discord.Error } {
     let settings = discord.Settings.read()
+    discord.interactions.check_token(settings)?
     let events: Vec<EventKind> = [.InteractionCreate]
     for kind in settings.events { events.push(kind) }
     let config = Config {
