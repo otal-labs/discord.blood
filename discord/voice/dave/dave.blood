@@ -36,8 +36,10 @@ priv struct Dave {
     /// Until when frames without DAVE encryption are let in.
     passthrough_until: u64 = 0,
     recoveries: u64 = 0,
-    /// Set once recovering is hopeless. The call can't go on without encryption.
-    is_broken: bool = false,
+    /// Whether the user accepts a call without end-to-end encryption.
+    allows_unencrypted: bool,
+    /// Set once the call can't go on.
+    failure: Option<CloseReason> = .None,
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
@@ -53,8 +55,11 @@ priv struct Transition { id: u16, version: u16, epoch: Option<u64> }
 /// One user's keys, oldest epoch first.
 priv struct UserKeys { user: u64, epochs: Vec<FrameOpener> }
 
-priv fn new_dave(user: discord.Snowflake, channel: discord.Snowflake) -> Dave needs { std.sys.Random } fails { mls.Error } {
-    Dave { user: user.value, group_id: be_bytes(channel.value), signer: mls.KeyPair.random()?, users: [user.value] }
+priv fn new_dave(user: discord.Snowflake, channel: discord.Snowflake, allows_unencrypted: bool) -> Dave needs { std.sys.Random } fails { mls.Error } {
+    Dave {
+        user: user.value, group_id: be_bytes(channel.value), signer: mls.KeyPair.random()?, users: [user.value],
+        allows_unencrypted,
+    }
 }
 
 /// How MLS names a Discord ID: a user's in their credential, the channel's as the group ID.
@@ -141,10 +146,19 @@ priv fn create_local_group(mut dave: Dave) needs { std.sys.Random } fails { mls.
     }
 }
 
+/// Ends the call if it is about to go on in the clear and the user hasn't allowed that. A gateway that
+/// names no version means this too.
+priv fn refuses(mut dave: Dave, version: u16) -> bool {
+    if version > 0 || dave.allows_unencrypted { return false }
+    dave.failure = .Some(.Unencrypted)
+    true
+}
+
 /// The session description named the call's version.
 priv fn start_dave(mut dave: Dave, version: u16, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
     dave.version = version
     dave.passthrough_until = if version == 0 { std.u64.MAX } else { 0 }
+    out.push(.Emit(.EncryptionChanged(if version == 0 { .Off } else { .Waiting })))
     if version > 0 { become_pending(mut dave, mut out)? }
 }
 
@@ -192,7 +206,7 @@ priv fn receive_dave(mut dave: Dave, op: u8, payload: [u8], now: u64, mut out: V
 priv fn recover(mut dave: Dave, transition: u16, mut out: Vec<Action>) needs { std.sys.Random } fails { mls.Error } {
     dave.recoveries += 1
     if dave.recoveries > MAX_RECOVERIES {
-        dave.is_broken = true
+        dave.failure = .Some(.EncryptionFailed)
         return
     }
     out.push(text(OP_INVALID_COMMIT_WELCOME, TransitionId { transition_id: transition }))
@@ -291,6 +305,7 @@ priv fn receive_welcome(mut dave: Dave, message: [u8]) -> bool fails { mls.Error
 /// Gets ready for a transition: from now on frames of the new epoch or version open, and once the
 /// gateway says so this client sends them too.
 priv fn prepare(mut dave: Dave, id: u16, version: u16, now: u64, mut out: Vec<Action>) fails { mls.Error } {
+    if refuses(mut dave, version) { return }
     let epoch: Option<u64> = .None
     if version == 0 {
         // Only for the moments until it runs: a downgrade that never does must not leave the door open.
@@ -324,9 +339,9 @@ priv fn apply_transition(mut dave: Dave, transition: Transition, now: u64, mut o
     dave.version = transition.version
     dave.sending = transition.epoch
     drop_sealers(mut dave)
-    let code: Option<str> = .None
-    for held in dave.sealers { if dave.sending == .Some(held.epoch) { code = .Some(held.code.clone()) } }
-    out.push(.Emit(.EncryptionChanged { code }))
+    let encryption: Encryption = if dave.version == 0 { .Off } else { .Waiting }
+    for held in dave.sealers { if dave.sending == .Some(held.epoch) { encryption = .On { code: held.code.clone() } } }
+    out.push(.Emit(.EncryptionChanged(encryption)))
 }
 
 /// The gateway announces a new group or version (https://daveprotocol.com/#dave_protocol_prepare_epoch-24).

@@ -12,6 +12,25 @@ pub struct Server {
     pub endpoint: str,
 }
 
+/// Choices about a call that most bots leave as they are.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct Options {
+    /// Stays in calls that Discord runs without end-to-end encryption, where its servers could listen.
+    /// Without this such a call ends as `Unencrypted`.
+    pub allow_unencrypted: bool = false,
+}
+
+/// How a call is encrypted at the moment.
+@derive(std.Eq, std.Show)
+pub enum Encryption {
+    /// Only between each client and Discord. It takes `Options.allow_unencrypted` to get here.
+    Off,
+    /// End to end, but the keys are still being agreed, so nothing can be sent yet.
+    Waiting,
+    /// End to end. `code` is the voice privacy code: everyone in the call sees the same one in their app.
+    On { code: str },
+}
+
 /// Why a call ended.
 @derive(std.Copy, std.Eq, std.Show)
 pub enum CloseReason {
@@ -30,6 +49,8 @@ pub enum CloseReason {
     NoCommonMode,
     /// The group behind the end-to-end encryption could not be set up.
     EncryptionFailed,
+    /// Discord wanted the call without end-to-end encryption, and `Options` doesn't allow that.
+    Unencrypted,
     /// Discord closed the connection over something this client sent.
     Refused { code: u16 },
 }
@@ -43,9 +64,8 @@ pub enum Event {
     UserLeft { user: discord.Snowflake },
     /// A user started or stopped talking.
     Speaking { user: discord.Snowflake, is_speaking: bool },
-    /// The keys changed. `code` is the voice privacy code: everyone in the call sees the same one
-    /// in their app. `.None` means the call is not end-to-end encrypted at the moment.
-    EncryptionChanged { code: Option<str> },
+    /// The keys, or whether there are any, changed. It comes at the start of every call too.
+    EncryptionChanged(Encryption),
     /// One Opus frame from a user, decrypted.
     Audio { user: discord.Snowflake, opus: Vec<u8> },
     /// Fed audio is running low. Feed more, or say that it is finished.
@@ -115,8 +135,8 @@ priv struct Session {
 @derive(std.Copy)
 priv struct Speaker { ssrc: u32, user: discord.Snowflake }
 
-priv fn new_session(move server: Server) -> Session needs { std.sys.Random } fails { mls.Error } {
-    let dave = new_dave(server.user, server.channel)?
+priv fn new_session(move server: Server, options: Options) -> Session needs { std.sys.Random } fails { mls.Error } {
+    let dave = new_dave(server.user, server.channel, options.allow_unencrypted)?
     Session { server, dave }
 }
 
@@ -180,7 +200,7 @@ priv fn receive_text(mut session: Session, message: str, now: u64, mut out: Vec<
         std.json.Bad { .. } => out.push(.Emit(.MessageRefused { op })),
         error => refuse(mut session, op, error, mut out),
     }
-    if session.dave.is_broken { close_session(mut session, .EncryptionFailed, mut out) }
+    if session.dave.failure is .Some(reason) { close_session(mut session, reason, mut out) }
 }
 
 /// Handles a binary message, all of which belong to DAVE.
@@ -191,11 +211,11 @@ priv fn receive_binary(mut session: Session, message: [u8], now: u64, mut out: V
     try { receive_dave(mut session.dave, op, message[3..message.len], now, mut out)? } catch {
         error => refuse(mut session, op, error, mut out),
     }
-    if session.dave.is_broken { close_session(mut session, .EncryptionFailed, mut out) }
+    if session.dave.failure is .Some(reason) { close_session(mut session, reason, mut out) }
 }
 
 priv fn refuse(mut session: Session, op: u8, error: mls.Error, mut out: Vec<Action>) {
-    if error == .NoRandom { session.dave.is_broken = true } else { out.push(.Emit(.MessageRefused { op })) }
+    if error == .NoRandom { session.dave.failure = .Some(.EncryptionFailed) } else { out.push(.Emit(.MessageRefused { op })) }
 }
 
 priv fn handle_text(mut session: Session, message: str, now: u64, mut op: u8, mut out: Vec<Action>)
@@ -281,6 +301,7 @@ priv fn receive_description(mut session: Session, move description: SessionDescr
     // Starting over under the same key would repeat nonces.
     if session.transport is .Some(_) { return }
     if description.secret_key.len() != 32 || description.mode != mode_name(session.mode) { fail mls.Error.Malformed }
+    if refuses(mut session.dave, description.dave_protocol_version) { return }
     let key: [u8; 32] = [0; 32]
     let _ = std.slice.copy_bytes(mut key, description.secret_key)
     session.transport = .Some(new_transport(session.mode, key, session.ssrc) catch { _ => fail mls.Error.Unsupported })

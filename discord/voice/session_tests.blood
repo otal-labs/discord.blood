@@ -17,8 +17,8 @@ fn told(mut session: Session, message: str, now: u64) -> Vec<Action> needs { std
 }
 
 /// A session with its address discovered and its protocol selected.
-fn selected() -> Session needs { std.sys.Random } fails { mls.Error } {
-    let session = new_session(test_server())?
+fn selected(options: Options = .{}) -> Session needs { std.sys.Random } fails { mls.Error } {
+    let session = new_session(test_server(), options)?
     let out: Vec<Action> = []
     socket_opened(mut session, mut out)
     receive_text(mut session, HELLO, 0, mut out)
@@ -29,7 +29,7 @@ fn selected() -> Session needs { std.sys.Random } fails { mls.Error } {
 
 test "a new session identifies, finds its address and selects AES" {
     provide { SeededRandom } {
-        let session = new_session(test_server())?
+        let session = new_session(test_server(), .{})?
         assert gateway_url(session) == "wss://voice.example.com:443/?v=8"
         let out: Vec<Action> = []
         socket_opened(mut session, mut out)
@@ -44,8 +44,9 @@ test "a new session identifies, finds its address and selects AES" {
             r#"{"op":1,"d":{"protocol":"udp","data":{"address":"203.0.113.9","port":6000,"mode":"aead_aes256_gcm_rtpsize"}}}"#,
         ]
         assert !can_send(session)
-        assert told(mut session, description(0), 0)[0] == .Emit(.Connected)
-        assert can_send(session)
+        let started = told(mut session, description(1), 0)
+        assert started.len() == 3 && started[2] is .SendBinary(_)
+        assert started[0..2] == [Action.Emit(.Connected), Action.Emit(.EncryptionChanged(.Waiting))]
     }
 }
 
@@ -88,7 +89,7 @@ test "a dropped connection resumes and never selects the protocol twice" {
 
 test "an address found while the connection is down is sent once it is back" {
     provide { SeededRandom } {
-        let session = new_session(test_server())?
+        let session = new_session(test_server(), .{})?
         let out: Vec<Action> = []
         socket_opened(mut session, mut out)
         receive_text(mut session, READY, 0, mut out)
@@ -145,9 +146,32 @@ test "messages that make no sense are refused by name and change nothing" {
     }
 }
 
+test "a call without end-to-end encryption ends, unless the bot allows one" {
+    provide { SeededRandom } {
+        // A gateway that leaves the version out means the same as one that says 0.
+        let unversioned = description(0).replace(",\"dave_protocol_version\":0", "")
+        assert !unversioned.contains("dave")
+        for message in [description(0), unversioned] {
+            let session = selected()?
+            assert told(mut session, message, 0) == [Action.Close(.Unencrypted)]
+            assert !can_send(session)
+            let open = selected(allow_unencrypted: true)?
+            assert told(mut open, message, 0) == [Action.Emit(.Connected), Action.Emit(.EncryptionChanged(.Off))]
+            assert can_send(open)
+        }
+        // Halfway through a call too, before a single frame in the clear is let in.
+        for id in [0u16, 9] {
+            let call = in_call()?
+            assert told(mut call.session, transition(21, id, 0), 10) == [Action.Close(.Unencrypted)]
+            let out = std.bytes.Bytes.new()
+            assert !open_media(mut call.session.dave, 2001, "opus", 10, mut out)?
+        }
+    }
+}
+
 test "nothing goes out in the clear while keys are missing, and a downgrade says so first" {
     provide { SeededRandom } {
-        let session = selected()?
+        let session = selected(allow_unencrypted: true)?
         let _ = told(mut session, description(1), 0)
         let scratch = std.bytes.Bytes.new()
         let out = std.bytes.Bytes.new()
@@ -160,7 +184,7 @@ test "nothing goes out in the clear while keys are missing, and a downgrade says
         assert visible(prepared) == [r#"{"op":23,"d":{"transition_id":4}}"#]
         assert open_media(mut session.dave, 2001, "opus", 10, mut out)?
         assert !can_send(session)
-        assert visible(told(mut session, r#"{"op":22,"d":{"transition_id":4}}"#, 20)) == ["code none"]
+        assert visible(told(mut session, r#"{"op":22,"d":{"transition_id":4}}"#, 20)) == ["no encryption"]
         assert can_send(session)
         // The upgrade: a new key package at once, encryption when the transition runs.
         let upgraded = told(mut session, r#"{"op":24,"d":{"epoch":1,"protocol_version":1}}"#, 30)
@@ -251,7 +275,7 @@ test "a call sends and receives without allocating" {
 
 test "a downgrade that never runs lets frames in the clear in for ten seconds only" {
     provide { SeededRandom } {
-        let call = in_call()?
+        let call = in_call(allow_unencrypted: true)?
         let out = std.bytes.Bytes.new()
         assert !open_media(mut call.session.dave, 2001, "opus", 100, mut out)?
         let _ = told(mut call.session, transition(21, 9, 0), 100)
@@ -342,8 +366,8 @@ fn announce_commit(mut call: Call, id: u8, now: u64) -> Vec<Action> needs { std.
 }
 
 /// A call in epoch 1 with user 2001, sending encrypted.
-fn in_call() -> Call needs { std.sys.Random } fails { mls.Error } {
-    let session = selected()?
+fn in_call(options: Options = .{}) -> Call needs { std.sys.Random } fails { mls.Error } {
+    let session = selected(options)?
     let _ = told(mut session, description(1), 0)
     let call = Call { session, gateway: mls.KeyPair.random()? }
     let _ = says(mut call, 25, mls.test_sender(call.gateway), 0)
@@ -356,7 +380,7 @@ fn transition(op: u8, id: u16, version: u16) -> str { "{\"op\":$op,\"d\":{\"tran
 
 test "no frame number is used twice in an epoch, whatever transitions are announced" {
     provide { SeededRandom } {
-        let call = in_call()?
+        let call = in_call(allow_unencrypted: true)?
         let used: Set<u32> = Set.new()
         let send = [
             // The epoch in use again, at once.

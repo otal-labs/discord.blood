@@ -55,8 +55,8 @@ priv struct WebSocket { conn: http.WsConn, fd: i32 }
 priv struct Discovery { ssrc: u32, attempts: u64, retry_at: u64 }
 
 /// Starts joining a call. The rest happens in `next_event`, which says `Connected` once audio can flow.
-pub fn join(move server: Server) -> Connection needs { Host } fails { JoinError } {
-    let session = new_session(server) catch { _ => fail JoinError.System }
+pub fn join(move server: Server, options: Options = .{}) -> Connection needs { Host } fails { JoinError } {
+    let session = new_session(server, options) catch { _ => fail JoinError.System }
     let _ = http.ws_parse_url(gateway_url(session)) catch { _ => fail JoinError.BadEndpoint }
     let poll = std.sys.Poll.open() catch { std.sys.IoError { .. } => fail JoinError.System }
     Connection { session, file: .None, socket: .None, udp: .None, poll }
