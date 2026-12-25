@@ -140,6 +140,8 @@ priv const SIGNAL_WAIT_NS: u64 = 250_000_000
 /// one holds back its own guild and one of `Config.workers`, and never a heartbeat. If a guild gets 8 MB of events
 /// behind, those are dropped with a warning in the log, and it goes on with the newest. A shard's `Ready` is handled
 /// before anything that comes after it. A handler has to deal with its own failures.
+///
+/// If the scope around it is cancelled, it leaves Discord and returns, without handling what still waits.
 pub fn run(handler: (discord.Event) -> () from { handler }) -> Vec<SavedSession>
     needs { discord.gateway.Client, Runner, std.sys.Signals, std.tasks.Tasks } fails { RunError, std.sys.IoError } {
     conduct(true, handler, { _ => () })?
@@ -159,8 +161,8 @@ priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_even
     let shape = Runner.shape()
     let limit = std.tasks.Tasks.carrier_limit()
     if shape.shards == 0 { fail RunError.NoShards }
-    // The caller has a thread too.
-    if shape.shards + shape.workers >= limit { fail RunError.TooManyShards { limit } }
+    // One more for the caller, and at least one for the shards that are connecting.
+    if shape.shards + shape.workers + 1 >= limit { fail RunError.TooManyShards { limit } }
     if !shape.can_wait { fail RunError.OutOfDescriptors }
     // Before any thread starts, because a thread takes over which signals are blocked.
     let watched: Vec<std.sys.Signal> = if shape.on_signal is .Some(_) { [.Int, .Term] } else { [] }
@@ -198,7 +200,7 @@ priv fn conduct(is_decoded: bool, on_event: (discord.Event) -> () from { on_even
                 let _ = running.fetch_sub(1, .Release)
             })
         }
-        while shape.on_signal is .Some(keep_sessions) && running.load(.Acquire) > 0 {
+        while shape.on_signal is .Some(keep_sessions) && running.load(.Acquire) > 0 && !std.tasks.scope_cancelled() {
             match (try std.sys.Signals.wait(signals, .Some(SIGNAL_WAIT_NS))) {
                 .Ok(.None) => (),
                 .Ok(.Some(_)) => {

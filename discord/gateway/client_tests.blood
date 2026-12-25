@@ -557,6 +557,84 @@ test "a process that has no shards to run says so" {
     }
 }
 
+@timeout(ms: 20000)
+test "a cancelled scope ends the bot, which still says goodbye" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let is_ready = std.sync.WaitFlag.new()
+        let goodbye = scope {
+            let gateway = fork { play_one_event(listener) ?? "the gateway failed" }
+            provide { discord.gateway.Client.Live(test_config(port)) } {
+                scope {
+                    let token = std.tasks.scope_token()
+                    let bot = fork { let _ = run({ event => if event is .Ready(_) { is_ready.notify_all() } }) ?? [] }
+                    let _ = is_ready.wait_timeout(10_000_000_000)
+                    token.cancel()
+                    bot.join_ok()
+                }
+            }
+            gateway.join_ok()
+        }
+        assert goodbye == "close 1000"
+    }
+}
+
+/// How far the gateway lets the bot come.
+@derive(std.Copy, std.Eq, std.Show)
+priv enum StuckAt { Handshake, Hello, Identify, Resume }
+
+/// Goes silent at `stage`, says so, and waits for the bot to leave.
+priv fn play_until(listener: std.os.Fd, stage: StuckAt, is_there: std.sync.WaitFlag, has_left: std.sync.WaitFlag) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    if stage == .Handshake {
+        let fd = std.sys.Net.accept(listener)?
+        is_there.notify_all()
+        let _ = has_left.wait_timeout(15_000_000_000)
+        std.sys.Net.close_quiet(move fd)
+        return ""
+    }
+    // Opcode 99 means nothing, so with it no Hello has come.
+    let peer = welcome(listener, .None, if stage == .Hello { "{\"op\":99}" } else { HELLO })?
+    defer peer.leave()
+    if stage == .Identify || stage == .Resume { let _ = peer.hear()? }
+    is_there.notify_all()
+    peer.hear()?
+}
+
+@timeout(ms: 9000)
+test "a bot stops at once wherever its connection is stuck, and keeps a session it was resuming" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+        for stage in [StuckAt.Handshake, .Hello, .Identify, .Resume] {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer std.sys.Net.close_quiet(move listener)
+            let port = std.sys.Net.local_port(listener)?
+            let known = SavedSession { shard: 0, id: "abc", resume_url: "ws://127.0.0.1:$port", seq: 7 }
+            let config = Config { sessions: if stage == .Resume { [known.clone()] } else { [] }, ..test_config(port) }
+            let (is_there, has_left) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
+            let (goodbye, sessions) = scope {
+                let gateway = fork { play_until(listener, stage, is_there, has_left) ?? "the gateway failed" }
+                let sessions = provide { discord.gateway.Client.Live(move config) } {
+                    scope {
+                        let stopper = fork {
+                            let _ = is_there.wait_timeout(5_000_000_000)
+                            discord.gateway.Client.stop(true)
+                        }
+                        let sessions = run({ _ => () }) ?? []
+                        stopper.join_ok()
+                        sessions
+                    }
+                }
+                has_left.notify_all()
+                (gateway.join_ok(), sessions)
+            }
+            std.test.assert_eq("goodbye at $stage", goodbye, if stage == .Handshake { "" } else { "close 4000" })
+            assert sessions == (if stage == .Resume { [known] } else { [] })
+        }
+    }
+}
+
 priv const MANY_SHARDS: u64 = 16
 
 /// The gateway of one of many shards, which all resume. Replays two events, and returns how the bot left.
