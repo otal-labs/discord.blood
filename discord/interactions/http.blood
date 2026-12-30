@@ -85,7 +85,7 @@ priv fn read_request(is_event: bool, body: [u8], mut lost: Vec<str>) -> HttpAsk 
     if interaction.type == .Ping { .Pong } else { .Handle { event: .InteractionCreate(interaction), status: 202 } }
 }
 
-pub fn listen_http(port: u16, public: bool, signals: std.sys.SignalWatcher) needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { discord.Error } {
+pub fn listen_http(port: u16, public: bool, signals: std.sys.SignalWatcher) needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, tls.Tls } fails { discord.Error } {
     serve_until_signal(port, public, signals) catch {
         std.sys.IoError { kind, .. } => fail discord.Error.CannotRun { detail: "port $port: $kind" },
         _ => fail discord.Error.CannotRun { detail: "two routes of the app are the same" },

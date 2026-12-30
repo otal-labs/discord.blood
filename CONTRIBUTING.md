@@ -1,6 +1,6 @@
 # Contributing
 
-You need Blood 0.0.23 and Clang 16 or newer as `clang` on your `PATH`.
+You need Blood 0.0.28 and Clang 16 or newer as `clang` on your `PATH`.
 
 ```sh
 blood pkg fetch

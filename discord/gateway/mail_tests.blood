@@ -151,7 +151,7 @@ test "when memory runs out, a guild that won't catch up makes room, and only wit
     }
 }
 
-priv fn drop_shard(move shard: Shard) needs { std.sys.Net, std.sys.Poll } {
+priv fn drop_shard(move shard: Shard) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     drop_socket(mut shard)
     let Shard { poll, socket, .. } = move shard
     match move socket { .Some(old) => old.abort(), .None => () }
@@ -171,7 +171,7 @@ priv fn handle_all(fleet: Fleet) -> Vec<str> {
 }
 
 test "what comes after a Ready waits until it is handled, takes room meanwhile, and holds up nothing before it" {
-    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.sys.Net.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.sys.Net.Live, tls.Unaudited, std.tasks.PoolTasks } {
         let fleet = new_fleet(test_config(1))
         defer drop_fleet(move fleet)
         let .Some(poll) = fleet.pollers.with { mut p => std.mem.take(mut p[0]) } else { fail std.NotFound {} }
@@ -192,7 +192,7 @@ test "what comes after a Ready waits until it is handled, takes room meanwhile, 
 }
 
 test "a guild whose handler is stuck makes its shard pause once, not at every event" {
-    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.sys.Net.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Test, std.sys.Poll.Test, std.sys.Net.Live, tls.Unaudited, std.tasks.PoolTasks } {
         let fleet = new_fleet(test_config(1))
         defer drop_fleet(move fleet)
         let .Some(poll) = fleet.pollers.with { mut p => std.mem.take(mut p[0]) } else { fail std.NotFound {} }

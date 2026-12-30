@@ -255,7 +255,7 @@ priv layer StopsWhenAsked: discord.gateway.Runner needs { Asked } {
 test "a bot that stops doesn't wait for a rate limit to end" {
     let go = std.sync.WaitFlag.new()
     let done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, AskedFlag, Limited, std.Log.Null, NoGateway, StopsWhenAsked } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, AskedFlag, Limited, std.Log.Null, NoGateway, StopsWhenAsked } {
         let listener = http.listen(0)?
         defer std.sys.Net.close_quiet(move listener)
         let api = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"

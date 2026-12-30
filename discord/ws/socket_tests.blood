@@ -26,23 +26,23 @@ priv fn test_root() -> Vec<u8> fails { tls.CertWriteError } {
 }
 
 /// A server that `test_root` vouches for.
-priv fn test_server() -> tls.TlsServer fails { tls.CertWriteError, tls.ServerConfigError } {
+priv fn test_server() -> tls.Server needs { tls.Tls } fails { tls.CertWriteError, tls.ServerConfigError, tls.Error } {
     let leaf = tls.cert_leaf_p256("127.0.0.1", test_validity(), test_root()?, test_key(1), test_key(2), test_serial(2))?
     let key_pem = tls.p256_pkcs8_pem(test_key(2))?
     let identity = tls.ServerIdentity.from_pem(tls.cert_pem(leaf), key_pem, ["localhost"])?
-    tls.TlsServer.from_config(tls.ServerConfig { identities: [identity], alpn: ["http/1.1"] })?
+    tls.Tls.open_server(tls.ServerConfig { identities: [identity], alpn: ["http/1.1"] })?
 }
 
 priv fn welcome_tls(move fd: std.os.Fd, deadline: u64) -> http.Socket
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.Malformed } {
     let _ = try std.sys.Net.set_nonblocking(fd, true)
     let server = test_server() catch { _ => {
         std.sys.Net.close_quiet(move fd)
         fail std.Malformed { at: 0 }
     } }
-    let handshake = tls.io.Handshake.server_manual(server, move fd, test_key(3))
-    server.close()
-    http.Socket.handshake(move handshake, deadline)?
+    let handshake = try tls.io.Handshake.server_manual(server, move fd, test_key(3))
+    tls.Tls.close_server(move server)
+    http.Socket.handshake((move handshake)?, deadline)?
 }
 
 /// Larger than one read, so that it takes several to get it all.
@@ -51,7 +51,7 @@ priv const BIG: u64 = READ_BYTES * 3 + 17
 /// Greets with a message in the same packet as the handshake's end, sends a big one with a ping between its parts, and
 /// returns what the client said.
 priv fn serve(listener: std.os.Fd, is_secure: bool) -> Vec<str>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let deadline = std.sys.Clock.now() + 10_000_000_000
     let fd = std.sys.Net.accept(listener)?
     let sock = if is_secure { welcome_tls(move fd, deadline)? } else { http.Socket.from_fd(move fd)? }
@@ -122,7 +122,7 @@ priv fn talk(url: str, allow_insecure: bool) -> Vec<u64> needs { Host } fails { 
 test "a socket reads early, large, split and pinged messages and says goodbye, in the clear and over TLS" {
     let root = test_root()?
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, http.LiteralLookup,
+        std.sys.Net.Live, tls.Unaudited, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, http.LiteralLookup,
         std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         std.sys.TlsRoots.Test.set_der([root.clone()])
@@ -143,7 +143,7 @@ test "a socket reads early, large, split and pinged messages and says goodbye, i
 
 test "a server that nobody vouches for is refused, and so is a URL in the clear" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, http.LiteralLookup,
+        std.sys.Net.Live, tls.Unaudited, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, http.LiteralLookup,
         std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
@@ -210,7 +210,7 @@ priv fn dial_two(is_silent: bool, server: std.os.Fd, port: u16, mut open: Vec<st
 
 @target(os: "linux")
 test "an address that refuses or doesn't answer gives way to the next, and a server has to answer in time and in measure" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, TwoAddresses } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, tls.Unaudited, TwoAddresses } {
         for is_silent in [false, true] {
             let server = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse("127.0.0.2")?, 0), std.sys.ListenOptions { backlog: 1 })?
             defer std.sys.Net.close_quiet(move server)

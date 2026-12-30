@@ -59,7 +59,7 @@ test "noise in place of an Ogg stream gives nothing and stays bounded" (seed: u6
 }
 
 test "a file that isn't Ogg Opus is refused before it replaces what plays" {
-    provide { std.sys.Host, http.LiteralLookup } {
+    provide { std.sys.Host, http.LiteralLookup, tls.Unaudited } {
         assert is_ogg_opus(tone()?)
         // Vorbis in Ogg, an MP3 and an empty file.
         let vorbis = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x1e\x01vorbis".to_vec()

@@ -24,7 +24,7 @@ pub fn main() -> u8 {
             // The fake Discord has no global limit, and waiting for one would be all this measures.
             requests_per_second: 1_000_000,
         }
-        provide { http.DnsLookup, http.Client.Reactor(clients), discord.Rest.Live(api), discord.gateway.Client.Live(config) } {
+        provide { http.DnsLookup, tls.Unaudited, http.Client.Reactor(clients), discord.Rest.Live(api), discord.gateway.Client.Live(config) } {
             let seen = std.sync.Atomic.new(0u64)
             let started = std.sync.Atomic.new(0u64)
             let cpu = std.sync.Atomic.new(0u64)

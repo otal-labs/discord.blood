@@ -20,7 +20,7 @@ pub fn run_features_with_cache(features: (Call) -> Vec<interactions.About> from 
 /// Like `run_features`, for a bot that Discord reaches over HTTP, as `serve` does. Discord sends no messages, reactions
 /// or members this way, and the log warns about features that wait for some.
 pub fn serve_features(port: u16, features: (Call) -> Vec<interactions.About> from { features })
-    needs { Bot, Rest, Settings, interactions.Queue, http.App, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { Error } {
+    needs { Bot, Rest, Settings, interactions.Queue, http.App, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, tls.Tls } fails { Error } {
     provide { interactions.Source.Http(port) } { interactions.conduct_features(features)? }
 }
 

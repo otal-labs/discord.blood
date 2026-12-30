@@ -105,7 +105,7 @@ priv fn send_message(channel: u64) -> bool needs { discord.Rest } {
 }
 
 test "messages sent at the same time to two channels all arrive, without one 429" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, FakeDiscord } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, FakeDiscord } {
         let listener = http.listen(0)?
         defer std.sys.Net.close_quiet(move listener)
         let config = local_config(std.sys.Net.local_port(listener)?)
@@ -123,13 +123,13 @@ test "messages sent at the same time to two channels all arrive, without one 429
             assert sent.all({ ok => ok }) && FakeLog.refused() == 0
             let first = FakeLog.seen()[0].clone()
             assert first.authorization == "Bot secret"
-            assert first.agent == "DiscordBot (https://github.com/otal-labs/discord.blood, 0.3.0)"
+            assert first.agent == "DiscordBot (https://github.com/otal-labs/discord.blood, 0.4.0)"
         }
     }
 }
 
 test "the client retries what is safe, waits after a 429, and stops when the token is refused" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, FakeDiscord } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, FakeDiscord } {
         let listener = http.listen(0)?
         defer std.sys.Net.close_quiet(move listener)
         let config = local_config(std.sys.Net.local_port(listener)?)

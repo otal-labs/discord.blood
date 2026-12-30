@@ -49,7 +49,7 @@ pub fn main() needs { std.sys.Env } fails { discord.Error } {
 The other is `list.blood`, the script that lists them. Keep it with the bot's code:
 
 ```sh
-curl -O https://raw.githubusercontent.com/otal-labs/discord.blood/v0.3.0/examples/features/list.blood
+curl -O https://raw.githubusercontent.com/otal-labs/discord.blood/v0.4.0/examples/features/list.blood
 ```
 
 It writes `features.blood` beside `main.blood`, with every feature in that folder and the ones below, in whatever namespaces they are.
