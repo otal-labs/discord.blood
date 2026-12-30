@@ -3,6 +3,7 @@ namespace discord.voice
 /// What a call needs from the system.
 pub bundle Host = {
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, http.HostLookup,
+    tls.Tls,
 }
 
 /// Why a call could not be joined.

@@ -41,7 +41,7 @@ priv fn drop_store(move store: Store) {
 /// The low bits of an ID are a counter that's mostly 0, and the bits above them are the time.
 priv fn stripe(id: discord.Snowflake) -> u64 { (id.value >> 22) % STRIPES }
 
-priv fn read<T>(store: Store, guild: discord.Snowflake, look: (GuildEntry) -> Option<T> from {}) -> Option<T> {
+priv fn read<T: std.Storable>(store: Store, guild: discord.Snowflake, look: (GuildEntry) -> Option<T> from {}) -> Option<T> {
     let found: Option<T> = .None
     change(store, guild) { mut g => found = look(g) }
     found

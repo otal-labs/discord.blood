@@ -12,7 +12,7 @@ priv const PEER_TIMEOUT_NS: u64 = 10_000_000_000
 
 /// Takes the next connection and says Hello.
 priv fn welcome(listener: std.os.Fd, compression: Compression, hello: str = HELLO) -> Peer
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = Peer {
         sock: http.Socket.from_fd(std.sys.Net.accept(listener)?)?,
         rx: std.bytes.Bytes.new(),
@@ -33,7 +33,7 @@ priv fn welcome(listener: std.os.Fd, compression: Compression, hello: str = HELL
     peer
 }
 
-priv fn Peer.say(mut p: Peer, text: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error } {
+priv fn Peer.say(mut p: Peer, text: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error } {
     let frame = std.bytes.Bytes.new()
     p.push_frame(text, mut frame)
     p.sock.write_all(frame, std.sys.Clock.now() + PEER_TIMEOUT_NS)?
@@ -54,7 +54,7 @@ priv fn Peer.push_frame(mut p: Peer, text: str, mut frame: std.bytes.Bytes) {
 
 /// The next message that isn't a heartbeat, or "close CODE".
 priv fn Peer.hear(mut p: Peer) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.Malformed } {
     loop {
         let text = p.hear_any()?
         if !text.starts_with("{\"op\":1,") { return text }
@@ -62,7 +62,7 @@ priv fn Peer.hear(mut p: Peer) -> str
 }
 
 priv fn Peer.hear_any(mut p: Peer) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.Malformed } {
     loop {
         match http.ws_decode_frame(p.rx, 65_536) {
             .Frame { frame, consumed } => {
@@ -78,14 +78,14 @@ priv fn Peer.hear_any(mut p: Peer) -> str
     }
 }
 
-priv fn Peer.leave(move p: Peer) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn Peer.leave(move p: Peer) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let Peer { sock, .. } = move p
     sock.close_before(0)
 }
 
 /// Starts a session, sends a large guild and cuts the connection. Returns what the bot said.
 priv fn play_drop(listener: std.os.Fd, port: u16, compression: Compression) -> Vec<str>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, compression)?
     defer peer.leave()
     let identify = peer.hear()?
@@ -96,7 +96,7 @@ priv fn play_drop(listener: std.os.Fd, port: u16, compression: Compression) -> V
 
 /// Continues the session and answers a request for members. Returns what the bot said.
 priv fn play_resume(listener: std.os.Fd, compression: Compression) -> Vec<str>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, compression)?
     defer peer.leave()
     let resume = peer.hear()?
@@ -112,7 +112,7 @@ priv fn play_resume(listener: std.os.Fd, compression: Compression) -> Vec<str>
 }
 
 priv fn play_gateway(listener: std.os.Fd, port: u16, compression: Compression) -> Vec<str>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     try {
         let heard = play_drop(listener, port, compression)?
         heard.append_move(play_resume(listener, compression)?)
@@ -120,14 +120,14 @@ priv fn play_gateway(listener: std.os.Fd, port: u16, compression: Compression) -
     } catch {
         std.sys.IoError { path, kind } => ["gateway: $path $kind"],
         std.Malformed { .. } | std.io.TooLong { .. } => ["gateway: a bad request"],
-        tls.Error.Cert { .. } | tls.Error.Alert { .. } | tls.Error.Protocol { .. } | tls.Error.Truncated { .. } | tls.Error.Io { .. } => ["gateway: TLS"],
+        tls.Error.Cert { .. } | tls.Error.Alert { .. } | tls.Error.Protocol { .. } | tls.Error.Truncated { .. } | tls.Error.Io { .. } | tls.Error.Disabled => ["gateway: TLS"],
     }
 }
 
 @timeout(ms: 30000)
 test "a bot identifies, resumes after a dropped connection and fetches members, plain and compressed" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, tls.Unaudited, http.LiteralLookup, std.Log.Null,
         std.sys.SystemProcess, std.sys.Signals.Live, std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         for compression in [Compression.None, .Zstd] {
@@ -200,7 +200,7 @@ priv const FLOOD_GUILDS: u64 = 17
 
 /// Floods the bot, and lets its handlers go on only once it has stopped reading and still sends heartbeats.
 priv fn play_flood(listener: std.os.Fd, handlers_may_go: std.sync.WaitFlag) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, .None, FAST_HELLO)?
     defer peer.leave()
     defer handlers_may_go.notify_all()
@@ -232,7 +232,7 @@ priv fn play_flood(listener: std.os.Fd, handlers_may_go: std.sync.WaitFlag) -> s
 @timeout(ms: 30000)
 test "a bot whose handlers are all stuck stops reading, delays no heartbeat, and later handles all in order" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, tls.Unaudited, http.LiteralLookup, std.Log.Null,
         std.sys.SystemProcess, std.sys.Signals.Live, std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
@@ -285,7 +285,7 @@ priv layer TermWhenReady(ready: std.sync.Atomic<u64>): std.sys.Signals needs { s
 priv fn run_until_term(move config: Config, ready: std.sync.Atomic<u64>) -> Vec<SavedSession>
     needs {
         std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Signals,
-        std.sys.Signals.TestControl, std.tasks.Tasks, std.Log,
+        std.sys.Signals.TestControl, std.tasks.Tasks, std.Log, tls.Tls,
     } {
     provide { TermWhenReady(ready), discord.gateway.Client.Live(move config) } {
         run() { event => if event is .Ready(_) { ready.store(1, .Release) } } ?? []
@@ -294,7 +294,7 @@ priv fn run_until_term(move config: Config, ready: std.sync.Atomic<u64>) -> Vec<
 
 /// Starts a session and sends one event. Returns the code the bot closes with.
 priv fn play_one_event(listener: std.os.Fd) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, .None)?
     defer peer.leave()
     let _ = peer.hear()?
@@ -305,7 +305,7 @@ priv fn play_one_event(listener: std.os.Fd) -> str
 @timeout(ms: 10000)
 test "a signal closes the shards, and keeps their sessions if asked to" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, tls.Unaudited, http.LiteralLookup, std.Log.Null,
         std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         for keep_sessions in [true, false] {
@@ -329,7 +329,7 @@ test "a signal closes the shards, and keeps their sessions if asked to" {
 
 test "a command for a guild of another process's shard is refused, not lost" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, tls.Unaudited, http.LiteralLookup, std.Log.Null,
         std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         // Of 4 shards this process runs 1 and 2. A guild's shard is its ID >> 22, modulo 4.
@@ -369,7 +369,7 @@ test "a presence that waits gives way to a newer one, and holds up no other comm
 /// Gets shard 0 ready, answers a heartbeat, and sends it an event once a command waits for shard 1, which never gets
 /// ready. Returns how the bot left.
 priv fn play_one_of_two(listener: std.os.Fd, other_is_there: std.sync.WaitFlag, command_waits: std.sync.WaitFlag) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, .None)?
     defer peer.leave()
     if !peer.hear()?.contains("\"shard\":[0,2]") {
@@ -388,7 +388,7 @@ priv fn play_one_of_two(listener: std.os.Fd, other_is_there: std.sync.WaitFlag, 
 @timeout(ms: 20000)
 test "a command that waits for one shard doesn't stop another from reading" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, tls.Unaudited, http.LiteralLookup, std.Log.Null,
         std.sys.SystemProcess, std.sys.Signals.Live, std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
@@ -427,7 +427,7 @@ test "a command that waits for one shard doesn't stop another from reading" {
 
 /// Refuses shard 0 once the other one is ready, which hears how the bot leaves.
 priv fn play_refusal(listener: std.os.Fd, other_is_ready: std.sync.WaitFlag) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, .None)?
     defer peer.leave()
     if peer.hear()?.contains("\"shard\":[0,2]") {
@@ -445,7 +445,7 @@ priv fn play_refusal(listener: std.os.Fd, other_is_ready: std.sync.WaitFlag) -> 
 
 @timeout(ms: 20000)
 test "a shard that Discord refuses ends the whole bot, which says why" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, std.Log.Null } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -469,7 +469,7 @@ test "a shard that Discord refuses ends the whole bot, which says why" {
 
 /// Keeps one guild's handler busy with more large events, and then sends `last`. Answers heartbeats all along.
 priv fn play_busy_guild(listener: std.os.Fd, first: str, last: str) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, .None)?
     defer peer.leave()
     let _ = peer.hear()?
@@ -484,7 +484,7 @@ priv fn play_busy_guild(listener: std.os.Fd, first: str, last: str) -> str
 
 @timeout(ms: 20000)
 test "members arrive for a handler that waits for them, however many events of its guild come first" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, std.Log.Null } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -511,7 +511,7 @@ test "members arrive for a handler that waits for them, however many events of i
 
 @timeout(ms: 20000)
 test "a guild with a stuck handler holds back no other guild" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, std.Log.Null } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -537,7 +537,7 @@ test "a guild with a stuck handler holds back no other guild" {
 
 /// Says so once the shard has read the guild after its Ready.
 priv fn play_new_session(listener: std.os.Fd, guild_is_read: std.sync.WaitFlag) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, .None)?
     defer peer.leave()
     let _ = peer.hear()?
@@ -552,7 +552,7 @@ priv fn play_new_session(listener: std.os.Fd, guild_is_read: std.sync.WaitFlag) 
 
 @timeout(ms: 20000)
 test "nothing of a new session is handled before its Ready, and what waited for it still is if the bot stops" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, std.Log.Null } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -610,7 +610,7 @@ test "the time for an answer about members starts when the request is sent" {
 }
 
 test "a process that has no shards to run says so" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, std.Log.Null } {
         provide { discord.gateway.Client.Live(Config { shard_count: 4, first_shard: 4, ..test_config(1) }) } {
             let refused: bool = try { let _ = run({ _ => () })?; false } catch {
                 RunError.NoShards => true,
@@ -622,7 +622,7 @@ test "a process that has no shards to run says so" {
 }
 
 test "settings that ask for absurdly many shards and workers are refused" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, std.Log.Null } {
         provide { discord.gateway.Client.Live(Config { shard_count: std.u64.MAX, workers: std.u64.MAX, ..test_config(1) }) } {
             let refused: bool = try { let _ = run({ _ => () })?; false } catch {
                 RunError.TooManyShards { .. } => true,
@@ -635,7 +635,7 @@ test "settings that ask for absurdly many shards and workers are refused" {
 
 @timeout(ms: 20000)
 test "a cancelled scope ends the bot, which still says goodbye" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, std.Log.Null } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -663,7 +663,7 @@ priv enum StuckAt { Handshake, Hello, Identify, Resume }
 
 /// Goes silent at `stage`, says so, and waits for the bot to leave.
 priv fn play_until(listener: std.os.Fd, stage: StuckAt, is_there: std.sync.WaitFlag, has_left: std.sync.WaitFlag) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     if stage == .Handshake {
         let fd = std.sys.Net.accept(listener)?
         is_there.notify_all()
@@ -687,7 +687,7 @@ priv fn play_until(listener: std.os.Fd, stage: StuckAt, is_there: std.sync.WaitF
 
 @timeout(ms: 9000)
 test "a bot stops at once wherever its connection is stuck, and keeps a session it was resuming" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, std.Log.Null } {
         for stage in [StuckAt.Handshake, .Hello, .Identify, .Resume] {
             let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
             defer std.sys.Net.close_quiet(move listener)
@@ -721,7 +721,7 @@ priv const MANY_SHARDS: u64 = 16
 
 /// The gateway of one of many shards, which all resume. Replays two events, and returns how the bot left.
 priv fn play_resumed_shard(listener: std.os.Fd) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, std.Overflow } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, std.Overflow } {
     let peer = welcome(listener, .Zstd)?
     defer peer.leave()
     let resume = peer.hear()?
@@ -736,7 +736,7 @@ priv fn play_resumed_shard(listener: std.os.Fd) -> str
 
 @timeout(ms: 20000)
 test "the second half of 32 shards resumes at once, each its own session, and waits for no identify slot" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, std.Log.Null } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -766,7 +766,7 @@ priv const EVENTS_EACH: u64 = 10
 
 /// The gateway of one of many shards: the events of its guilds, mixed.
 priv fn play_one_of_many(listener: std.os.Fd) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, std.Overflow } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, std.Overflow } {
     let peer = welcome(listener, .Zstd)?
     defer peer.leave()
     let identify = peer.hear()?
@@ -781,7 +781,7 @@ priv fn play_one_of_many(listener: std.os.Fd) -> str
 
 @timeout(ms: 40000)
 test "16 shards with 1024 guilds lose, double and reorder nothing" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited, std.Log.Null } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -815,7 +815,7 @@ test "16 shards with 1024 guilds lose, double and reorder nothing" {
 }
 
 priv fn play_ready(listener: std.os.Fd) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, .Zstd)?
     defer peer.leave()
     let _ = peer.hear()?
@@ -826,7 +826,7 @@ priv fn play_ready(listener: std.os.Fd) -> str
 @timeout(ms: 20000)
 test "Client.stop(true) keeps the sessions with discord.Live too" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, std.Log.Null,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, tls.Unaudited, http.LiteralLookup, std.Log.Null,
         std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks, discord.Rest.Stub,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
@@ -853,7 +853,7 @@ priv enum NoCommand {
 }
 
 priv fn play_odd_event(listener: std.os.Fd) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, .Zstd)?
     defer peer.leave()
     let _ = peer.hear()?
@@ -865,7 +865,7 @@ priv fn play_odd_event(listener: std.os.Fd) -> str
 @timeout(ms: 20000)
 test "discord.run logs which values of an event it couldn't read, and not what they were" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, tls.Unaudited, http.LiteralLookup,
         std.sys.Stdio.Capture, discord.LogToStderr, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live,
     } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
@@ -930,7 +930,7 @@ priv layer AlmostNine(start: u64): std.sys.Clock needs { std.sys.Clock } {
 }
 
 priv fn play_features(listener: std.os.Fd) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, discord.RestStub } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, discord.RestStub, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let peer = welcome(listener, .Zstd)?
     defer peer.leave()
     let identify = peer.hear()?
@@ -950,7 +950,7 @@ priv fn play_features(listener: std.os.Fd) -> str
 @timeout(ms: 30000)
 test "a bot of features registers its commands, asks for just its events, runs its jobs and stops" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, tls.Unaudited, http.LiteralLookup,
         std.sys.Stdio.Capture, discord.LogToStderr, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks, discord.Rest.Stub,
     } {
         discord.RestStub.reply("GET /applications/{application_id}/commands", 200, "[]")

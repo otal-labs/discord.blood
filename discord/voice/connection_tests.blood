@@ -13,7 +13,7 @@ fn local_call(port: u16) -> Connection needs { Host } fails { JoinError } {
 
 @timeout(ms: 20000)
 test "cancelling the task ends next_event, whatever its deadline" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited } {
         let listener = silent_server()?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -41,7 +41,7 @@ layer SlowLookup: http.HostLookup needs { std.sys.Clock.TestControl } {
 }
 
 test "the clock is read again after a slow lookup, for the deadline and for the pause between tries" {
-    provide { std.sys.Host } { provide { std.sys.Clock.Test } { provide { SlowLookup } {
+    provide { std.sys.Host } { provide { std.sys.Clock.Test } { provide { SlowLookup, tls.Unaudited } {
         let call = join(test_server())?
         let start = now_ms()
         let first = call.next_event(start + 5_000)
@@ -86,7 +86,7 @@ fn deaf_server(listener: std.os.Fd, done: std.sync.WaitFlag) needs { std.sys.Net
 
 @timeout(ms: 20000)
 test "a server that stops reading holds nothing up and counts as one failure" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, tls.Unaudited } {
         let listener = silent_server()?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -118,7 +118,7 @@ test "a server that stops reading holds nothing up and counts as one failure" {
 }
 
 test "playback waits for the others to show up and for their keys, but not for an empty call" {
-    provide { std.sys.Host, http.LiteralLookup } {
+    provide { std.sys.Host, http.LiteralLookup, tls.Unaudited } {
         let call = local_call(1)?
         link_up(mut call.session)
         call.session.mode = .Aes256Gcm
@@ -144,7 +144,7 @@ test "playback waits for the others to show up and for their keys, but not for a
 }
 
 test "a stream is asked for once when it runs low, and its end is told, also with nobody there to hear it" {
-    provide { std.sys.Host, http.LiteralLookup } {
+    provide { std.sys.Host, http.LiteralLookup, tls.Unaudited } {
         let call = local_call(1)?
         link_up(mut call.session)
         call.session.mode = .Aes256Gcm
@@ -164,7 +164,7 @@ test "a stream is asked for once when it runs low, and its end is told, also wit
 }
 
 test "a voice server that doesn't answer is asked five times, a second apart, and then the call ends" {
-    provide { std.sys.Host, http.LiteralLookup } {
+    provide { std.sys.Host, http.LiteralLookup, tls.Unaudited } {
         let call = local_call(1)?
         link_up(mut call.session)
         open_udp(mut call, "127.0.0.1", 1, 42, 1_000)

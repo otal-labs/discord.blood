@@ -264,15 +264,15 @@ priv fn send_text(mut shard: Shard, mut session: Session, text: str) needs { dis
     }
 }
 
-priv fn lose(mut shard: Shard, mut session: Session, code: Option<u16>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn lose(mut shard: Shard, mut session: Session, code: Option<u16>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     drop_socket(mut shard)
     session.closed(code, now_ms())
 }
 
-priv fn drop_socket(mut shard: Shard) needs { std.sys.Net, std.sys.Poll } { put_socket(mut shard, .None) }
+priv fn drop_socket(mut shard: Shard) needs { std.sys.Net, std.sys.Poll, tls.Tls } { put_socket(mut shard, .None) }
 
 /// Replaces the socket, dropping the one that was there.
-priv fn put_socket(mut shard: Shard, move next: Option<discord.ws.Socket>) needs { std.sys.Net, std.sys.Poll } {
+priv fn put_socket(mut shard: Shard, move next: Option<discord.ws.Socket>) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     let before = std.mem.replace(mut shard.socket, move next)
     match move before {
         .Some(old) => drop_old(mut shard, move old),
@@ -280,7 +280,7 @@ priv fn put_socket(mut shard: Shard, move next: Option<discord.ws.Socket>) needs
     }
 }
 
-priv fn drop_old(mut shard: Shard, move old: discord.ws.Socket) needs { std.sys.Net, std.sys.Poll } {
+priv fn drop_old(mut shard: Shard, move old: discord.ws.Socket) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     let _ = try std.sys.Poll.deregister(mut shard.poll, old.raw_fd())
     old.abort()
 }

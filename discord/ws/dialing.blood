@@ -170,19 +170,19 @@ pub fn Dialing.due(d: Dialing) -> u64 {
 }
 
 /// Gives up, and closes whatever is open.
-pub fn Dialing.abort(move d: Dialing) needs { std.sys.Net, std.sys.Poll } {
+pub fn Dialing.abort(move d: Dialing) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     let Dialing { poll, stage, .. } = move d
     close_poll(mut poll)
     close_stage(move stage)
 }
 
-priv fn enter(mut d: Dialing, move next: Stage) needs { std.sys.Net, std.sys.Poll } {
+priv fn enter(mut d: Dialing, move next: Stage) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     let old = move d.stage
     d.stage = next
     close_stage(move old)
 }
 
-priv fn close_stage(move stage: Stage) needs { std.sys.Net, std.sys.Poll } {
+priv fn close_stage(move stage: Stage) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     match move stage {
         .Idle => (),
         .Connecting { fd } => std.sys.Net.close_quiet(move fd),
@@ -240,7 +240,7 @@ priv fn begin_upgrade(move d: Dialing, move link: Link) -> Dialing needs { Host 
 
 /// Sends the upgrade request and lets the standard library judge the answer. Frames may come right behind it. False
 /// means that the answer isn't all here.
-priv fn read_upgrade(mut s: Socket, mut client: http.WsClient) -> bool needs { std.sys.Net } fails { Error } {
+priv fn read_upgrade(mut s: Socket, mut client: http.WsClient) -> bool needs { std.sys.Net, tls.Tls } fails { Error } {
     let _ = s.flush()?
     loop {
         let rx = s.frames.rx.view_of()
@@ -271,5 +271,6 @@ priv fn start_tls(move fd: std.os.Fd, host: str) -> tls.io.Handshake needs { Hos
             fail e
         },
     }
-    tls.io.Handshake.client_manual(move config, move fd, seed, std.sys.Clock.wall())
+    // It closes the descriptor itself if it fails.
+    tls.io.Handshake.client_manual(move config, move fd, seed, std.sys.Clock.wall()) catch { e => fail Error.Tls(e) }
 }

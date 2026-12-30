@@ -1,10 +1,10 @@
 namespace discord.ws
 
 /// What a connection needs from the system.
-pub bundle Host = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+pub bundle Host = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
 
 /// What an open connection needs.
-pub bundle Io = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+pub bundle Io = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
 
 /// Why a connection couldn't be opened, or broke.
 pub enum Error {
@@ -114,7 +114,7 @@ pub fn Socket.interest(s: Socket) -> std.sys.Interest {
 priv fn is_behind(s: Socket) -> bool { !s.unsent.is_empty() || s.link is .Tls { stream } && stream.wants_write() }
 
 /// Reads what has arrived, without waiting. False means that nothing had. It ends the life of every `Span`.
-pub fn Socket.fill(mut s: Socket) -> bool needs { std.sys.Net } fails { Error } {
+pub fn Socket.fill(mut s: Socket) -> bool needs { std.sys.Net, tls.Tls } fails { Error } {
     if s.is_early {
         s.is_early = false
         return true
@@ -192,7 +192,7 @@ pub fn Socket.queue_text(mut s: Socket, text: str) needs { Io } fails { Error } 
 pub fn Socket.queue_binary(mut s: Socket, data: [u8]) needs { Io } fails { Error } { queue_frame(mut s, http.WS_OPCODE_BINARY, data)? }
 
 /// Sends what earlier calls had to leave behind, without waiting. False means that some is still left.
-pub fn Socket.flush(mut s: Socket) -> bool needs { std.sys.Net } fails { Error } {
+pub fn Socket.flush(mut s: Socket) -> bool needs { std.sys.Net, tls.Tls } fails { Error } {
     let link = move s.link
     let sent: Result<bool, Error> = match move link {
         .Clear { fd } => {
@@ -248,13 +248,13 @@ pub fn Socket.close(move s: Socket, code: u16) needs { Io } {
 }
 
 /// Drops the connection without a word.
-pub fn Socket.abort(move s: Socket) needs { std.sys.Net, std.sys.Poll } {
+pub fn Socket.abort(move s: Socket) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     let Socket { link, poll, .. } = move s
     close_poll(mut poll)
     close_link(move link)
 }
 
-priv fn close_link(move link: Link) needs { std.sys.Net } {
+priv fn close_link(move link: Link) needs { std.sys.Net, tls.Tls } {
     match move link {
         .Clear { fd } => std.sys.Net.close_quiet(move fd),
         .Tls { stream } => stream.close(),

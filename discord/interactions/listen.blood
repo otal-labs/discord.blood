@@ -64,7 +64,7 @@ pub layer Source.GatewayWithCache: Source
     fn listen(signals: std.sys.SignalWatcher, wanted: discord.gateway.EventSet) fails { discord.Error } { listen_with_cache(wanted)? }
 }
 
-pub layer Source.Http(port: u16): Source needs { discord.Settings, http.App, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
+pub layer Source.Http(port: u16): Source needs { discord.Settings, http.App, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, tls.Tls } {
     fn threads() -> u64 { 1 }
     fn want(events: discord.gateway.EventSet, intents: discord.gateway.Intents) {
         if !intents.is_empty() { std.Log.warn("Discord sends messages, reactions and members only through the gateway, so features that wait for them do nothing here") }

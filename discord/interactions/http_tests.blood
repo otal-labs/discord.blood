@@ -117,7 +117,7 @@ priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
 @timeout(ms: 30000)
 test "a bot of features over HTTP registers, answers, warns of what can't reach it, and stops" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, tls.Unaudited, http.LiteralLookup,
         std.sys.Stdio.Capture, discord.LogToStderr, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks, discord.Rest.Stub, discord.Bot.Live,
         http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
         discord.Settings.Of(discord.Config { token: "made-up-token", handlers: 1 }),
